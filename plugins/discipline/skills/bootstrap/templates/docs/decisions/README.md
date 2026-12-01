@@ -45,6 +45,7 @@ area: [<one or two of the spec's areas>]
 spec: [<the docs/SPEC.md sections>]
 tests: [<the tests that pin it>]
 superseded-by:               # set later: the file of the decision that replaced it
+from:                        # the proposal, task or assumption it came from (docs/proposals/<name>.md, <name>/<NN>, <name>#aN); empty otherwise
 ---
 
 ## Trigger

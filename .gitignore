@@ -12,3 +12,4 @@ build/
 .claude/review/snapshot.index
 .claude/review/outcomes.tmp.json
 .agents/USER.local.md
+.claude/build/

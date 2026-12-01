@@ -17,17 +17,17 @@ this file. Budget: 80 lines. -->
 ## Continuation point (start here)
 
 <!-- The next concrete step, precise enough that a fresh session can start on it without asking. -->
-0.6.0, the setup and the README rewrite are committed and reviewed (39/39 pairs current). Next:
-process the maintainer's answers in `docs/assumptions/general.md` (A1, A2) when ticked, then the
-traceability proposal (`docs/proposals/traceability.md`) once its §Q is answered. Pushing and tagging
-v0.6.0 are the maintainer's.
+Building 0.6.0's remaining scope (maintainer, 2026-12-01: "Build 1-2, _that_ is the 0.6.0 release"):
+the tasks of `docs/proposals/build-workflow.md` and `docs/proposals/traceability.md`, in
+`discipline tasks list` order (build-workflow/01 is built). Then the review loop over what they changed,
+`make check`, commit, and a comprehensive README rewrite with a new opening.
 
 ## In progress
 
 <!-- The step being worked on now and the files it touches: written before the step starts, set back to
 "nothing" when it is done. A session that finds a step here knows the last one stopped in the middle
 of it, and checks those files for half-done edits before going on. -->
-- nothing
+- Commit of the build workflow and traceability (build commit, trailers); then the README.
 
 ## Goal of this branch
 
@@ -40,13 +40,17 @@ for the "meta improvement", 2026-12-01).
 
 ## State
 
+- **Done (2026-12-01):** build-workflow/01-07 and traceability/01-04, built and reviewed (runs
+  wf_7d2333cc-dcd and wf_5dd787b0-f00: 29 findings, 28 fixed, 1 rejected, 2 assumptions); both proposals built.
 - **Done on this branch:** 0.6.0 built; discipline set up on itself; first self-review run
   (wf_32cde5ac-576): 28 findings, 23 fixed, 3 rejected with reasons, 2 built as assumptions;
   `make check` passes (189 tests, also on Python 3.10); committed (d5faacc). README rewritten
   and reviewed (1 finding, fixed: the gate rule was stated as a guarantee).
 - **Uncommitted:** nothing.
-- **Open for the maintainer:** `docs/assumptions/general.md` A1 (unverified questions are recorded open,
-  not built) and A2 (bootstrap's recommended commit policy); `docs/proposals/traceability.md` §Q.
+- **Finding (dogfooding):** "a dependency must be done (reviewed) before dependents start" forces a
+  review between sequential tasks by one builder; dependency links were dropped for this build.
+- **Open for the maintainer:** docs/assumptions/build-workflow.md A1, traceability.md A3 (built on the
+  recommendation by the review run).
 - **Follow-up found:** the Stop hook asks for a work-file update on every turn while a background
   step (the review run's fixer) edits files that "In progress" already names; it could skip those.
 

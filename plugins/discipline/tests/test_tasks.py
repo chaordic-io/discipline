@@ -28,6 +28,9 @@ class TaskRepo(Repo):
         self.write(".claude/review/units.json", json.dumps(units))
         self.write("src/billing/invoice.py", "total = 0\n")
         self.write("docs/proposals/invoicing.md", PROPOSAL.format(status=status))
+        project = json.loads((self.root / ".claude/review/project.json").read_text())
+        project["gate"] = "true"  # the gate `tasks built` runs; a test sets it to fail where it matters
+        self.write(".claude/review/project.json", json.dumps(project))
         self.commit("units and a proposal")
 
     def ok(self, *args: str) -> str:
@@ -78,7 +81,7 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(r.plan()["selected"], [])  # the next one depends on it
 
         r.write("src/billing/numbers.py", "seq = 1\n")
-        out = r.ok("tasks", "built", "invoicing/01")
+        out = r.ok("tasks", "built", "invoicing/01", "--no-tests", "fixture code; these tests are about other behaviour")
         self.assertIn("reviews units billing", out)
         meta = r.meta("docs/tasks/invoicing/01-invoice-numbers.md")
         self.assertEqual((meta["status"], meta["units"]), ("built", ["billing"]))
@@ -101,7 +104,7 @@ class QueueTest(unittest.TestCase):
         r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
         r.ok("tasks", "start", "invoicing/01")
         r.write("src/billing/numbers.py", "seq = 1\n")
-        r.ok("tasks", "built", "invoicing/01")
+        r.ok("tasks", "built", "invoicing/01", "--no-tests", "fixture code; these tests are about other behaviour")
         r.ok("review", "baseline", "--reason", "test")
         self.assertEqual(r.plan()["done"], 0)
         r.review_all()  # a baselined pair isn't due, so the task stays pending until the unit is named
@@ -178,7 +181,7 @@ class ParallelTest(unittest.TestCase):
         r.write("src/billing/x.py", "x = 1\n")
         r.write("src/other.py", "y = 1\n")
         r.write("docs/SPEC.md", (r.root / "docs/SPEC.md").read_text() + "\nmore\n")  # records are expected
-        out = r.ok("tasks", "built", "invoicing/01")
+        out = r.ok("tasks", "built", "invoicing/01", "--no-tests", "fixture code; these tests are about other behaviour")
         self.assertIn("outside what it owns: src/other.py", out)
         self.assertNotIn("SPEC", out)
         self.assertEqual(r.meta("docs/tasks/invoicing/01-billing.md")["units"], ["billing", "core"])
@@ -193,6 +196,223 @@ class ParallelTest(unittest.TestCase):
         out = subprocess.run([sys.executable, str(PLUGIN / "hooks/session_hooks.py")], capture_output=True, text=True,
                              input=json.dumps({"hook_event_name": "SessionStart", "cwd": str(r.root)})).stdout
         self.assertIn("blocked: invoicing/01 (waits on docs/assumptions/invoicing.md#a1)", out)
+
+
+class ReviewClaimTest(unittest.TestCase):
+    """While a review run works on units, no task starts on them; a finished or dead run frees them."""
+
+    def setUp(self):
+        self.repo = TaskRepo()
+        self.repo.ok("tasks", "new", "Billing", "--proposal", "invoicing", "--owns", "src/billing/")
+        self.repo.ok("tasks", "new", "Pages", "--proposal", "invoicing", "--owns", "src/pages/")
+
+    def tearDown(self):
+        self.repo.close()
+
+    def run_file(self) -> Path:
+        return self.repo.root / ".claude/review/run.json"
+
+    def test_a_running_review_holds_back_tasks_on_its_units_until_it_marks(self):
+        r = self.repo
+        r.ok("review", "plan", "--unit", "billing")
+        plan = r.plan("--max", "2")
+        self.assertEqual([t["id"] for t in plan["selected"]], ["invoicing/02"])
+        self.assertIn("the review loop is working on billing", plan["waiting"][0]["reason"])
+        self.assertIn("review loop is working on billing", r.run("tasks", "start", "invoicing/01").stderr)
+        r.ok("review", "mark")
+        self.assertIn("finished", json.loads(self.run_file().read_text()))
+        self.assertEqual([t["id"] for t in r.plan("--max", "2")["selected"]], ["invoicing/01", "invoicing/02"])
+
+    def test_a_run_that_died_frees_its_units_after_three_hours(self):
+        r = self.repo
+        r.ok("review", "plan", "--unit", "billing")
+        run = json.loads(self.run_file().read_text())
+        run["started"] -= 3 * 60 * 60 * 1000 + 1
+        self.run_file().write_text(json.dumps(run))
+        self.assertEqual(len(r.plan("--max", "2")["selected"]), 2)
+
+
+class AcceptancePathTest(unittest.TestCase):
+    """Which acceptance entries name a file `tasks built` checks; the rest are left to the review."""
+
+    def test_entries(self):
+        cases = {
+            "tests/test_numbers.py": "tests/test_numbers.py",
+            "tests/test_tasks.py::BuiltTest::test_x": "tests/test_tasks.py",
+            "tests/test_tasks.py:12": "tests/test_tasks.py",
+            "docs/SPEC.md#tasks": "docs/SPEC.md",
+            "test_numbers.py": "test_numbers.py",
+            "tests/billing/": "tests/billing/",
+            "tests.test_tasks.BuiltTest": None,
+            "tests.test_tasks.BuiltTest.test_seq_has_no_gaps": None,
+            "tests.e2e.login": None,  # a dotted test name ending in a short lowercase part is not a file
+            "tests.test_x.Foo.test": None,
+            "SPEC.md §4": None,
+            "spec rule 4.1.3": None,
+            "": None,
+        }
+        for entry, want in cases.items():
+            self.assertEqual(tasks.acceptance_path(entry), want, entry)
+
+
+class BuildTimeVerificationTest(unittest.TestCase):
+    """`tasks built` checks the task before marking it built: acceptance tests, tests with code, the gate."""
+
+    def setUp(self):
+        self.repo = TaskRepo()
+        self.repo.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/",
+                     "--acceptance", "tests/test_numbers.py", "spec rule 4.1.3")
+        self.repo.ok("tasks", "start", "invoicing/01")
+
+    def tearDown(self):
+        self.repo.close()
+
+    def gate(self, command: str) -> None:
+        path = self.repo.root / ".claude/review/project.json"
+        project = json.loads(path.read_text())
+        project["gate"] = command
+        path.write_text(json.dumps(project))
+
+    def built(self, *extra: str):
+        return self.repo.run("tasks", "built", "invoicing/01", *extra)
+
+    def status(self) -> str:
+        return self.repo.meta("docs/tasks/invoicing/01-numbers.md")["status"]
+
+    def test_acceptance_tests_must_exist_and_change_and_code_needs_a_test(self):
+        r = self.repo
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        out = self.built()
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("acceptance test tests/test_numbers.py doesn't exist", out.stderr)
+        self.assertIn("code changed without a test (src/billing/numbers.py)", out.stderr)
+        self.assertNotIn("spec rule", out.stderr)  # not a path: left to the review
+        self.assertEqual(self.status(), "building")
+        r.write("tests/test_numbers.py", "def test_seq(): pass\n")
+        out = self.built()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.status(), "built")
+
+    def test_an_acceptance_test_that_existed_must_change(self):
+        r = self.repo
+        r.write("tests/test_numbers.py", "def test_old(): pass\n")
+        r.commit("an older test")
+        r.ok("tasks", "set", "invoicing/01", "ready")
+        r.ok("tasks", "start", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("tests/test_other.py", "def test_x(): pass\n")
+        self.assertIn("acceptance test tests/test_numbers.py didn't change with the task", self.built().stderr)
+
+    def test_a_failing_gate_keeps_the_task_building_and_shows_why(self):
+        r = self.repo
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("tests/test_numbers.py", "def test_seq(): pass\n")
+        self.gate("echo 'lint: 3 problems' && exit 1")
+        out = self.built()
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("the gate (`echo 'lint: 3 problems' && exit 1`) fails", out.stderr)
+        self.assertIn("lint: 3 problems", out.stderr)
+        self.assertEqual(self.status(), "building")
+        self.gate("`true`")  # backticks from prose are dropped
+        self.assertEqual(self.built().returncode, 0)
+
+    def test_no_gate_command_is_an_error_not_a_pass(self):
+        r = self.repo
+        r.write("tests/test_numbers.py", "def test_seq(): pass\n")
+        self.gate("")
+        self.assertIn("no gate command", self.built().stderr)
+
+    def test_waiving_tests_needs_a_reason_and_is_recorded(self):
+        r = self.repo
+        r.write("tests/test_numbers.py", "def test_seq(): pass\n")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("docs/SPEC.md", "spec\n")  # records never need a test
+        self.assertEqual(self.built().returncode, 0)
+        r.ok("tasks", "new", "Config", "--proposal", "invoicing", "--owns", "src/billing/config.py")
+        r.ok("tasks", "start", "invoicing/02")
+        r.write("src/billing/config.py", "RATE = 1\n")
+        self.assertIn("code changed without a test", r.run("tasks", "built", "invoicing/02").stderr)
+        r.ok("tasks", "built", "invoicing/02", "--no-tests", "a constant; covered by the numbers tests")
+        meta = r.meta("docs/tasks/invoicing/02-config.md")
+        self.assertEqual(meta["tests-waived"], "a constant; covered by the numbers tests")
+
+    def test_strict_refuses_files_outside_what_the_task_owns(self):
+        r = self.repo
+        r.write("tests/test_numbers.py", "def test_seq(): pass\n")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("src/other.py", "x = 1\n")
+        out = self.built("--strict")
+        self.assertIn("changed files outside what it owns: src/other.py", out.stderr)
+        self.assertIn("tests/test_numbers.py", out.stderr)  # a task lists its tests in owns too
+        self.assertEqual(self.status(), "building")
+
+    def test_strict_refuses_review_state_for_its_own_units_and_handover_files(self):
+        r = self.repo
+        r.write("tests/test_numbers.py", "def test_seq(): pass\n")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("docs/SPEC.md", "spec\n")  # records a build updates
+        r.write(".agents/work/main.md", "continuation point\n")  # a person's session keeps it current meanwhile
+        ledger = r.root / ".claude/review/ledger.jsonl"
+        before = ledger.read_text() if ledger.exists() else ""
+        r.write(".claude/review/history.jsonl", json.dumps({"unit": "core", "status": "fixed", "at": 1}) + "\n")
+        r.write(".claude/review/ledger.jsonl", before + json.dumps({"unit": "core", "lens": "tests", "hash": "h", "at": 1}) + "\n")
+        status = (r.root / ".agents/STATUS.md").read_text()
+        r.write(".agents/STATUS.md", status + "a line nobody reviews\n")
+        out = self.built("--strict")
+        self.assertIn("changed files outside what it owns: .agents/STATUS.md", out.stderr)
+        self.assertNotIn("ledger", out.stderr)  # a row for a unit the task doesn't touch: another review run
+        r.write(".agents/STATUS.md", status)
+        r.write(".claude/review/ledger.jsonl", before + json.dumps({"unit": "billing", "lens": "tests", "hash": "h", "at": 2}) + "\n")
+        out = self.built("--strict")
+        self.assertIn(".claude/review/ledger.jsonl", out.stderr)  # it would mark its own unit reviewed
+        self.assertEqual(self.status(), "building")
+        r.write(".claude/review/ledger.jsonl", before + "not json\n")
+        self.assertIn(".claude/review/ledger.jsonl", self.built("--strict").stderr)
+        r.write(".claude/review/ledger.jsonl", before)
+        units = (r.root / ".claude/review/units.json").read_text()
+        r.write(".claude/review/units.json", units.replace('"units"', '"note": "fewer lenses", "units"', 1))
+        self.assertIn(".claude/review/units.json", self.built("--strict").stderr)
+        r.write(".claude/review/units.json", units)
+        # Only the test outside its paths is left (this task's owns name no tests/): the records, the work
+        # file, the history and the other unit's ledger row all pass.
+        self.assertTrue(self.built("--strict").stderr.endswith("changed files outside what it owns: tests/test_numbers.py\n"))
+
+    def test_dotted_test_names_and_spec_anchors_are_not_missing_files(self):
+        r = self.repo
+        r.write("docs/SPEC.md", "## Numbers\n")
+        r.commit("spec")
+        r.ok("tasks", "new", "Gaps", "--proposal", "invoicing", "--owns", "src/gaps.py", "tests/test_gaps.py",
+             "--acceptance", "tests.test_gaps.GapTest", "docs/SPEC.md#numbers", "tests/test_gaps.py::GapTest")
+        r.ok("tasks", "start", "invoicing/02")
+        r.write("src/gaps.py", "gaps = False\n")
+        r.write("tests/test_gaps.py", "class GapTest: pass\n")
+        out = r.run("tasks", "built", "invoicing/02", "--strict")
+        self.assertEqual(out.returncode, 0, out.stderr)  # the spec didn't change: a spec section need not
+
+    def test_built_json_gives_the_units_it_changed(self):
+        r = self.repo
+        r.write("tests/test_numbers.py", "def test_seq(): pass\n")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("src/other.py", "x = 1\n")
+        out = json.loads(r.ok("tasks", "built", "invoicing/01", "--json"))
+        self.assertEqual((out["id"], out["status"], out["units"], out["outside"]),
+                         ("invoicing/01", "built", ["billing", "core"], ["src/other.py", "tests/test_numbers.py"]))
+
+    def test_project_test_globs_decide_what_counts_as_a_test(self):
+        r = self.repo
+        path = r.root / ".claude/review/project.json"
+        project = json.loads(path.read_text())
+        project["testGlobs"] = ["checks/**"]
+        path.write_text(json.dumps(project))
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("tests/test_numbers.py", "def test_seq(): pass\n")  # not a test by this project's globs
+        self.assertIn("code changed without a test", self.built().stderr)
+
+    def test_the_brief_asks_how_the_task_proves_it_works(self):
+        text = (self.repo.root / "docs/tasks/invoicing/01-numbers.md").read_text()
+        self.assertIn("## Tests", text)
+        self.assertLess(text.index("## Brief"), text.index("## Tests"))
+        self.assertLess(text.index("## Tests"), text.index("## Built"))
 
 
 class GateTest(unittest.TestCase):
@@ -234,7 +454,7 @@ class GateTest(unittest.TestCase):
         r.ok("tasks", "new", "Billing", "--proposal", "invoicing", "--owns", "src/billing/")
         r.ok("tasks", "start", "invoicing/01")
         r.write("src/billing/x.py", "x = 1\n")
-        r.ok("tasks", "built", "invoicing/01")
+        r.ok("tasks", "built", "invoicing/01", "--no-tests", "fixture code; these tests are about other behaviour")
         r.review_all()
         warns = "\n".join(self.check()["warnings"])
         self.assertIn("every task is done; set its status to `built`", warns)
@@ -350,7 +570,10 @@ class AssumptionTest(unittest.TestCase):
         r = self.repo
         self.add()
         self.tick("- [ ] **A1.", "- [x] **A1.")
-        self.tick("  - [ ] Their own", "  - [x] Their own")  # two options ticked
+        self.tick("  - [ ] Their own", "  - [x] Their own")
+        self.tick("  - [ ] Other:", "  - [x] Other: or no numbers at all")
+        # Two options besides the built one: which did they mean? (The built tick left next to one other
+        # option is an answer since docs/assumptions/general.md A1, 2026-12-01.)
         self.assertEqual(self.items()[0]["state"], "unclear")
         warns = "\n".join(json.loads(r.run("check", "--json").stdout)["warnings"])
         self.assertIn("ticked without exactly one option: docs/assumptions/invoicing.md#a1", warns)
@@ -361,7 +584,7 @@ class AssumptionTest(unittest.TestCase):
         r.ok("tasks", "new", "Pages", "--proposal", "invoicing", "--owns", "src/pages/")
         r.ok("tasks", "start", "invoicing/01")
         r.write("src/billing/numbers.py", "seq = 1\n")
-        r.ok("tasks", "built", "invoicing/01")
+        r.ok("tasks", "built", "invoicing/01", "--no-tests", "fixture code; these tests are about other behaviour")
         rows = [{"unit": "billing", "lens": "behaviour", "file": "src/billing/numbers.py", "line": 1, "title": "Gaps in numbers?",
                  "status": "assumed", "scenario": "spec silent on gaps", "fix": "allow gaps", "options": ["allow gaps", "no gaps"]},
                 {"unit": "billing", "lens": "behaviour", "file": "src/billing/invoice.py", "title": "Delete sent invoices?",
@@ -487,7 +710,7 @@ class RobustnessTest(unittest.TestCase):
             r.ok("tasks", "new", f"T{n}", "--proposal", "invoicing", "--owns", f"src/billing/t{n}/")
             r.ok("tasks", "start", f"invoicing/0{n + 1}")
             r.write(f"src/billing/t{n}/x.py", "x = 1\n")
-            r.ok("tasks", "built", f"invoicing/0{n + 1}")
+            r.ok("tasks", "built", f"invoicing/0{n + 1}", "--no-tests", "fixture code; these tests are about other behaviour")
         r.ok("tasks", "new", "Next", "--proposal", "invoicing", "--owns", "src/billing/next/", "--depends-on", "invoicing/01",
              "invoicing/02", "invoicing/03")
         r.review_all()

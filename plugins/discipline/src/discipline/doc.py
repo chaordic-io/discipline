@@ -5,6 +5,7 @@
     discipline doc stack         choosing a stack: criteria S1–S7, shapes, the capability checklist
     discipline doc bootstrap     setting a repository up: the questions and the steps
     discipline doc upgrade       moving a repository to a newer discipline version
+    discipline doc answers       processing the assumptions people answered
 
 Inside Claude Code these are the plugin's skills (/discipline:<name>); this command gives the same text
 to subagents that can't invoke a skill, and to anyone outside Claude Code.
@@ -21,6 +22,7 @@ GUIDES = {
     "stack": ("stack", "reference/choosing-a-stack.md"),
     "bootstrap": ("bootstrap", None),
     "upgrade": ("upgrade", None),
+    "answers": ("answers", None),
 }
 
 

@@ -17,6 +17,8 @@ don't. Each check reads only the project's own files:
 - tasks (docs/tasks/): readable front matter, a known status, an existing proposal and dependencies, no
   dependency cycle, no two building tasks owning the same paths; blocked tasks and proposals whose
   status disagrees with their tasks are warnings;
+- commits: since `commits.since` in .claude/review/project.json, commits without `Task:` or `Proposal:`
+  trailers (warnings: a small fix outside any task is legitimate);
 - work files: on the default branch, work files of merged branches left behind (warnings);
 - handover budgets: files every session reads that have grown past their budget (warnings).
 """
@@ -27,7 +29,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import __version__, ai_evals, assumptions, decisions, handover, lenses, review, spec_rules, tasks, work
+from . import __version__, ai_evals, assumptions, build, decisions, handover, lenses, review, spec_rules, tasks, work
 
 
 def _older(a: str, b: str) -> bool:
@@ -111,6 +113,15 @@ def run(root: Path | None = None) -> Result:
     errs, warns = decisions.problems(root / "docs" / "decisions", root / "docs" / "DECISIONS.md")
     res.section("decisions", errs, warns)
     res.section("tasks", *tasks.problems())
+    try:
+        untraced = build.untraced_commits()
+    except tasks.TaskError as e:
+        res.section("commits", [str(e)])
+        untraced = []
+    if untraced:
+        res.section("commits", warnings=[f"{len(untraced)} commits since {build.settings()['commits']['since']} name no task or "
+                                         f"proposal (`Task:` / `Proposal:` trailers), so `discipline trace` can't tie them to "
+                                         f"anything: {', '.join(untraced[:10])}" + (" …" if len(untraced) > 10 else "")])
     res.section("assumptions", warnings=assumptions.warnings())
     left = work.leftovers()
     if left:

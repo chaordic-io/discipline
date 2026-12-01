@@ -21,12 +21,14 @@ up.
 |---|---|
 | `skills/bootstrap/` | `/discipline:bootstrap`: set a repository up (templates, questions, reviewers, gate). |
 | `skills/upgrade/` | `/discipline:upgrade`: move a repository to a newer version. |
-| `skills/working/` | `/discipline:working`: the way of working. |
+| `skills/working/` | `/discipline:working`: the way of working, including tasks, the build loop and assumptions. |
+| `skills/answers/` | `/discipline:answers`: process the assumptions people answered (decisions, spec, tasks). |
 | `skills/engineering/` | `/discipline:engineering`: the engineering principles E1–E10. |
 | `skills/stack/` | `/discipline:stack`: choosing a stack, criteria S1–S7, with examples. |
+| `workflows/build-loop.js` | `/discipline:build-loop`: build accepted proposals' tasks unattended: plan → build → verify → assumptions → review → commit. |
 | `workflows/review-loop.js` | `/discipline:review-loop`: the incremental review → verify → fix loop. |
-| `agents/` | The eleven reviewer checklists (`discipline:security-auditor`, …) and `discipline:review-reader`, the read-only agent the loop runs them in. |
-| `hooks/` | A `PreToolUse` hook that blocks writes by `discipline:review-reader`; `SessionStart` and `Stop` hooks that show a new session where to resume and ask for the work file to be updated before stopping (`DISCIPLINE_STOP_CHECK=0` turns the stop check off). |
+| `agents/` | The eleven reviewer checklists (`discipline:security-auditor`, …), `discipline:review-reader` (the read-only agent the review loop runs them in) and `discipline:builder` (the build loop's builder, confined to its task). |
+| `hooks/` | A `PreToolUse` hook that blocks writes by `discipline:review-reader` and keeps `discipline:builder` inside its task; `SessionStart` and `Stop` hooks that show a new session where to resume and ask for the work file to be updated before stopping (`DISCIPLINE_STOP_CHECK=0` turns the stop check off). |
 | `bin/discipline`, `src/discipline/` | The `discipline` command (below). |
 | `tests/` | The plugin's tests. |
 
@@ -40,7 +42,7 @@ as CI, run it pinned with uv:
 uvx --from "git+https://github.com/chaordic-io/discipline@v0.6.0#subdirectory=plugins/discipline" discipline check
 ```
 
-`discipline help` lists the commands: `init`, `check`, `review …`, `lenses …`, `tasks …`,
+`discipline help` lists the commands: `init`, `check`, `review …`, `lenses …`, `tasks …`, `build …`, `trace`,
 `decisions …`, `assumptions`, `work`, `spec-rules`, `ai-evals`, `handover`, `doc <guide>`.
 
 ## Development

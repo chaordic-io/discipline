@@ -303,14 +303,20 @@ def cmd_plan(a) -> None:
     for entry in selected:
         if "since" in entry:
             entry["changed"] = changed_files(entry["since"], tree, units[entry["unit"]])
-    save(RUN, {"tree": tree, "hashes": hashes, "selected": selected})
+    usage = quota(a.stop_at, getattr(a, "stop_at_5h", None))
+    run = {"tree": tree, "hashes": hashes, "selected": selected, "started": now_ms()}
+    if not usage["ok"] or not UNITS["lenses"]:
+        # The workflow stops right here (usage limit, or no lenses) and never reaches `mark`: the run
+        # holds no units, so builders aren't kept off them (`active_units`).
+        run["finished"] = run["started"]
+    save(RUN, run)
     project = load(PROJECT_FILE, {})
     from . import lenses as lens_rules  # noqa: PLC0415
     print(json.dumps({
         "lenses": list(UNITS["lenses"]),
         "secondOpinion": lens_rules.second_opinion(lens_rules.project_profile()),
         "project": {k: v for k, v in project.items() if not k.startswith("_")},
-        "quota": quota(a.stop_at, getattr(a, "stop_at_5h", None)),
+        "quota": usage,
         "open": carried(),
         "selected": selected,
         "remainingUnits": len(pending) - len(selected),
@@ -693,6 +699,25 @@ def cmd_record(a) -> None:
         print(f"listed {len(items)} for people in docs/assumptions/: {', '.join(i.ref for i in items)}")
 
 
+# A review run that started this long ago and never reached `mark` died; its units are free again.
+ACTIVE_FOR_MS = 3 * 60 * 60 * 1000
+
+
+def active_units() -> list[str]:
+    """The units a review run is working on now: planned, not yet marked, started within three hours.
+    Builders don't start on them meanwhile (`discipline tasks plan`), so the run's fixer never edits code
+    under a builder."""
+    run = load(RUN, None)
+    if not run or run.get("finished") or not run.get("started") or now_ms() - run["started"] > ACTIVE_FOR_MS:
+        return []
+    return [s["unit"] for s in run.get("selected", []) if s.get("unit")]
+
+
+def finish_run(run: dict) -> None:
+    run["finished"] = now_ms()
+    save(RUN, run)
+
+
 def cmd_mark(a) -> None:
     run = load(RUN, None)
     if not run:
@@ -717,6 +742,7 @@ def cmd_mark(a) -> None:
     append_jsonl(LEDGER, rows)
     record_trees(hashes, at)
     print(f"marked {len(a.pairs)} pairs, advanced {advanced} pairs touched only by reviewed fixes")
+    finish_run(run)
 
 
 def record_trees(hashes: dict, at: int) -> None:

@@ -9,3 +9,7 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
 | 2026-12-01 | [Working method set up with discipline 0.6.0](decisions/2026-12-01-working-method-set-up-with-discipline-0-6-0.md) | technical | together (maintainer) | method |  |
+| 2026-12-01 | [This repository commits per task, on main](decisions/2026-12-01-this-repository-commits-per-task-on-main.md) | technical | people (maintainer) | method |  |
+| 2026-12-01 | [Defects nobody refuted are fixed; a verifier without a verdict is a flake to investigate](decisions/2026-12-01-defects-nobody-refuted-are-fixed-a-verifier-without-a-verdic.md) | product | together (maintainer) | review |  |
+| 2026-12-01 | [Commits without task trailers are a gate warning, not a failure](decisions/2026-12-01-commits-without-task-trailers-are-a-gate-warning-not-a-failu.md) | product | people (maintainer) | method |  |
+| 2026-12-01 | [Bootstrap recommends that agents commit as the user, and the user pushes](decisions/2026-12-01-bootstrap-recommends-that-agents-commit-as-the-user-and-the-.md) | product | people (maintainer) | method |  |

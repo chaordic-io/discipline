@@ -10,7 +10,7 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from discipline import assumptions  # noqa: E402
+from discipline import assumptions, decisions, tasks, trace  # noqa: E402
 from test_tasks import PROPOSAL, TaskRepo  # noqa: E402
 
 HEAD = assumptions.INTRO.format(title="Invoicing", what="the proposal", link="Proposal: x\n")
@@ -81,8 +81,15 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(self.tick(block).state(), "open")
         self.assertEqual(self.tick(block, asked).state(), "confirmed")
         self.assertEqual(self.tick(block, asked, ("  - [x] Keep", "  - [ ] Keep"), ("  - [ ] Change", "  - [x] Change")).state(), "changed")
-        # The built option left ticked next to another one: which did they mean?
-        self.assertEqual(self.tick(block, asked, ("  - [ ] Change", "  - [x] Change")).state(), "unclear")
+        # The built option left ticked next to another one: the other one is the answer. (Changed from
+        # "unclear" after the maintainer answered exactly this way, docs/assumptions/general.md A1, 2026-12-01.)
+        left = self.tick(block, asked, ("  - [ ] Change", "  - [x] Change"))
+        self.assertEqual((left.state(), left.answer()), ("changed", "Change"))
+        three = assumptions.render(1, "Q?", ["Keep", "Change", "Drop"], "built", 1)
+        both = self.tick(three, asked, ("  - [ ] Change", "  - [x] Change"), ("  - [ ] Drop", "  - [x] Drop"))
+        self.assertEqual(both.state(), "unclear")  # two options besides the built one: which did they mean?
+        said = self.tick(block, asked, ("  - [ ] Other:", "  - [x] Other: defects are always fixed"))
+        self.assertEqual((said.state(), said.answer()), ("changed", "Other: defects are always fixed"))
         self.assertEqual(self.tick(block, asked, ("  - [x] Keep", "  - [ ] Keep")).state(), "unclear")  # nothing ticked
         other = (asked, ("  - [x] Keep", "  - [ ] Keep"))
         self.assertEqual(self.tick(block, *other, ("  - [ ] Other:", "  - [x] Other:")).state(), "unclear")  # no words
@@ -90,6 +97,12 @@ class ParseTest(unittest.TestCase):
                              ("number them like chat messages", "changed"), ("use the talk-page format", "changed"),
                              ("see docs/notes/credit.md", "changed")):
             self.assertEqual(self.tick(block, *other, ("  - [ ] Other:", f"  - [x] Other: {words}")).state(), state, words)
+
+    def test_a_review_recommendation_repeated_among_the_options_is_listed_once(self):
+        self.assertTrue(assumptions._same_option("Record them as open", "Record them as open. This is the safer option."))
+        self.assertTrue(assumptions._same_option("record them as OPEN!", "Record them as open"))
+        self.assertFalse(assumptions._same_option("Record", "Build them"))
+        self.assertFalse(assumptions._same_option("", "Build them"))
 
     def test_a_link_in_other(self):
         for text, link in (("Other: see [the note](docs/notes/a.md)", "docs/notes/a.md"),
@@ -109,6 +122,44 @@ class ParseTest(unittest.TestCase):
         path.write_bytes(path.read_text(encoding="utf-8").encode("utf-16"))
         with self.assertRaises(assumptions.AssumptionError):
             assumptions.parse(path)
+
+
+class RefTest(unittest.TestCase):
+    """The one reading of item references and task ids, which settle, `decisions new --from` and trace share."""
+
+    def test_item_references(self):
+        for ref in ("invoicing#a3", "invoicing.md#a3", "docs/assumptions/invoicing.md#a3", " invoicing#A3 ", "invoicing#a03"):
+            self.assertEqual(assumptions.parse_ref(ref), ("invoicing", 3), ref)
+        self.assertEqual(assumptions.parse_ref("general#a1"), ("general", 1))
+        for ref in ("invoicing", "invoicing#3", "invoicing#a", "docs/other/x.md#a1", "", None, "invoicing/01"):
+            self.assertIsNone(assumptions.parse_ref(ref), ref)
+
+    def test_task_ids(self):
+        self.assertEqual(tasks.parse_id("invoicing/02"), ("invoicing", 2))
+        self.assertEqual(tasks.parse_id(" build-workflow/10 "), ("build-workflow", 10))
+        for ref in ("invoicing", "invoicing/x", "a/b/01", "invoicing#a1", "", None):
+            self.assertIsNone(tasks.parse_id(ref), ref)
+
+    def test_decisions_and_trace_accept_the_same_spellings(self):
+        self.assertEqual(trace.norm_ref("docs/assumptions/invoicing.md#A3"), "invoicing#a3")
+        repo = TaskRepo()
+        try:
+            r = repo
+            r.ok("assumptions", "add", "Gaps?", "--proposal", "invoicing", "--option", "Allow", "--option", "No")
+            r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+            for ref in ("invoicing#a1", "invoicing#A1", "docs/assumptions/invoicing.md#a1", "invoicing/01", "invoicing/1"):
+                self.assertTrue(decisions.source_exists(ref, r.root), ref)
+            for ref in ("invoicing#a2", "invoicing/02", "nothing"):
+                self.assertFalse(decisions.source_exists(ref, r.root), ref)
+            # Every task spelling it accepts names the one task file, and trace reads it the same way.
+            for ref in ("invoicing/01", "invoicing/1", "invoicing/001"):
+                self.assertEqual(decisions.task_file_id(ref, r.root), "invoicing/01", ref)
+                self.assertEqual(trace.norm_ref(ref), "invoicing/01", ref)
+            self.assertEqual(decisions.task_file_id("invoicing/02", r.root), "")
+            self.assertEqual(tasks.norm_id("x/100"), "x/100")
+            self.assertEqual(tasks.norm_id(" nothing "), "nothing")
+        finally:
+            repo.close()
 
 
 class SettleTest(unittest.TestCase):
@@ -187,7 +238,7 @@ class SettleTest(unittest.TestCase):
         r.ok("tasks", "new", "Billing", "--proposal", "invoicing", "--owns", "src/billing/")
         r.ok("tasks", "start", "invoicing/01")
         r.write("src/billing/numbers.py", "seq = 1\n")
-        r.ok("tasks", "built", "invoicing/01")
+        r.ok("tasks", "built", "invoicing/01", "--no-tests", "fixture code; these tests are about other behaviour")
         (r.root / "docs/proposals/invoicing.md").unlink()  # renamed or removed since
         rows = [{"unit": "billing", "lens": "behaviour", "file": "src/billing/numbers.py", "title": f"Gaps {n}?", "status": "assumed",
                  "scenario": "spec silent", "fix": "allow", "options": ["allow", "no"]} for n in (1, 2)]

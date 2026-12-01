@@ -7,8 +7,11 @@
                                       every task with its state (done is worked out from the review ledger)
     discipline tasks plan [--max N]   the tasks that can be built now, as JSON (one by default)
     discipline tasks start ID         mark a task building and snapshot the tree it starts from
-    discipline tasks built ID         mark a task built: the gate passed; records the units it changed,
-                                      which the review loop then reviews
+    discipline tasks built ID [--strict] [--no-tests REASON] [--json]
+                                      mark a task built, after checking it: its acceptance tests exist
+                                      and changed, code didn't change without a test (unless waived,
+                                      with the reason), and the project's gate passes; records the
+                                      units it changed, which the review loop then reviews
     discipline tasks set ID STATUS [--reason R]
                                       draft | ready | blocked (with the reason) | dropped
 
@@ -37,6 +40,7 @@ import argparse
 import datetime as dt
 import json
 import re
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -70,6 +74,14 @@ BODY = """
 
 <!-- What to build, precisely enough for an agent that knows nothing else: the proposal's build step,
 the spec sections and decisions it rests on, and what done looks like (the acceptance tests). -->
+
+## Tests
+
+<!-- How this task proves it works: the acceptance tests (named in `acceptance:`, which must exist and
+change with the task), and the kinds it needs: property or fuzz tests for parsers, conversions and
+invariants; tests against the real service for code that talks to one (E5); a regression test that
+fails without the fix. `discipline tasks built` refuses code changed without a test, unless waived
+with the reason (`--no-tests "<reason>"`). -->
 
 ## Built
 
@@ -364,6 +376,7 @@ def plan(max_tasks: int = 1, tasks: list[Task] | None = None) -> dict:
     building = [t for t in tasks if t.status == "building"]
     claimed: list[tuple[str, list[str]]] = [(t.id, t.owns) for t in building] + other_branches()
     alone = any(t.exclusive for t in building)
+    reviewing = set(review.active_units())
     selected, waiting = [], []
     blocking = blocking_assumptions()
     rows = ledger_rows()  # once: the ledger only grows, and this runs at every session start
@@ -375,6 +388,10 @@ def plan(max_tasks: int = 1, tasks: list[Task] | None = None) -> dict:
         if t.proposal not in statuses:
             statuses[t.proposal] = proposal_status(t)
         reason = why_waiting(t, by_id, questions, approved(t, statuses[t.proposal]), blocking, done)
+        if not reason and reviewing:
+            busy = sorted(reviewing & set(units_of(t.owns)))
+            if busy:
+                reason = f"the review loop is working on {', '.join(busy)}"
         if not reason:
             clash = next((who for who, owns in claimed if overlaps(t.owns, owns)), None)
             if alone or (t.exclusive and claimed):
@@ -490,6 +507,22 @@ def _cycle(by_id: dict[str, Task]) -> list[str]:
 
 # ---------------------------------------------------------------- commands
 
+TASK_ID = re.compile(r"^([\w.-]+)/(\d+)$")
+
+
+def parse_id(ref: str) -> tuple[str, int] | None:
+    """A task id `<proposal>/<NN>` as (proposal, number), or None when `ref` isn't one."""
+    m = TASK_ID.match((ref or "").strip())
+    return (m.group(1), int(m.group(2))) if m else None
+
+
+def norm_id(ref: str) -> str:
+    """A task id in its one spelling, `<proposal>/<NN>` (`invoicing/1` and `invoicing/001` are both
+    `invoicing/01`), or `ref` stripped when it isn't a task id. Task ids are compared in this form."""
+    parsed = parse_id(ref)
+    return f"{parsed[0]}/{parsed[1]:02d}" if parsed else (ref or "").strip()
+
+
 def find(tid: str) -> Task:
     tasks = {t.id: t for t in all_tasks()}
     if tid not in tasks:
@@ -516,6 +549,9 @@ def start(tid: str) -> Task:
     clash = next((who for who, owns in others if overlaps(t.owns, owns)), None)
     if clash and not reason:
         reason = f"its paths overlap those of {clash}"
+    busy = sorted(set(review.active_units()) & set(units_of(t.owns)))
+    if busy and not reason:
+        reason = f"the review loop is working on {', '.join(busy)}"
     if reason:
         raise TaskError(f"{tid} can't start: {reason}")
     base = review.snapshot_tree()
@@ -537,9 +573,153 @@ def changed_since(base: str) -> list[str]:
     return sorted(p for p in out.split("\0") if p)
 
 
-def built(tid: str) -> tuple[Task, list[str]]:
-    """Mark a task built. Returns the task and the files it changed outside what it owns (the
-    records under docs/, .agents/ and .claude/review/ aside)."""
+# Which files are tests, unless the project says (`testGlobs` in .claude/review/project.json).
+DEFAULT_TEST_GLOBS = ["**/test_*", "**/*_test.*", "**/*.test.*", "**/*.spec.*", "**/tests/**",
+                      "**/test/**", "**/__tests__/**", "**/spec/**", "**/specs/**"]
+
+
+def project() -> dict:
+    """The project's settings (.claude/review/project.json), {} when there is none; TaskError when it is
+    hand-edited into something unreadable, which commands report rather than crash on."""
+    try:
+        out = review.load(review.PROJECT_FILE, {})
+    except (OSError, ValueError) as e:
+        raise TaskError(f"invalid .claude/review/project.json: {e}") from e
+    if not isinstance(out, dict):
+        raise TaskError("invalid .claude/review/project.json: not a JSON object")
+    return out
+
+
+def test_globs() -> list[str]:
+    globs = project().get("testGlobs")
+    return [g for g in globs if isinstance(g, str)] if isinstance(globs, list) and globs else DEFAULT_TEST_GLOBS
+
+
+def gate_command() -> str:
+    """The project's gate as a command (`gate` in .claude/review/project.json; backticks around it are
+    dropped, as the template's prose sometimes has them)."""
+    return str(project().get("gate") or "").strip().strip("`").strip()
+
+
+def run_gate() -> tuple[bool, str]:
+    """Run the gate in the repository: (passed, the last lines of its output)."""
+    command = gate_command()
+    if not command or command.startswith("<"):
+        raise TaskError("no gate command: set `gate` in .claude/review/project.json to the command that runs it")
+    r = subprocess.run(command, shell=True, cwd=review.ROOT, capture_output=True, text=True)
+    tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-25:])
+    return r.returncode == 0, tail
+
+
+def is_test(path: str) -> bool:
+    return review.matches(path, test_globs())
+
+
+def is_code(path: str) -> bool:
+    """A changed file that needs a test with it: not a test, not a record, not Markdown."""
+    return not path.startswith(RECORDS) and not is_test(path) and not path.endswith((".md", ".markdown"))
+
+
+def acceptance_path(entry: str) -> str | None:
+    """The file or directory an acceptance entry names, or None when it names none: a spec rule, a
+    description, a dotted test name (`tests.test_tasks.BuiltTest`, `tests.e2e.login`), left to the review; a
+    file outside a folder is `name.ext`, with a single dot. A test inside a
+    file (`path::Class::test`, `path:12`) and an anchor (`docs/SPEC.md#tasks`) name their file."""
+    entry = entry.strip()
+    if not entry or " " in entry:
+        return None
+    path = entry.split("#", 1)[0].split("::", 1)[0].split(":", 1)[0]
+    if "/" in path or (path.count(".") == 1 and re.search(r"\.[a-z0-9]{1,5}$", path)):
+        return path  # a dotted test name (`tests.e2e.login`) has more than one dot: not a file
+    return None
+
+
+def check_built(t: Task, changed: list[str], strict: bool, no_tests: str, base: str = "") -> list[str]:
+    """Why the task can't be marked built yet ([] when it can, before the gate)."""
+    problems = []
+    for entry in t.acceptance:
+        path = acceptance_path(entry)
+        if path is None:
+            continue  # a spec rule or a description, checked by the review
+        if not (review.ROOT / path).exists():
+            problems.append(f"acceptance test {path} doesn't exist")
+        elif path.endswith((".md", ".markdown")):
+            continue  # a spec section: the task need not have changed it
+        elif changed and not any(c == path or c.startswith(path.rstrip("/") + "/") for c in changed):
+            problems.append(f"acceptance test {path} didn't change with the task")
+    code = [f for f in changed if is_code(f)]
+    if code and not any(is_test(f) for f in changed) and not no_tests.strip():
+        problems.append(f"code changed without a test ({', '.join(code[:5])}{' …' if len(code) > 5 else ''}): add "
+                        "the tests, or waive it with the reason (`--no-tests \"<reason>\"`)")
+    if strict:
+        outside = not_allowed(t, base, changed, t.owns)
+        if outside:
+            problems.append(f"changed files outside what it owns: {', '.join(outside[:10])}")
+    return problems
+
+
+# What a build may change besides the paths it owns: the records it updates (docs/), and the branch work
+# files people's sessions keep current while it runs. Everything else under .agents/ (the handover files
+# every session reads) and under .claude/review/ (the review loop's state) is outside any task.
+BUILD_RECORDS = ("docs/", ".agents/work/")
+# Review state other runs append to: the history freely; the ledger and the diff bases only for units
+# the task doesn't touch (a row for one of its own units would decide its own review).
+REVIEW_APPENDED = {".claude/review/history.jsonl": None, ".claude/review/ledger.jsonl": "unit",
+                   ".claude/review/trees.jsonl": "unit"}
+
+
+def _lines_at(tree: str, path: str) -> set[str]:
+    r = subprocess.run(["git", "cat-file", "-p", f"{tree}:{path}"], cwd=review.ROOT, capture_output=True, text=True)
+    return set(r.stdout.splitlines()) if r.returncode == 0 else set()
+
+
+def _review_rows_allowed(path: str, base: str, units: set[str]) -> bool:
+    if path not in REVIEW_APPENDED:
+        return False
+    key = REVIEW_APPENDED[path]
+    if key is None:
+        return True
+    if not base:
+        return False
+    try:
+        now = (review.ROOT / path).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return False
+    before = _lines_at(base, path)
+    for line in now:
+        if line in before or not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            return False
+        if not isinstance(row, dict) or row.get(key) in units or not row.get(key):
+            return False
+    return True
+
+
+def not_allowed(t: Task, base: str, changed: list[str], may_own: list[str]) -> list[str]:
+    """The files changed since `base` that a build of `t` may not change: outside `may_own` and the
+    records a build updates (`BUILD_RECORDS`); under .claude/review/, anything but the history and
+    the ledger and tree rows of units the task doesn't touch."""
+    units = {u for f in changed if (u := review.unit_of(f))} | set(units_of(t.owns))
+    out = []
+    for f in changed:
+        if owned(f, may_own) or f.startswith(BUILD_RECORDS):
+            continue
+        if f.startswith(".claude/review/") and _review_rows_allowed(f, base, units):
+            continue
+        out.append(f)
+    return out
+
+
+def built(tid: str, strict: bool = False, no_tests: str = "", gate: bool = True) -> tuple[Task, list[str]]:
+    """Mark a task built, once it is verified: its acceptance tests exist and changed, code didn't
+    change without a test (unless `no_tests` gives the reason), with `strict` nothing changed outside
+    what it owns (`not_allowed`: docs/ and the branch work files aside, and no review state for its own
+    units), and the project's gate passes. Returns the task and the files it changed outside what
+    it owns (the records under docs/, .agents/ and .claude/review/ aside). On a failed check the task
+    stays building; TaskError says why."""
     t = find_valid(tid)
     if t.status != "building":
         raise TaskError(f"{tid} is {t.status}, not building (`discipline tasks start` it first)")
@@ -548,8 +728,18 @@ def built(tid: str) -> tuple[Task, list[str]]:
         units = sorted({u for f in changed if (u := review.unit_of(f))})
         outside = [f for f in changed if not owned(f, t.owns) and not f.startswith(RECORDS)]
     else:
-        units, outside = units_of(t.owns), []
-    write(t, status="built", built=now_stamp(), units=units)
+        changed, units, outside = [], units_of(t.owns), []
+    problems = check_built(t, changed, strict, no_tests, t.base if changed else "")
+    if problems:
+        raise TaskError(f"{tid} isn't built yet:\n- " + "\n- ".join(problems))
+    if gate:
+        passed, tail = run_gate()
+        if not passed:
+            raise TaskError(f"{tid} isn't built yet: the gate (`{gate_command()}`) fails:\n{tail}")
+    fields = {"status": "built", "built": now_stamp(), "units": units}
+    if no_tests.strip():
+        fields["tests-waived"] = no_tests.strip()
+    write(t, **fields)
     return find(tid), outside
 
 
@@ -592,7 +782,11 @@ def main(argv: list[str] | None = None) -> int:
     pl = sub.add_parser("plan")
     pl.add_argument("--max", type=int, default=1, help="how many tasks to start at once (default 1)")
     sub.add_parser("start").add_argument("id")
-    sub.add_parser("built").add_argument("id")
+    bt = sub.add_parser("built")
+    bt.add_argument("id")
+    bt.add_argument("--strict", action="store_true", help="refuse files changed outside what the task owns")
+    bt.add_argument("--no-tests", default="", metavar="REASON", help="code changed without a test, and why that is right")
+    bt.add_argument("--json", action="store_true", help="print the built task as JSON (one line), with the units it changed")
     st = sub.add_parser("set")
     st.add_argument("id")
     st.add_argument("status", choices=SETTABLE)
@@ -620,7 +814,10 @@ def main(argv: list[str] | None = None) -> int:
             t = start(a.id)
             print(f"building {t.id}: {t.title} (owns {', '.join(t.owns)})")
         elif a.cmd == "built":
-            t, outside = built(a.id)
+            t, outside = built(a.id, a.strict, a.no_tests)
+            if a.json:
+                print(json.dumps({**as_json(t), "outside": outside}))
+                return 0
             print(f"built {t.id}; the review loop reviews units {', '.join(t.units) or '(none changed)'} next")
             if outside:
                 print(f"warning: changed files outside what it owns: {', '.join(outside[:20])}")

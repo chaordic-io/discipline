@@ -1,0 +1,120 @@
+"""`discipline trace`: from a proposal, a task, an assumption or a file, to the request, the decisions,
+the tasks, their commits (by trailer) and review outcomes, and the assumptions with their answers. Real
+git repositories, through the `discipline` command."""
+import json
+import re
+import sys
+import unittest
+from pathlib import Path
+
+PLUGIN = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PLUGIN / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_tasks import PROPOSAL, TaskRepo  # noqa: E402
+
+
+class TraceTest(unittest.TestCase):
+    def setUp(self):
+        self.repo = r = TaskRepo()
+        r.git("config", "user.name", "Trace Test")
+        r.write("docs/proposals/invoicing.md", PROPOSAL.format(status="accepted").replace(
+            "## Summary", '## Request (verbatim)\n\n"Number our invoices." (Ann, 2026-12-01)\n\n## Summary'))
+        r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+        r.ok("tasks", "new", "Pages", "--proposal", "invoicing", "--owns", "src/pages/")
+        r.ok("assumptions", "add", "Gaps in numbers?", "--proposal", "invoicing", "--task", "invoicing/01",
+             "--option", "Allow", "--option", "No gaps")
+        r.ok("decisions", "new", "Numbers from a sequence", "--kind", "technical", "--by", "agent", "--from", "invoicing/01")
+        r.ok("decisions", "new", "Unrelated", "--kind", "technical", "--by", "agent")
+        r.ok("build", "prepare", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("src/billing/test_numbers.py", "def test(): pass\n")
+        r.ok("build", "integrate", "invoicing/01")
+        r.ok("tasks", "built", "invoicing/01")
+        rows = [{"unit": "billing", "lens": "tests", "severity": "low", "file": "src/billing/numbers.py",
+                 "title": "No property test", "status": "fixed"}]
+        (r.root / "o.json").write_text(json.dumps(rows))
+        r.ok("review", "record", str(r.root / "o.json"))
+        (r.root / "o.json").unlink()
+        r.ok("build", "commit", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 2\n")
+        r.commit("a fix without trailers")
+
+    def tearDown(self):
+        self.repo.close()
+
+    def trace(self, ref: str) -> dict:
+        return json.loads(self.repo.ok("trace", ref, "--json"))
+
+    def test_a_proposal_from_request_to_commit(self):
+        v = self.trace("invoicing")
+        self.assertEqual(v["proposal"]["request"], '"Number our invoices." (Ann, 2026-12-01)')
+        self.assertEqual([d["title"] for d in v["decisions"]], ["Numbers from a sequence"])
+        t1, t2 = v["tasks"]
+        self.assertEqual((t1["id"], t1["state"], [c["subject"] for c in t1["commits"]]), ("invoicing/01", "built", ["Numbers"]))
+        self.assertEqual([r["title"] for r in t1["review"]], ["No property test"])
+        self.assertEqual((t2["id"], t2["commits"]), ("invoicing/02", []))
+        self.assertEqual([(a["ref"], a["state"], a["built"]) for a in v["assumptions"]], [("invoicing#a1", "open", "Allow")])
+        md = self.repo.ok("trace", "invoicing")
+        self.assertIn("# Trace: Proposal invoicing", md)
+        self.assertIn("### Task invoicing/01: Numbers (built)", md)
+        self.assertIn("fixed: (tests/low) No property test", md)
+
+    def test_a_task_narrows_to_its_own(self):
+        v = self.trace("invoicing/01")
+        self.assertEqual([t["id"] for t in v["tasks"]], ["invoicing/01"])
+        self.assertEqual([a["ref"] for a in v["assumptions"]], ["invoicing#a1"])
+        self.assertEqual([t["id"] for t in self.trace("invoicing/02")["tasks"]], ["invoicing/02"])
+        self.assertEqual(self.trace("invoicing/02")["assumptions"], [])
+
+    def test_an_assumption_follows_its_answer_to_the_decision_and_the_task(self):
+        r = self.repo
+        text = (r.root / "docs/assumptions/invoicing.md").read_text()
+        r.write("docs/assumptions/invoicing.md", text.replace("- [ ] **A1.", "- [x] **A1.").replace(
+            "  - [x] Allow", "  - [ ] Allow").replace("  - [ ] No gaps", "  - [x] No gaps"))
+        dec = r.ok("decisions", "new", "No gaps in invoice numbers", "--kind", "product", "--by", "people", "--people", "Ann").strip()
+        r.ok("assumptions", "settle", "invoicing#a1", "--decision", dec, "--people", "Ann", "--owns", "src/billing/gaps/")
+        for ref in ("invoicing#a1", "docs/assumptions/invoicing.md#a1"):
+            v = self.trace(ref)
+            self.assertEqual(v["assumptions"][0]["state"], "settled")
+            self.assertIn("No gaps", v["assumptions"][0]["settled"])
+            self.assertEqual([d["title"] for d in v["decisions"]], ["No gaps in invoice numbers"])
+            self.assertEqual(sorted(t["id"] for t in v["tasks"]), ["invoicing/01", "invoicing/03"])  # where it came up, what it built
+        # The task that builds the answer leads back to the assumption and its decision too.
+        self.assertIn("(task invoicing/01) (answer task invoicing/03)", (r.root / "docs/assumptions/invoicing.md").read_text())
+        v = self.trace("invoicing/03")
+        self.assertEqual([t["id"] for t in v["tasks"]], ["invoicing/03"])
+        self.assertEqual([(a["ref"], a["state"]) for a in v["assumptions"]], [("invoicing#a1", "settled")])
+        self.assertEqual([d["title"] for d in v["decisions"]], ["No gaps in invoice numbers"])
+        self.assertIn("No gaps in invoice numbers", [d["title"] for d in self.trace("invoicing/01")["decisions"]])
+
+    def test_a_file_leads_back_to_its_tasks_and_says_which_commits_cant(self):
+        v = self.trace("src/billing/numbers.py")
+        self.assertEqual([c["tasks"] for c in v["commits"]], [[], ["invoicing/01"]])
+        self.assertEqual(len(v["untraced"]), 1)
+        self.assertEqual([t["tasks"][0]["id"] for t in v["traces"]], ["invoicing/01"])
+        self.assertIn("not traceable to a task", self.repo.ok("trace", "src/billing/numbers.py"))
+
+    def test_a_task_id_in_any_spelling_the_gate_accepts_is_traced_to_the_task(self):
+        r = self.repo
+        out = r.ok("decisions", "new", "Pages are numbered", "--kind", "technical", "--by", "agent", "--from", "invoicing/2")
+        stored = (r.root / out.strip().splitlines()[-1]).read_text()
+        self.assertIn("from: invoicing/02", stored)  # stored as the task file spells its id
+        # A hand-written `from:` in another spelling still traces: ids are compared in one spelling.
+        hand = r.root / r.ok("decisions", "new", "Pages by hand", "--kind", "technical", "--by", "agent").strip().splitlines()[-1]
+        hand.write_text(re.sub(r"(?m)^from:.*$", "from: invoicing/002", hand.read_text(), count=1))
+        for ref in ("invoicing/02", "invoicing/2"):
+            v = self.trace(ref)
+            self.assertEqual([t["id"] for t in v["tasks"]], ["invoicing/02"], ref)
+            self.assertEqual(sorted(d["title"] for d in v["decisions"]), ["Pages are numbered", "Pages by hand"], ref)
+        self.assertEqual([d["title"] for d in self.trace("invoicing/1")["decisions"]], ["Numbers from a sequence"])
+
+    def test_an_unknown_reference_says_what_it_takes(self):
+        out = self.repo.run("trace", "nothing-here")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("not a proposal", out.stderr)
+        self.assertIn("no task invoicing/09", self.repo.run("trace", "invoicing/09").stderr)
+        self.assertIn("no assumption invoicing#a9", self.repo.run("trace", "invoicing#a9").stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

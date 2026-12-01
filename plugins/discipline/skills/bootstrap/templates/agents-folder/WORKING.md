@@ -11,6 +11,17 @@ this project.
   clean and its tests pass: the gate, run on exactly what is being committed. Not even "work in
   progress" commits. This rule is not one of the choices below and doesn't change.
 
+- **Every commit names what it covers,** in git trailers at the end of its message: `Task: <proposal>/<NN>`
+  (one per task) and `Proposal: <name>`, so `discipline trace` can link the code to the request, the
+  decisions and the review. `discipline build commit` writes them; a commit outside any task has none.
+
+<!-- ADAPT: the granularity the user chose in bootstrap batch 3, with the date; keep `commits` in
+.claude/review/project.json the same (the tools read it there):
+- **Commit granularity: per task** (since <YYYY-MM-DD>): one commit per task, on the working branch.
+- **Commit granularity: per proposal** (since <YYYY-MM-DD>): a branch per proposal
+  (`git switch -c proposal/<name>`), a commit per task on it, squash-merged into the default branch when
+  the proposal is built, the merge message keeping every task's trailers. -->
+
 <!-- ADAPT: keep the one policy the user chose in bootstrap batch 3, with the date, and delete the others. -->
 - **The user commits.** Agents leave work uncommitted, gated and described in the branch's work file,
   and say when nothing is running so the user can commit.

@@ -31,15 +31,16 @@
     {
       "id": "review-loop",
       "include": [
-        "plugins/discipline/workflows/**",
         "plugins/discipline/agents/**",
         "plugins/discipline/hooks/readonly_guard.py",
-        "plugins/discipline/src/discipline/review.py",
         "plugins/discipline/src/discipline/lenses.py",
-        "plugins/discipline/tests/test_review.py",
-        "plugins/discipline/tests/test_guard.py",
+        "plugins/discipline/src/discipline/review.py",
         "plugins/discipline/tests/parse_workflow.js",
-        "plugins/discipline/tests/run_workflow.js"
+        "plugins/discipline/tests/run_workflow.js",
+        "plugins/discipline/tests/test_build_loop.py",
+        "plugins/discipline/tests/test_guard.py",
+        "plugins/discipline/tests/test_review.py",
+        "plugins/discipline/workflows/**"
       ],
       "lenses": [
         "security",
@@ -84,16 +85,20 @@
     {
       "id": "records",
       "include": [
+        "plugins/discipline/hooks/session_hooks.py",
+        "plugins/discipline/src/discipline/assumptions.py",
+        "plugins/discipline/src/discipline/build.py",
         "plugins/discipline/src/discipline/decisions.py",
         "plugins/discipline/src/discipline/frontmatter.py",
-        "plugins/discipline/src/discipline/assumptions.py",
         "plugins/discipline/src/discipline/tasks.py",
+        "plugins/discipline/src/discipline/trace.py",
         "plugins/discipline/src/discipline/work.py",
-        "plugins/discipline/hooks/session_hooks.py",
+        "plugins/discipline/tests/test_assumptions.py",
+        "plugins/discipline/tests/test_build.py",
         "plugins/discipline/tests/test_decisions.py",
         "plugins/discipline/tests/test_tasks.py",
         "plugins/discipline/tests/test_team.py",
-        "plugins/discipline/tests/test_assumptions.py"
+        "plugins/discipline/tests/test_trace.py"
       ],
       "lenses": [
         "security",

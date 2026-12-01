@@ -263,19 +263,35 @@ Report the ids fixed (each entry in \`fixed\` must be exactly an id such as \`ap
 // Skeptical batch verification. Confirmed findings are flagged `confirmed` so that, if their fix is
 // deferred, a later run can fix them without verifying them again.
 const verdictsByIndex = (v) => new Map(((v && v.verdicts) || []).map((x) => [x.index, x]))
-const verifyOnce = (findings, scope) =>
+const askVerifier = (findings, scope, label) =>
   agent(
     `You are a skeptical senior engineer verifying code-review findings (${scope}) of the ${PROJECT.name} repo (read-only; do not modify files).
 For EACH finding below, try to REFUTE it by reading the actual code, ${PROJECT.docs}, the decisions in force for its area or spec section (\`discipline decisions list --area <area>\` or \`--spec <section>\`, which leaves superseded ones out) and docs/proposals/. real=true only if the problem genuinely exists in the current code and the fix is worthwhile for this project. If uncertain, a matter of taste, or already handled elsewhere, real=false. A QUESTION is real=true only if those documents genuinely don't settle the behaviour (or contradict each other) and the answer matters; real=false if they answer it, or if the user already answered it (\`discipline decisions search <words>\` searches decisions, proposals and answered review questions; say where). Give a short reason either way. Return one verdict per finding, using its index.
 
 ${findings.map((f, i) => `#${i} ${describe(f)}`).join('\n\n')}`,
-    { label: `verify:${scope}`, phase: 'Verify', schema: VERDICTS, agentType: READER },
+    { label, phase: 'Verify', schema: VERDICTS, agentType: READER },
   ).then((v) => {
     const byIdx = verdictsByIndex(v)
     return findings.map((f, i) => {
       const x = byIdx.get(i)
       const real = x ? x.real : null
       return { ...f, real, confirmed: real === true, verdict: x ? x.reason : 'not verified' }
+    })
+  })
+// A verifier that gives no verdict is a flake to investigate, not a reason to defer: the findings it
+// left are verified once more, and any still without a verdict are marked `flaky` and reported in the
+// run's result (docs/decisions/2026-12-01-defects-nobody-refuted-are-fixed-a-verifier-without-a-verdic.md).
+const verifyOnce = (findings, scope) =>
+  askVerifier(findings, scope, `verify:${scope}`).then((first) => {
+    const missing = first.filter((f) => f.real === null)
+    if (!missing.length) return first
+    return askVerifier(missing, scope, `verify-again:${scope}`).then((second) => {
+      const again = new Map(second.map((f) => [f.id, f]))
+      return first.map((f) => {
+        if (f.real !== null) return f
+        const g = again.get(f.id) || f
+        return g.real === null ? { ...g, flaky: true, verdict: 'no verdict from two verifiers: investigate the verifier' } : g
+      })
     })
   })
 
@@ -410,20 +426,24 @@ if (failedUnits.length) log(`review failed for: ${failedUnits.join(', ')} — th
 if (partialUnits.length) log(`partial review (files skipped) for: ${partialUnits.join(', ')} — they stay unmarked`)
 
 const all = results.flatMap((r) => r.findings).concat(reverified)
-const confirmed = all.filter((f) => f.real === true && !isQuestion(f))
+// A defect nobody refuted is fixed, including one no verifier could judge (it is marked flaky above and
+// reported) (docs/decisions/2026-12-01-defects-nobody-refuted-are-fixed-a-verifier-without-a-verdic.md).
+const confirmed = all.filter((f) => !isQuestion(f) && (f.real === true || f.real === null))
 // Questions a verifier confirmed (this run, or in an earlier one whose build was put off): the fixer
 // builds the recommendation of those that aren't blocking (recorded as assumed); the blocking ones wait
-// for people. Refuted ones are rejected below. A question no verifier could judge is treated like an
-// unverified defect: recorded open, verified again next run, and nothing is built for it meanwhile
-// (assumed 2026-12-01, not confirmed: the more restrictive of the two options).
+// for people. Refuted ones are rejected below. A question no verifier could judge is recorded open and
+// verified again next run, and nothing is built for it meanwhile: building one decides product
+// behaviour nobody checked against the spec (docs/decisions/2026-12-01-defects-nobody-refuted-are-fixed-a-verifier-without-a-verdic.md).
 const questions = all.filter((f) => isQuestion(f) && f.real === true).concat(carriedQuestions)
 const waiting = questions.filter((f) => f.blocking === true)
 let toAssume = questions.filter((f) => f.blocking !== true)
 const assumedOutcomes = []
 const rejectedByVerifier = all.filter((f) => f.real === false)
-const unverified = all.filter((f) => f.real === null)
+const unverified = all.filter((f) => f.real === null && isQuestion(f))
+const flaky = all.filter((f) => f.flaky)
 const disputed = all.filter((f) => f.disputed)
 log(`${all.length} findings: ${confirmed.length} confirmed, ${rejectedByVerifier.length} refuted, ${unverified.length} unverified, ${questions.length} questions (${toAssume.length} to build on the recommendation, ${waiting.length} waiting for people)`)
+if (flaky.length) log(`verifiers gave no verdict twice for ${flaky.map((f) => f.id).join(', ')}: a flake to investigate (defects among them go to the fixer as reported)`)
 if (disputed.length) log(`${disputed.length} serious findings refuted by one verifier but upheld by a second — sent to the fixer: ${disputed.map((f) => f.id).join(', ')}`)
 
 // The read-only phases must have changed nothing in the reviewed units. If they did, nothing is fixed
@@ -469,7 +489,7 @@ const record = (f, status, reason) =>
   })
 rejectedByVerifier.forEach((f) => record(f, 'rejected', f.verdict))
 waiting.forEach((f) => record(f, 'question', f.verdict))
-unverified.forEach((f) => record(f, 'open', 'verifier gave no verdict'))
+unverified.forEach((f) => record(f, 'open', 'no verifier gave a verdict (twice): verified again next run'))
 
 // A question whose build was put off for a passing reason (usage guard, a failed fixer, a read-only
 // breach, the delta limit) is recorded open, like a deferred defect, so the next run builds it.
@@ -619,6 +639,8 @@ return {
   // `questions` got nothing built (the blocking ones hold back the tasks in their unit).
   assumed: assumedOutcomes.map((f) => ({ id: f.id, unit: f.unit || null, file: f.file, title: f.title, unclear: f.scenario, options: f.options || [], built: f.fix })),
   questions: outcomes.filter((o) => o.status === 'question').map((o) => ({ unit: o.unit, file: o.file, title: o.title, unclear: o.scenario, options: o.options || [], recommended: o.fix, blocking: o.blocking === true })),
+  // Verifiers that gave no verdict twice: a flake in the loop to investigate, like a flaky test.
+  verifierFlakes: flaky.map((f) => ({ id: f.id, unit: f.unit || null, lens: f.lens, file: f.file, title: f.title })),
   disputed: disputed.map((f) => ({ id: f.id, lens: f.lens, severity: f.severity, file: f.file, title: f.title, verdict: f.verdict })),
   reviewed: plan.selected.map((s) => s.unit),
   marked: markPairs.length,

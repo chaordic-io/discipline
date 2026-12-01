@@ -215,5 +215,49 @@ class SearchAndWorkFileTest(unittest.TestCase):
         self.assertEqual(old, {"Who": "Bob", "Roadmap item": "?", "Owns": "src/b/"})
 
 
+class DecisionSourceTest(unittest.TestCase):
+    """A decision records where it came from (`from:`): a proposal, a task or an assumption; the gate
+    checks the reference resolves, and settling an assumption fills it in."""
+
+    def setUp(self):
+        from test_tasks import TaskRepo  # noqa: PLC0415
+        self.repo = TaskRepo()
+        self.repo.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+
+    def tearDown(self):
+        self.repo.close()
+
+    def problems(self) -> str:
+        return "\n".join(json.loads(self.repo.run("check", "--json").stdout)["problems"])
+
+    def test_from_takes_a_proposal_a_task_or_an_assumption(self):
+        r = self.repo
+        r.ok("assumptions", "add", "Gaps?", "--proposal", "invoicing", "--option", "Allow", "--option", "No")
+        for ref in ("docs/proposals/invoicing.md", "invoicing/01", "invoicing#a1", "docs/assumptions/invoicing.md#a1"):
+            path = r.ok("decisions", "new", f"From {ref}", "--kind", "technical", "--by", "agent", "--from", ref).strip()
+            self.assertEqual(frontmatter.read((r.root / path).read_text())["from"], ref)
+        for bad in ("docs/proposals/gone.md", "invoicing/09", "invoicing#a7", "whatever"):
+            self.assertIn("doesn't exist", r.run("decisions", "new", "X", "--from", bad).stderr, bad)
+        self.assertNotIn("from names", self.problems())
+
+    def test_the_gate_fails_on_a_from_that_names_nothing(self):
+        r = self.repo
+        path = r.ok("decisions", "new", "Y", "--kind", "technical", "--by", "agent", "--from", "invoicing/01").strip()
+        r.write(path, (r.root / path).read_text().replace("from: invoicing/01", "from: invoicing/05"))
+        r.ok("decisions", "index")
+        self.assertIn("from names invoicing/05, which doesn't exist", self.problems())
+
+    def test_settling_an_assumption_fills_in_the_decisions_from(self):
+        r = self.repo
+        r.ok("assumptions", "add", "Gaps?", "--proposal", "invoicing", "--option", "Allow", "--option", "No")
+        text = (r.root / "docs/assumptions/invoicing.md").read_text()
+        r.write("docs/assumptions/invoicing.md", text.replace("- [ ] **A1.", "- [x] **A1."))
+        dec = r.ok("decisions", "new", "Gaps are allowed", "--kind", "product", "--by", "people", "--people", "Ann").strip()
+        r.ok("assumptions", "settle", "invoicing#a1", "--decision", dec, "--people", "Ann")
+        self.assertEqual(frontmatter.read((r.root / dec).read_text())["from"], "invoicing#a1")
+        r.ok("decisions", "index")
+        self.assertNotIn("from names", self.problems())  # a settled item still resolves
+
+
 if __name__ == "__main__":
     unittest.main()

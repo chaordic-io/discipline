@@ -149,11 +149,15 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
   alone (a rename across the code, a dependency upgrade). A task still being worked out is `--draft`.
 - **The queue** is the accepted proposals, oldest first, each one's tasks in order.
   `discipline tasks plan` names the next task that can start (`--max N` for several at once, with
-  paths that don't overlap): its proposal is accepted, every task it depends on is done, no open review
-  question sits in its units, and no other task or branch owns its paths.
+  paths that don't overlap): its proposal is accepted, every task it depends on is done, no blocking
+  assumption holds it, no other task or branch owns its paths, and no review run is working on its units.
+  Link a dependency only where a task builds on another's code: it then waits until that one is
+  reviewed, which is right for parallel builders and needless between tasks one builder does in order.
 - **Building one:** `discipline tasks start <id>` (it snapshots the tree, and moves the proposal to
-  `building`), build it with tests, pass the gate, then `discipline tasks built <id>`. That records the
-  units it changed and warns about files changed outside what it owns.
+  `building`), build it with tests, then `discipline tasks built <id>`. That checks it before marking it
+  built: its acceptance tests exist and changed, code didn't change without a test (`--no-tests
+  "<reason>"` waives it, recorded), with `--strict` nothing changed outside what it owns, and the
+  project's gate passes. It records the units the task changed, for the review loop.
 - **Done means reviewed.** A built task is done once every lens of every unit it changed has been
   reviewed since (`discipline tasks list` works this out from the review ledger). So the loop is: build
   a task, run the review loop over what it changed (it picks those units up by itself, as changed),
@@ -162,6 +166,16 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
   set the proposal's status to `built`.
 - **Only the review loop fixes findings.** Builders build; the loop's fixer fixes what reviewers found.
   Each change is then either "built for task X" or "fixed for finding Y".
+- **The build loop** (`/discipline:build-loop`) runs all of this unattended: it plans, builds each task
+  with a builder confined to the task's paths (`discipline:builder`), verifies it with `discipline tasks
+  built --strict`, lists the builders' assumptions, runs the review loop over what it built, and commits
+  when `commits.by` in `.claude/review/project.json` is `agent`. It stops when nothing is ready, when a
+  task still fails verification after one repair, or at the usage or task limit. Before each round it
+  processes answered assumptions (`discipline doc answers`). With `build.concurrency` above 1, tasks
+  whose paths don't overlap are built in parallel worktrees (the code must be committed first).
+- **Commits name what they cover,** whoever commits: `Task: <id>` and `Proposal: <name>` trailers at the
+  end of the message (`discipline build commit` writes them), per task or per proposal as
+  `.agents/WORKING.md` says.
 - **Waiting on people** is rare: a blocking assumption holds back the task it names, and the tasks whose
   paths cover the unit a blocking review question is about, until it is settled (the bar is in "Deciding,
   assuming, asking"). `discipline tasks set <id> blocked --reason "..."` is for anything else outside

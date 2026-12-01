@@ -1,0 +1,310 @@
+"""The build loop's bookkeeping (`discipline build`): preparing a builder in place or in a worktree,
+bringing a worktree's work back as a patch, committing with trailers only through the gate, cleaning
+up; and `discipline assumptions add --json`. Real git repositories, through the `discipline` command."""
+import json
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+PLUGIN = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PLUGIN / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_tasks import TaskRepo  # noqa: E402
+from test_team import DISCIPLINE  # noqa: E402
+
+
+class BuildTest(unittest.TestCase):
+    def setUp(self):
+        self.repo = TaskRepo()
+        r = self.repo
+        r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/", "tests/billing/")
+        r.ok("tasks", "new", "Pages", "--proposal", "invoicing", "--owns", "src/pages/", "tests/pages/")
+        r.commit("tasks")
+
+    def tearDown(self):
+        self.repo.close()
+
+    def json(self, *args: str) -> dict:
+        return json.loads(self.repo.ok(*args))
+
+    def task_file(self, where: Path) -> dict:
+        return json.loads((where / ".claude/build/task.json").read_text())
+
+    def test_plan_gives_the_brief_and_the_settings(self):
+        plan = self.json("build", "plan")
+        self.assertEqual([t["id"] for t in plan["selected"]], ["invoicing/01"])  # concurrency 1 by default
+        self.assertIn("## Brief", plan["selected"][0]["brief"])
+        self.assertEqual(plan["settings"]["build"], {"concurrency": 1, "maxTasks": 8})
+        self.assertEqual(plan["settings"]["commits"]["by"], "user")
+        self.assertEqual(plan["settings"]["gate"], "true")
+        self.assertIn("ok", plan["quota"])
+        self.assertEqual(len(self.json("build", "plan", "--max", "2")["selected"]), 2)
+
+    def test_in_place_the_builder_works_in_the_repository_and_integrate_clears_its_guard(self):
+        r = self.repo
+        prep = self.json("build", "prepare", "invoicing/01")
+        self.assertFalse(prep["worktree"])
+        self.assertEqual(self.task_file(r.root)["owns"], ["src/billing/", "tests/billing/"])
+        self.assertEqual(r.meta("docs/tasks/invoicing/01-numbers.md")["status"], "building")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("tests/billing/test_numbers.py", "def test(): pass\n")
+        self.json("build", "integrate", "invoicing/01")
+        self.assertFalse((r.root / ".claude/build/task.json").exists())
+        r.ok("tasks", "built", "invoicing/01", "--strict")
+
+    def test_parallel_builders_work_in_worktrees_and_come_back_one_at_a_time(self):
+        r = self.repo
+        a = Path(self.json("build", "prepare", "invoicing/01", "--worktree")["path"])
+        b = Path(self.json("build", "prepare", "invoicing/02", "--worktree")["path"])
+        self.assertEqual(self.task_file(a)["id"], "invoicing/01")
+        (a / "src/billing").mkdir(parents=True, exist_ok=True)
+        (a / "src/billing/numbers.py").write_text("seq = 1\n")
+        (a / "tests/billing").mkdir(parents=True)
+        (a / "tests/billing/test_numbers.py").write_text("def test(): pass\n")
+        (b / "src/pages").mkdir(parents=True)
+        (b / "src/pages/home.py").write_text("home = 1\n")
+        (b / "tests/pages").mkdir(parents=True)
+        (b / "tests/pages/test_home.py").write_text("def test(): pass\n")
+        self.assertFalse((r.root / "src/billing/numbers.py").exists())  # nothing in the repository yet
+        out = self.json("build", "integrate", "invoicing/01")
+        self.assertEqual(sorted(out["applied"]), ["src/billing/numbers.py", "tests/billing/test_numbers.py"])
+        self.assertFalse(a.exists())
+        r.ok("tasks", "built", "invoicing/01", "--strict")
+        self.json("build", "integrate", "invoicing/02")
+        r.ok("tasks", "built", "invoicing/02", "--strict")  # sees only its own change, not invoicing/01's
+        self.assertEqual(r.meta("docs/tasks/invoicing/02-pages.md")["units"], ["core"])
+        self.assertTrue((r.root / "src/billing/numbers.py").exists() and (r.root / "src/pages/home.py").exists())
+
+    def test_parallel_builds_need_the_code_committed(self):
+        r = self.repo
+        r.write("src/billing/wip.py", "x = 1\n")
+        out = r.run("build", "prepare", "invoicing/01", "--worktree")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("commit the code first (uncommitted: src/billing/wip.py)", out.stderr)
+        self.assertEqual(r.meta("docs/tasks/invoicing/01-numbers.md")["status"], "ready")  # not started
+        r.write("docs/SPEC.md", "records may be uncommitted\n")
+        (r.root / "src/billing/wip.py").unlink()
+        self.json("build", "prepare", "invoicing/01", "--worktree")
+
+    def test_a_patch_that_no_longer_applies_keeps_the_worktree(self):
+        r = self.repo
+        a = Path(self.json("build", "prepare", "invoicing/01", "--worktree")["path"])
+        (a / "src/billing/invoice.py").write_text("total = 1\n")
+        r.write("src/billing/invoice.py", "total = 2\n")  # changed in the repository meanwhile
+        out = r.run("build", "integrate", "invoicing/01")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("don't apply", out.stderr)
+        self.assertTrue(a.exists())
+        self.assertIn("removed 1 worktrees: invoicing/01", r.ok("build", "cleanup"))
+        self.assertFalse(a.exists())
+
+    def test_a_retried_integrate_applies_only_the_tasks_own_changes(self):
+        # A failed integrate must keep the task's base where its worktree started: moving it first made the
+        # retry's patch delete what other tasks integrated meanwhile.
+        r = self.repo
+        r.write("src/pages/home.py", "home = 0\n")
+        r.commit("home")
+        a = Path(self.json("build", "prepare", "invoicing/01", "--worktree")["path"])
+        b = Path(self.json("build", "prepare", "invoicing/02", "--worktree")["path"])
+        (a / "src/billing").mkdir(parents=True, exist_ok=True)
+        (a / "src/billing/numbers.py").write_text("seq = 1\n")
+        self.json("build", "integrate", "invoicing/01")
+        (b / "src/pages/home.py").write_text("home = 1\n")
+        r.write("src/pages/home.py", "home = 2\n")  # conflicts with invoicing/02's change
+        out = r.run("build", "integrate", "invoicing/02")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("don't apply", out.stderr)
+        r.write("src/pages/home.py", "home = 0\n")  # the conflict resolved in the repository
+        out = self.json("build", "integrate", "invoicing/02")
+        self.assertEqual(out["applied"], ["src/pages/home.py"])
+        self.assertEqual((r.root / "src/pages/home.py").read_text(), "home = 1\n")
+        self.assertEqual((r.root / "src/billing/numbers.py").read_text(), "seq = 1\n")  # invoicing/01's work stays
+
+    def test_commit_runs_the_gate_and_adds_trailers(self):
+        r = self.repo
+        r.git("config", "user.name", "Builder Test")
+        self.json("build", "prepare", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("tests/billing/test_numbers.py", "def test(): pass\n")
+        self.json("build", "integrate", "invoicing/01")
+        self.assertIn("only built tasks are committed", r.run("build", "commit", "invoicing/01").stderr)
+        r.ok("tasks", "built", "invoicing/01")
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project["gate"] = "exit 1"
+        r.write(".claude/review/project.json", json.dumps(project))
+        self.assertIn("nothing committed: the gate", r.run("build", "commit", "invoicing/01").stderr)
+        project["gate"] = "true"
+        r.write(".claude/review/project.json", json.dumps(project))
+        r.ok("build", "commit", "invoicing/01")
+        log = r.git("log", "-1", "--format=%s%n%(trailers:key=Task,valueonly)%(trailers:key=Proposal,valueonly)")
+        self.assertEqual(log.split(), ["Numbers", "invoicing/01", "invoicing"])
+        self.assertEqual(r.git("status", "--porcelain").strip(), "")
+
+
+    def in_worktree(self, where: Path, *args: str) -> subprocess.CompletedProcess:
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+        return subprocess.run([DISCIPLINE, *args], cwd=where, capture_output=True, text=True, env=env)
+
+    def build_numbers(self) -> None:
+        r = self.repo
+        self.json("build", "prepare", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("tests/billing/test_numbers.py", "def test(): pass\n")
+        self.json("build", "integrate", "invoicing/01")
+        r.ok("tasks", "built", "invoicing/01")
+
+    def test_a_repair_after_integrate_is_confined_to_the_task_again(self):
+        r = self.repo
+        self.assertIn("not building", r.run("build", "prepare", "invoicing/01", "--resume").stderr)
+        self.json("build", "prepare", "invoicing/01")
+        self.json("build", "integrate", "invoicing/01")
+        self.assertFalse((r.root / ".claude/build/task.json").exists())
+        out = self.json("build", "prepare", "invoicing/01", "--resume")
+        self.assertEqual((out["path"], out["worktree"]), (str(r.root), False))
+        self.assertEqual(self.task_file(r.root)["owns"], ["src/billing/", "tests/billing/"])
+        self.assertEqual(r.meta("docs/tasks/invoicing/01-numbers.md")["status"], "building")  # not started again
+        self.json("build", "integrate", "invoicing/01")  # in place: only clears the task file again
+        self.assertFalse((r.root / ".claude/build/task.json").exists())
+
+    def test_nothing_is_committed_while_another_task_building_here_has_changes_in_the_tree(self):
+        r = self.repo
+        self.build_numbers()
+        r.ok("tasks", "start", "invoicing/02")  # building in place: its changes are in this tree, unverified
+        r.write("src/pages/home.py", "home = 1\n")
+        out = r.run("build", "commit", "invoicing/01")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("invoicing/02 is building in this tree", out.stderr)
+        self.assertEqual(r.git("log", "-1", "--format=%s").strip(), "tasks")  # no commit made
+
+    def test_a_task_building_in_its_worktree_does_not_hold_back_a_commit(self):
+        r = self.repo
+        self.json("build", "prepare", "invoicing/02", "--worktree")
+        self.build_numbers()
+        r.ok("build", "commit", "invoicing/01")
+        self.assertEqual(r.git("log", "-1", "--format=%(trailers:key=Task,valueonly)").strip(), "invoicing/01")
+
+    def test_reviewed_refuses_tasks_whose_units_await_review(self):
+        r = self.repo
+        self.build_numbers()
+        out = r.run("build", "commit", "invoicing/01", "--reviewed")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("not reviewed since they were built: invoicing/01 (billing:", out.stderr)
+        r.review_all("billing")
+        r.ok("build", "commit", "invoicing/01", "--reviewed")
+
+    def test_a_worktree_has_the_uncommitted_records_and_its_patch_applies_on_them(self):
+        r = self.repo
+        r.write("docs/SPEC.md", "# Spec\n\n## Numbers\nOne sequence.\n")  # uncommitted, as after the answers step
+        a = Path(self.json("build", "prepare", "invoicing/01", "--worktree")["path"])
+        self.assertEqual((a / "docs/SPEC.md").read_text(), "# Spec\n\n## Numbers\nOne sequence.\n")
+        (a / "docs/SPEC.md").write_text("# Spec\n\n## Numbers\nOne sequence, no gaps.\n")
+        (a / "src/billing/numbers.py").write_text("seq = 1\n")
+        (a / "tests/billing").mkdir(parents=True)
+        (a / "tests/billing/test_numbers.py").write_text("def test(): pass\n")
+        out = self.json("build", "integrate", "invoicing/01")
+        self.assertEqual(sorted(out["applied"]), ["docs/SPEC.md", "src/billing/numbers.py", "tests/billing/test_numbers.py"])
+        self.assertEqual((r.root / "docs/SPEC.md").read_text(), "# Spec\n\n## Numbers\nOne sequence, no gaps.\n")
+        r.ok("tasks", "built", "invoicing/01", "--strict")
+
+    def test_a_decision_made_in_a_worktree_comes_back_with_the_index_rebuilt(self):
+        r = self.repo
+        a = Path(self.json("build", "prepare", "invoicing/01", "--worktree")["path"])
+        made = self.in_worktree(a, "decisions", "new", "Numbers from one sequence", "--kind", "technical", "--by", "agent")
+        self.assertEqual(made.returncode, 0, made.stderr)
+        decision = made.stdout.strip()
+        out = self.json("build", "integrate", "invoicing/01")
+        self.assertIn(decision, out["applied"])
+        self.assertNotIn("docs/DECISIONS.md", out["applied"])  # rebuilt, not patched
+        self.assertTrue((r.root / decision).is_file())
+        self.assertIn(Path(decision).name, (r.root / "docs/DECISIONS.md").read_text())
+        check = json.loads(r.run("check", "--json").stdout)
+        self.assertFalse([p for p in check["problems"] if "DECISIONS" in p or "decision" in p.lower()], check["problems"])
+
+    def test_a_write_into_the_repository_during_a_parallel_build_stops_the_integration(self):
+        r = self.repo
+        a = Path(self.json("build", "prepare", "invoicing/01", "--worktree")["path"])
+        (a / "src/billing/numbers.py").write_text("seq = 1\n")
+        r.write("docs/notes.md", "records may change meanwhile\n")
+        ledger = r.root / ".claude/review/ledger.jsonl"
+        r.write(".claude/review/ledger.jsonl", (ledger.read_text() if ledger.exists() else "")
+                + json.dumps({"unit": "billing", "lens": "tests", "hash": "x", "at": 1}) + "\n")
+        out = r.run("build", "integrate", "invoicing/01")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("changed outside the records", out.stderr)
+        self.assertIn(".claude/review/ledger.jsonl", out.stderr)
+        self.assertNotIn("docs/notes.md", out.stderr)
+        self.assertTrue(a.exists())
+        self.assertFalse((r.root / "src/billing/numbers.py").exists())  # nothing integrated
+        ledger.unlink()
+        r.write("src/other.py", "x = 1  # a builder's shell write into the repository, outside its paths\n")
+        self.assertIn("src/other.py", r.run("build", "integrate", "invoicing/01").stderr)
+        (r.root / "src/other.py").unlink()
+        self.json("build", "integrate", "invoicing/01")
+        self.assertTrue((r.root / "src/billing/numbers.py").exists())
+
+
+class AddManyTest(unittest.TestCase):
+    def setUp(self):
+        self.repo = TaskRepo()
+
+    def tearDown(self):
+        self.repo.close()
+
+    def test_a_list_is_added_in_order_and_a_bad_item_adds_nothing(self):
+        r = self.repo
+        items = [{"question": "Gaps in numbers?", "options": ["Allow", "No gaps"], "proposal": "invoicing",
+                  "task": "invoicing/01", "where": "src/billing/numbers.py"},
+                 {"question": "Delete sent invoices?", "options": ["Void only", "Delete"], "proposal": "invoicing",
+                  "task": "invoicing/01", "blocking": True}]
+        f = r.root / "items.json"
+        f.write_text(json.dumps(items + [{"question": "No options", "options": ["one"]}]))
+        out = r.run("assumptions", "add", "--json", str(f))
+        self.assertIn("item 3: needs a question and at least two options", out.stderr)
+        self.assertFalse((r.root / "docs/assumptions/invoicing.md").exists())
+        f.write_text(json.dumps(items))
+        self.assertEqual(r.ok("assumptions", "add", "--json", str(f)).split(),
+                         ["docs/assumptions/invoicing.md#a1", "docs/assumptions/invoicing.md#a2"])
+        text = (r.root / "docs/assumptions/invoicing.md").read_text()
+        self.assertIn("**A1. Gaps in numbers?** — built (task invoicing/01 · src/billing/numbers.py)", text)
+        self.assertIn("**A2. Delete sent invoices?** — **blocking**", text)
+
+    def test_every_item_is_checked_before_any_is_written(self):
+        r = self.repo
+        good = {"question": "Gaps in numbers?", "options": ["Allow", "No gaps"], "proposal": "invoicing"}
+        f = r.root / "items.json"
+        for bad, why in [({"built": 3}, "`built` is the number of the option built, 1 to 2"),
+                         ({"built": 0}, "`built` is the number"), ({"built": "2nd"}, "`built` is the number"),
+                         ({"built": True}, "`built` is the number"),
+                         ({"options": ["Allow", None]}, "every option are non-empty text"),
+                         ({"options": "Allow, No gaps"}, "at least two options"),
+                         ({"where": 12}, "`where` is text")]:
+            f.write_text(json.dumps([good, {**good, "question": "Second?", **bad}]))
+            out = r.run("assumptions", "add", "--json", str(f))
+            self.assertEqual(out.returncode, 2, (bad, out.stderr))
+            self.assertIn(f"item 2: ", out.stderr)
+            self.assertIn(why, out.stderr)
+            self.assertNotIn("Traceback", out.stderr)
+            self.assertFalse((r.root / "docs/assumptions/invoicing.md").exists(), bad)
+        f.write_text(json.dumps([{**good, "built": 2}, {**good, "question": "Null built?", "built": None}]))
+        r.ok("assumptions", "add", "--json", str(f))
+        text = (r.root / "docs/assumptions/invoicing.md").read_text()
+        self.assertRegex(text, r"\[x\] No gaps|No gaps.*built")
+
+    def test_an_unreadable_items_file_is_an_error_not_a_traceback(self):
+        r = self.repo
+        for content in (None, "[{"):
+            f = r.root / "items.json"
+            if content is None:
+                f.unlink(missing_ok=True)
+            else:
+                f.write_text(content)
+            out = r.run("assumptions", "add", "--json", str(f))
+            self.assertEqual(out.returncode, 2)
+            self.assertIn("can't read the items in", out.stderr)
+            self.assertNotIn("Traceback", out.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

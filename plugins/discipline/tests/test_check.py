@@ -49,8 +49,6 @@ class Repo:
         shutil.rmtree(self.root, ignore_errors=True)
 
 
-
-
 class CheckTest(unittest.TestCase):
     def setUp(self):
         self.repo = Repo()
@@ -208,6 +206,75 @@ class CliTest(unittest.TestCase):
         for cmd in ("check", "review", "lenses"):
             r = subprocess.run([str(PLUGIN / "bin" / "discipline"), cmd, "--help"], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, (cmd, r.stderr))
+
+
+class UntracedCommitsTest(unittest.TestCase):
+    """The gate warns, never fails, about commits since `commits.since` that name no task or proposal."""
+
+    def setUp(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_tasks import TaskRepo  # noqa: PLC0415  (importable only once the tests folder is on sys.path, just above)
+        self.repo = TaskRepo()
+
+    def tearDown(self):
+        self.repo.close()
+
+    def check(self) -> dict:
+        return json.loads(self.repo.run("check", "--json").stdout)
+
+    def since(self, date: str) -> None:
+        path = self.repo.root / ".claude/review/project.json"
+        project = json.loads(path.read_text())
+        project["commits"] = {"by": "agent", "granularity": "task", "since": date}
+        path.write_text(json.dumps(project))
+
+    def test_only_commits_after_the_date_without_trailers_are_named(self):
+        r = self.repo
+        self.assertFalse([w for w in self.check()["warnings"] if w.startswith("commits")])  # no date: no check
+        self.since("2000-01-01")
+        r.commit("policy set")
+        policy = r.git("rev-parse", "--short", "HEAD").strip()
+        r.write("src/a.py", "a = 2\n")
+        r.commit("a fix\n\nTask: invoicing/01")
+        task = r.git("rev-parse", "--short", "HEAD").strip()
+        r.write("src/a.py", "a = 3\n")
+        r.commit("another\n\nProposal: invoicing")
+        proposal = r.git("rev-parse", "--short", "HEAD").strip()
+        r.write("src/a.py", "a = 4\n")
+        r.commit("no trailers")
+        bare = r.git("rev-parse", "--short", "HEAD").strip()
+        r.git("checkout", "-q", "-b", "side", "HEAD~1")
+        r.write("src/side.py", "s = 1\n")
+        r.commit("on a side branch\n\nTask: invoicing/02")
+        r.git("checkout", "-q", "main")
+        r.git("merge", "-q", "--no-ff", "-m", "merge the side branch", "side")
+        merge = r.git("rev-parse", "--short", "HEAD").strip()
+        out = self.check()
+        warns = [w for w in out["warnings"] if w.startswith("commits")]
+        self.assertEqual(len(warns), 1)
+        self.assertIn("name no task or proposal", warns[0])
+        self.assertNotIn("commits", " ".join(out["problems"]))
+        named = warns[0].rsplit(": ", 1)[1].replace(" …", "").split(", ")
+        self.assertIn(policy, named)
+        self.assertIn(bare, named)
+        self.assertNotIn(task, named)  # a Task: trailer
+        self.assertNotIn(proposal, named)  # a Proposal: trailer
+        self.assertNotIn(merge, named)  # merges are left out
+        self.assertEqual(int(warns[0].split()[1]), len(named))  # "commits: N commits since …" counts what it names
+        self.since("2999-01-01")
+        self.assertFalse([w for w in self.check()["warnings"] if w.startswith("commits")])
+        self.since("<YYYY-MM-DD>")  # the template's placeholder: not set yet
+        self.assertFalse([w for w in self.check()["warnings"] if w.startswith("commits")])
+
+    def test_an_unreadable_project_file_is_a_problem_not_a_crash(self):
+        r = self.repo
+        path = r.root / ".claude/review/project.json"
+        for broken in ('{"gate": "true",}', "[]"):
+            path.write_text(broken)
+            out = r.run("check", "--json")
+            self.assertNotIn("Traceback", out.stderr)
+            problems = json.loads(out.stdout)["problems"]
+            self.assertTrue(any("invalid .claude/review/project.json" in p for p in problems), problems)
 
 
 if __name__ == "__main__":

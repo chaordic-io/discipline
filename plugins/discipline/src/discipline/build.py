@@ -1,0 +1,282 @@
+"""The build loop's bookkeeping: `discipline build <command>`.
+
+    discipline build plan [--max N] [--stop-at P] [--stop-at-5h P]
+                          what can be built now (`tasks plan`), with the settings the build workflow
+                          needs and the usage quota, as JSON
+    discipline build prepare ID [--worktree | --resume]
+                          start the task and write .claude/build/task.json, which the builder's guard
+                          reads; with --worktree, in a fresh detached worktree of the repository as it
+                          is (parallel builds); with --resume, write the task file again for a task
+                          already building in the repository (a repair after integrate)
+    discipline build integrate ID
+                          bring a worktree's changes into the repository as a patch, then remove the
+                          worktree; without a worktree, just clear the task file
+    discipline build commit ID ... [--message M] [--reviewed]
+                          run the gate, then commit everything with `Task:` and `Proposal:` trailers;
+                          refused while another task's unverified changes are in the tree, and with
+                          --reviewed while a named task's units await review
+    discipline build cleanup
+                          remove leftover worktrees and task files of builds that died
+
+The workflow (`/discipline:build-loop`) runs these; they also work by hand. Settings come from
+.claude/review/project.json: `gate` (a runnable command), `build` ({"concurrency": 1, "maxTasks": 8}) and
+`commits` ({"by": "user" | "agent", "granularity": "task" | "proposal", "since": "<date>"}).
+
+Parallel builds need the code committed: only the records (docs/, .agents/, .claude/review/) may be
+uncommitted, and the worktree gets them as they are in the repository (the tree the task started from),
+so builders read the current spec, proposals and decisions. A worktree's changes come back as one patch
+per task against that tree, applied in order; the decision index is regenerated after each, not patched.
+Integrating refuses when the repository changed meanwhile outside the records and the paths of the tasks
+being built: a builder in a worktree wrote into the repository itself.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from . import review, tasks, trace
+
+STATE = review.ROOT / ".claude" / "build"
+WORKTREES = STATE / "worktrees"
+TASK_FILE = "task.json"
+
+DEFAULTS = {"build": {"concurrency": 1, "maxTasks": 8},
+            "commits": {"by": "user", "granularity": "task", "since": ""}}
+
+
+class BuildError(ValueError):
+    pass
+
+
+def settings() -> dict:
+    project = tasks.project()
+    out = {}
+    for key, default in DEFAULTS.items():
+        value = project.get(key) if isinstance(project.get(key), dict) else {}
+        out[key] = {**default, **{k: v for k, v in value.items() if k in default}}
+    return out
+
+
+def git(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess:
+    r = subprocess.run(["git", *args], cwd=cwd or review.ROOT, capture_output=True, text=True)
+    if check and r.returncode != 0:
+        raise BuildError(f"git {' '.join(args[:3])} failed: {(r.stderr or r.stdout).strip()[:500]}")
+    return r
+
+
+def worktree_of(tid: str) -> Path:
+    return WORKTREES / tid.replace("/", "__")
+
+
+def uncommitted_code() -> list[str]:
+    """Uncommitted changes outside the records: what a worktree of HEAD would not have."""
+    out = git("status", "--porcelain", "--untracked-files=all").stdout
+    paths = [line[3:].split(" -> ")[-1].strip('"') for line in out.splitlines() if line.strip()]
+    return [p for p in paths if not p.startswith(tasks.RECORDS)]
+
+
+def write_task_file(where: Path, t: tasks.Task) -> None:
+    folder = where / ".claude" / "build"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / TASK_FILE).write_text(json.dumps({"id": t.id, "owns": t.owns, "title": t.title, "file": t.rel()}, indent=1) + "\n")
+
+
+def plan(max_tasks: int | None = None, stop_at: float | None = None, stop_at_5h: float | None = None) -> dict:
+    s = settings()
+    n = max(1, int(max_tasks or s["build"]["concurrency"] or 1))
+    queue = tasks.plan(n)
+    project = tasks.project()
+    for item in queue["selected"]:
+        item["brief"] = (review.ROOT / item["file"]).read_text(encoding="utf-8")
+    return {**queue, "settings": {**s, "gate": tasks.gate_command(),
+                                  "fixGate": project.get("fixGate") or "",
+                                  "targetedChecks": project.get("targetedChecks") or ""},
+            "quota": review.quota(stop_at, stop_at_5h)}
+
+
+def prepare(tid: str, worktree: bool = False, resume: bool = False) -> dict:
+    t = tasks.find_valid(tid)
+    path = review.ROOT
+    if resume:
+        if worktree:
+            raise BuildError("--resume works in the repository itself, not in a worktree")
+        if t.status != "building":
+            raise BuildError(f"{tid} is {t.status}, not building: only a task being built is resumed")
+        write_task_file(path, t)
+        return {"id": t.id, "path": str(path), "worktree": False, "owns": t.owns}
+    if worktree:
+        dirty = uncommitted_code()
+        if dirty:
+            raise BuildError("parallel builds start from HEAD: commit the code first (uncommitted: "
+                             + ", ".join(dirty[:10]) + ")")
+        path = worktree_of(tid)
+        if path.exists():
+            raise BuildError(f"{tid} has a worktree already ({path.relative_to(review.ROOT)}); `discipline build cleanup` first")
+    t = tasks.start(tid)
+    if worktree:
+        WORKTREES.mkdir(parents=True, exist_ok=True)
+        git("worktree", "add", "--detach", str(path), "HEAD")
+        if t.base and review.tree_exists(t.base):
+            # The records as they are in the repository, uncommitted ones included.
+            git("read-tree", "-u", "--reset", t.base, cwd=path)
+    write_task_file(path, t)
+    return {"id": t.id, "path": str(path), "worktree": worktree, "owns": t.owns}
+
+
+def integrate(tid: str) -> dict:
+    """Apply a worktree's changes to the repository (or, built in place, nothing to apply). The task's
+    base is moved to the tree just before the patch, so `tasks built` sees this task's changes only."""
+    t = tasks.find_valid(tid)
+    path = worktree_of(tid)
+    applied: list[str] = []
+    if path.exists():
+        started = t.base if t.base and review.tree_exists(t.base) else ""
+        base = review.snapshot_tree()
+        if started:
+            stray = strays(t, started, base)
+            if stray:
+                keep = path.relative_to(review.ROOT)
+                raise BuildError(f"the repository changed outside the records and the other tasks' paths while {tid} was "
+                                 f"built in its worktree: {', '.join(stray[:10])}. Nothing integrated; look at those "
+                                 f"changes first (its worktree is kept at {keep})")
+        since = started or "HEAD"
+        git("add", "-A", cwd=path)
+        patch = git("diff", "--cached", "--binary", since, "--", ".", ":(exclude)docs/DECISIONS.md",
+                    ":(exclude).claude/build", cwd=path).stdout
+        applied = [p for p in git("diff", "--cached", "--name-only", since, "--", ".", ":(exclude)docs/DECISIONS.md",
+                                  ":(exclude).claude/build", cwd=path).stdout.splitlines() if p]
+        if patch.strip():
+            r = subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], cwd=review.ROOT, input=patch,
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                keep = path.relative_to(review.ROOT)
+                raise BuildError(f"{tid}'s changes don't apply to the repository as it is now ({r.stderr.strip()[:400]}); "
+                                 f"its worktree is kept at {keep} to rebuild from")
+        # Only once the patch is in: a failed integrate keeps the base the worktree started from, so a retry
+        # takes the same patch rather than one that reverts what the repository gained meanwhile.
+        review.pin_trees({base})
+        tasks.write(t, base=base)
+        if any(p.startswith("docs/decisions/") for p in applied):
+            from . import decisions  # noqa: PLC0415
+            decisions.INDEX.write_text(decisions.render(decisions.entries(), decisions.elsewhere()))
+        git("worktree", "remove", "--force", str(path))
+    (review.ROOT / ".claude" / "build" / TASK_FILE).unlink(missing_ok=True)
+    return {"id": tid, "applied": applied}
+
+
+def strays(t: tasks.Task, started: str, now: str) -> list[str]:
+    """Files the repository changed in between `started` (the tree a worktree task started from) and
+    `now` that nobody building may have changed: outside the records a build updates, the task's own
+    paths (a change there either conflicts with its patch or is reviewed with its unit) and those of the
+    other tasks being built or built since (their integrated work)."""
+    out = review._git("diff", "--name-only", "-z", "--no-renames", started, now).decode()
+    changed = sorted(p for p in out.split("\0") if p)
+    others = [o for x in tasks.all_tasks() if x.id != t.id and (x.status == "building" or (x.status == "built" and x.built >= t.started))
+              for o in x.owns]
+    return tasks.not_allowed(t, started, changed, t.owns + others)
+
+
+def message(ts: list[tasks.Task], text: str = "") -> str:
+    proposals = sorted({Path(t.proposal).stem for t in ts if t.proposal})
+    subject = text.strip() or (ts[0].title if len(ts) == 1 else f"{', '.join(proposals)}: {len(ts)} tasks")
+    lines = [subject, ""]
+    if len(ts) > 1:
+        lines += [f"- {t.id}: {t.title}" for t in ts] + [""]
+    lines += [f"Task: {t.id}" for t in ts] + [f"Proposal: {p}" for p in proposals]
+    return "\n".join(lines) + "\n"
+
+
+def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = False) -> str:
+    ts = [tasks.find_valid(tid) for tid in tids]
+    unfinished = [t.id for t in ts if t.status != "built"]
+    if unfinished:
+        raise BuildError(f"only built tasks are committed: {', '.join(unfinished)}")
+    # A task building in the repository itself (not in a worktree) has its changes in the tree, unverified:
+    # everything is staged below, so they would go in under the other tasks' trailers.
+    beside = [x.id for x in tasks.all_tasks() if x.status == "building" and x.id not in tids and not worktree_of(x.id).exists()]
+    if beside:
+        raise BuildError(f"nothing committed: {', '.join(beside)} {'is' if len(beside) == 1 else 'are'} building in this "
+                         "tree, so its unverified changes would go in too; finish it (`discipline tasks built`) or "
+                         "take its changes out first")
+    if reviewed:
+        rows = tasks.ledger_rows()
+        pending = [f"{t.id} ({', '.join(p[:4])}{' …' if len(p) > 4 else ''})" for t in ts if (p := tasks.unreviewed(t, rows))]
+        if pending:
+            raise BuildError(f"nothing committed: not reviewed since they were built: {'; '.join(pending)} "
+                             "(run the review loop over their units first)")
+    if gate:
+        passed, tail = tasks.run_gate()
+        if not passed:
+            raise BuildError(f"nothing committed: the gate (`{tasks.gate_command()}`) fails:\n{tail}")
+    git("add", "-A")
+    if not git("diff", "--cached", "--name-only").stdout.strip():
+        raise BuildError("nothing to commit")
+    r = subprocess.run(["git", "commit", "-q", "-F", "-"], cwd=review.ROOT, input=message(ts, text),
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise BuildError(f"git commit failed (is a git identity configured?): {(r.stderr or r.stdout).strip()[:400]}")
+    return git("rev-parse", "--short", "HEAD").stdout.strip()
+
+
+def untraced_commits(limit: int = 200) -> list[str]:
+    """Commits since `commits.since` that name no task or proposal in their trailers (merges aside), so
+    `discipline trace` can't tie them to anything. Empty when no date is set."""
+    since = str(settings()["commits"].get("since") or "")
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", since):
+        return []
+    return [c["short"] for c in trace.commits(limit)
+            if c["date"] >= since and len(c["parents"]) <= 1 and not c["tasks"] and not c["proposals"]]
+
+
+def cleanup() -> list[str]:
+    removed = []
+    if WORKTREES.is_dir():
+        for path in sorted(WORKTREES.iterdir()):
+            git("worktree", "remove", "--force", str(path), check=False)
+            shutil.rmtree(path, ignore_errors=True)
+            removed.append(path.name.replace("__", "/"))
+    git("worktree", "prune", check=False)
+    (STATE / TASK_FILE).unlink(missing_ok=True)
+    return removed
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="discipline build", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    pl = sub.add_parser("plan")
+    pl.add_argument("--max", type=int, help="how many tasks at once (default: build.concurrency)")
+    pl.add_argument("--stop-at", type=float)
+    pl.add_argument("--stop-at-5h", type=float)
+    pr = sub.add_parser("prepare")
+    pr.add_argument("id")
+    pr.add_argument("--worktree", action="store_true")
+    pr.add_argument("--resume", action="store_true", help="write the task file again for a task already building here")
+    sub.add_parser("integrate").add_argument("id")
+    co = sub.add_parser("commit")
+    co.add_argument("ids", nargs="+")
+    co.add_argument("--message", default="", help="the subject line (default: the task's title)")
+    co.add_argument("--reviewed", action="store_true", help="refuse tasks whose units await review since they were built")
+    sub.add_parser("cleanup")
+    a = p.parse_args(argv)
+    try:
+        if a.cmd == "plan":
+            print(json.dumps(plan(a.max, a.stop_at, a.stop_at_5h)))
+        elif a.cmd == "prepare":
+            print(json.dumps(prepare(a.id, a.worktree, a.resume)))
+        elif a.cmd == "integrate":
+            print(json.dumps(integrate(a.id)))
+        elif a.cmd == "commit":
+            print(f"committed {commit(a.ids, a.message, reviewed=a.reviewed)}: {', '.join(a.ids)}")
+        elif a.cmd == "cleanup":
+            removed = cleanup()
+            print(f"removed {len(removed)} worktrees" + (f": {', '.join(removed)}" if removed else ""))
+    except (BuildError, tasks.TaskError) as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    return 0

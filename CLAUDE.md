@@ -102,6 +102,13 @@ request loop, verification, delegation, handover) is /discipline:working.
 - **Generic in the plugin, specific in the project.** Nothing about one product, stack or team goes into
   the plugin; a lesson that holds in any project goes into `/discipline:working`.
 
+## Build loop
+`/discipline:build-loop` builds the tasks of accepted proposals unattended: plan, build each task with a
+builder confined to its paths, verify (`discipline tasks built --strict`), list the builders'
+assumptions, review, and commit (`commits.by` is `agent` here). Answered assumptions are processed before
+each round (`/discipline:answers`).
+- **Standing permission:** not given yet; propose a build run and wait for the maintainer's go-ahead.
+
 ## Review loop
 Run `/discipline:review-loop` at the end of each phase or sizeable feature, or as a periodic
 sweep. It is incremental and cheap when little has changed:

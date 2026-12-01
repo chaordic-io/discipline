@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""PreToolUse hook: the review loop's reviewers and verifiers cannot write.
+"""PreToolUse hook: the review loop's reviewers and verifiers cannot write, and the build loop's builders
+write only inside the task they build.
 
 Acts only for the plugin's read-only agent (agent_type `discipline:review-reader`); every other agent
 and the main session pass through untouched. It denies the file-editing tools outright, and Bash
@@ -7,8 +8,19 @@ commands that would change the repository: redirections into files, file-changin
 commands that change the working tree, history or refs, package installs, formatters and linters in
 fix mode, snapshot updates, and the review-loop commands that write its state.
 
-This is the first line of defence; the workflow's `discipline review touched` check after the
-read-only phases is the second. A Bash denylist can't be complete, so the two work together.
+For the builder (agent_type `discipline:builder`) it reads `.claude/build/task.json`, which the build
+loop writes into the tree the builder works in (`discipline build prepare`, and `--resume` before a
+repair): file edits are allowed inside the task's `owns` and under `docs/`, and denied elsewhere,
+including `.agents/` and `.claude/`; commands that commit, move the branch or change the loop's state are
+denied. Other shell commands, redirections included, are not checked for builders. Without that file
+the builder is not restricted (it is being used by hand).
+
+This is the first line of defence. The second: for reviewers, the workflow's `discipline review touched`
+check after the read-only phases; for builders, `discipline tasks built --strict` (changes outside the
+task's paths, docs/ and the branch work files, and review state for the task's own units, are refused)
+and `discipline build integrate` (a worktree task is refused when the repository itself changed outside
+the records and the other tasks' paths meanwhile). Shell writes into docs/ or a work file are left to
+the review.
 The hook must never break other sessions: on any error it allows the call.
 """
 from __future__ import annotations
@@ -16,6 +28,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from pathlib import Path
 
 READ_ONLY_AGENTS = {"discipline:review-reader"}
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -38,8 +51,67 @@ WRITING_BASH = [
 ]
 
 
+BUILDERS = {"discipline:builder"}
+BUILDER_BASH = [
+    (r"\bgit\s+(commit|push|reset|checkout|switch|stash|rebase|merge|cherry-pick|am|tag|branch\s+-[dDmM]|worktree|update-ref|clean)\b",
+     "changes the repository's history, branch or worktrees"),
+    (r"\bdiscipline\s+(tasks\s+(new|start|built|set)|review\s+(plan|record|mark|baseline|answer|requeue)|assumptions\s+(add|settle)|build\b|init\b)",
+     "changes the build or review loop's state, which the workflow does"),
+]
+BUILD_ALLOWED = ("docs/",)
+
+
+def task_file(start: Path) -> Path | None:
+    """The nearest `.claude/build/task.json` at or above `start`."""
+    for d in [start, *start.parents]:
+        f = d / ".claude" / "build" / "task.json"
+        if f.is_file():
+            return f
+    return None
+
+
+def builder_reason(event: dict) -> str | None:
+    tool = event.get("tool_name")
+    if tool == "Bash":
+        command = (event.get("tool_input") or {}).get("command") or ""
+        for pattern, what in BUILDER_BASH:
+            if re.search(pattern, command):
+                return f"this command {what}"
+        return None
+    if tool not in EDIT_TOOLS:
+        return None
+    raw = (event.get("tool_input") or {}).get("file_path") or (event.get("tool_input") or {}).get("notebook_path")
+    if not raw:
+        return None
+    cwd = Path(event.get("cwd") or ".")
+    path = (cwd / raw).resolve() if not Path(raw).is_absolute() else Path(raw).resolve()
+    found = task_file(path.parent) or task_file(cwd.resolve())
+    if found is None:
+        return None
+    root = found.parents[2]
+    task = json.loads(found.read_text())
+    try:
+        rel = path.relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return f"{raw} is outside the repository the task is built in"
+    owns = [o.rstrip("/") for o in task.get("owns") or []]
+    if rel.startswith(BUILD_ALLOWED) or any(rel == o or rel.startswith(o + "/") or o in ("", ".") for o in owns):
+        return None
+    return f"{rel} is outside what task {task.get('id', '?')} owns ({', '.join(owns) or 'nothing'})"
+
+
 def decide(event: dict) -> dict | None:
     """The hook output for an event, or None to allow."""
+    if event.get("agent_type") in BUILDERS:
+        reason = builder_reason(event)
+        if reason is None:
+            return None
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": f"{reason} (discipline build loop). Stay inside the task; if it can't be "
+                                        "done there, stop and report what else would have to change.",
+        }}
     if event.get("agent_type") not in READ_ONLY_AGENTS:
         return None
     tool = event.get("tool_name")

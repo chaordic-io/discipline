@@ -66,6 +66,7 @@ COMMENTS = {
     "spec": "the docs/SPEC.md section(s)",
     "tests": "the tests that pin it",
     "superseded-by": "set later: the file of the decision that replaced it",
+    "from": "where it came from: docs/proposals/<name>.md, a task <proposal>/<NN>, an assumption <name>#aN; empty otherwise",
 }
 
 BODY = """
@@ -122,6 +123,7 @@ class Entry:
     people: list[str] = field(default_factory=list)
     spec: list[str] = field(default_factory=list)
     superseded_by: str = ""
+    source: str = ""      # `from:` the proposal, task or assumption it came from
     legacy: bool = False  # the pre-0.5 bullet format, without front matter
     error: str = ""       # front matter that can't be read
     titled: bool = True   # the title is in the front matter (not only in a `# heading`)
@@ -187,7 +189,7 @@ def entry(path: Path) -> Entry | None:
 
     return Entry(path.name, m.group(1), title, [a for a in frontmatter.as_list(meta.get("area")) if not _placeholder(a)],
                  one("kind"), one("decided-by"), frontmatter.as_list(meta.get("people")),
-                 frontmatter.as_list(meta.get("spec")), one("superseded-by"), legacy, error, titled or legacy or bool(error))
+                 frontmatter.as_list(meta.get("spec")), one("superseded-by"), one("from"), legacy, error, titled or legacy or bool(error))
 
 
 def entries(directory: Path | None = None) -> list[Entry]:
@@ -235,6 +237,8 @@ def problems(directory: Path | None = None, index: Path | None = None,
         names = {e.file for e in items}
         errs += [f"{e.file}: superseded-by names {e.superseded_by}, which is not in docs/decisions/"
                  for e in current if e.superseded and Path(e.superseded_by).name not in names]
+        errs += [f"{e.file}: from names {e.source}, which doesn't exist (a proposal file, a task id or an assumption <name>#aN)"
+                 for e in current if e.source and not source_exists(e.source, root)]
         product_by_agent = [e.file for e in current if e.kind == "product" and e.by == "agent"]
         if product_by_agent:
             warns.append("product decisions made by an agent alone (product decisions are people's: an open question "
@@ -252,6 +256,39 @@ def problems(directory: Path | None = None, index: Path | None = None,
             warns.append(f"decisions without an area (they can't be found by area): {', '.join(missing)}")
     warns += proposal_warnings(root / "docs" / "proposals")
     return errs, warns
+
+
+def source_exists(ref: str, root: Path | None = None) -> bool:
+    """Whether a decision's `from:` names something that exists: a proposal file, a task
+    (<proposal>/<NN>) or an assumption item, open or settled (<name>#aN)."""
+    root = root or review.ROOT
+    ref = ref.strip()
+    if ref.endswith(".md") or ref.startswith("docs/proposals/"):
+        return (root / ref).is_file()
+    from . import assumptions  # noqa: PLC0415  (it imports this module back: a cycle at load time)
+    item = assumptions.parse_ref(ref)
+    if item:
+        path = root / "docs" / "assumptions" / f"{item[0]}.md"
+        try:
+            return path.is_file() and item[1] in assumptions.numbers(path)
+        except assumptions.AssumptionError:
+            return False
+    return bool(task_file_id(ref, root))
+
+
+def task_file_id(ref: str, root: Path | None = None) -> str:
+    """The id of the task file `ref` names, in that file's own spelling (`invoicing/1` names
+    `docs/tasks/invoicing/01-x.md`, whose id is `invoicing/01`), or "" when `ref` names no task file."""
+    from . import tasks  # noqa: PLC0415  (it imports this module back: a cycle at load time)
+    task = tasks.parse_id(ref)
+    folder = (root or review.ROOT) / "docs" / "tasks" / task[0] if task else None
+    if not task or not folder.is_dir():
+        return ""
+    for p in sorted(folder.glob("*.md")):
+        m = tasks.NAME.match(p.name)
+        if m and int(m.group(1)) == task[1]:
+            return f"{task[0]}/{m.group(1)}"
+    return ""
 
 
 def proposals(directory: Path | None = None) -> list[tuple[Path, dict]]:
@@ -278,7 +315,7 @@ def slug(title: str) -> str:
 
 
 def new(title: str, today: str | None = None, directory: Path | None = None, kind: str = "",
-        by: str = "", people: list[str] | None = None, area: list[str] | None = None) -> Path:
+        by: str = "", people: list[str] | None = None, area: list[str] | None = None, source: str = "") -> Path:
     directory = directory or DIR
     today = today or dt.date.today().isoformat()
     directory.mkdir(parents=True, exist_ok=True)
@@ -286,7 +323,7 @@ def new(title: str, today: str | None = None, directory: Path | None = None, kin
     while path.exists():
         path, n = directory / f"{today}-{slug(title)}-{n}.md", n + 1
     meta = {"title": title, "date": today, "kind": kind or "<product | technical>", "decided-by": by or "<agent | together | people>",
-            "people": people or [], "area": area or [], "spec": [], "tests": [], "superseded-by": ""}
+            "people": people or [], "area": area or [], "spec": [], "tests": [], "superseded-by": "", "from": source}
     path.write_text(frontmatter.dump(meta, COMMENTS) + BODY)
     return path
 
@@ -508,6 +545,7 @@ def main(argv: list[str] | None = None) -> int:
     n.add_argument("--people", nargs="+", default=[], help="who decided (names or roles)")
     n.add_argument("--area", nargs="+", default=[])
     n.add_argument("--supersedes", help="the decision this one replaces")
+    n.add_argument("--from", dest="source", default="", help="the proposal file, task id or assumption <name>#aN it came from")
     cf = sub.add_parser("confirm")
     cf.add_argument("file")
     cf.add_argument("--people", nargs="+", required=True, help="who confirmed it")
@@ -544,7 +582,11 @@ def main(argv: list[str] | None = None) -> int:
                 check_fields(old)  # before the new decision is written, so a failure leaves nothing half done
         except ValueError as e:
             p.error(str(e))
-        path = new(a.title, kind=a.kind or "", by=a.by or "", people=a.people, area=a.area)
+        if a.source and not source_exists(a.source):
+            p.error(f"--from names {a.source}, which doesn't exist (a proposal file, a task id or an assumption <name>#aN)")
+        if a.source:
+            a.source = task_file_id(a.source) or a.source  # a task id is stored as its file spells it
+        path = new(a.title, kind=a.kind or "", by=a.by or "", people=a.people, area=a.area, source=a.source)
         if old:
             set_fields(old, **{"superseded-by": path.name})
             print(f"{old.relative_to(review.ROOT)} is superseded by it")

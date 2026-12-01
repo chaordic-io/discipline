@@ -14,7 +14,7 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 REPO = PLUGIN.parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
-from discipline import __version__, init, lenses, plugin  # noqa: E402
+from discipline import __version__, init, lenses, plugin, tasks  # noqa: E402
 
 DISCIPLINE = str(PLUGIN / "bin" / "discipline")
 
@@ -218,10 +218,68 @@ class TextTest(unittest.TestCase):
         self.assertIn("const READER = 'discipline:review-reader'", workflow)
         self.assertIn("const RP = 'discipline review'", workflow)
         self.assertTrue((PLUGIN / "agents" / "review-reader.md").exists())
-        for label in ("review:", "verify:", "verify2:", "delta:"):
+        for label in ("review:", "verify2:", "delta:"):
             call = workflow[workflow.index(f"label: `{label}"):]
             self.assertIn("agentType: READER", call[: call.index("\n")], label)
+        # Every verifier (the first and the retry of a silent one) goes through askVerifier, which runs read-only.
+        self.assertIn("{ label, phase: 'Verify', schema: VERDICTS, agentType: READER }", workflow)
+        for label in ("verify:", "verify-again:"):
+            self.assertIn(f"askVerifier(", workflow[: workflow.index(f"`{label}")].rsplit("\n", 1)[-1] + workflow[workflow.index(f"`{label}") - 40: workflow.index(f"`{label}")], label)
         self.assertIn("name: 'review-loop'", workflow)
+
+
+class ProjectTemplateTest(unittest.TestCase):
+    """The project settings `discipline init` copies keep the generic test globs its comment and the
+    CHANGELOG promise: a repository set up fresh and one upgraded count the same files as tests."""
+
+    def test_test_globs_are_left_to_the_defaults(self) -> None:
+        template = json.loads((PLUGIN / "skills/bootstrap/templates/claude/review/project.json").read_text())
+        self.assertEqual(template.get("testGlobs", tasks.DEFAULT_TEST_GLOBS), tasks.DEFAULT_TEST_GLOBS)
+        for glob in tasks.DEFAULT_TEST_GLOBS:  # the comment names each default
+            self.assertIn(glob.removeprefix("**/").replace("/**", "/"), template["_comment"])
+
+
+class AnswersSkillTest(unittest.TestCase):
+    """The answers skill uses only commands and flags that exist (prompts are code: E10)."""
+
+    def test_every_command_it_names_exists(self) -> None:
+        text = (PLUGIN / "skills" / "answers" / "SKILL.md").read_text()
+        for needle in ("discipline assumptions settle", "--decision", "--owns", "--proposal", "discipline decisions new",
+                       "--kind product", "--by people", "--people", "discipline check"):
+            self.assertIn(needle, text)
+        assumptions = subprocess.run([str(PLUGIN / "bin" / "discipline"), "assumptions", "settle", "--help"],
+                                     capture_output=True, text=True).stdout
+        for flag in ("--decision", "--owns", "--proposal", "--people"):
+            self.assertIn(flag, assumptions)
+        build_loop = (PLUGIN / "workflows" / "build-loop.js").read_text()
+        self.assertIn("discipline doc answers", build_loop)
+
+    def help_of(self, *command: str) -> str:
+        out = subprocess.run([str(PLUGIN / "bin" / "discipline"), *command, "--help"], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, (command, out.stderr))
+        return out.stdout
+
+    def test_the_flags_it_gives_each_command_are_that_commands_own(self) -> None:
+        text = (PLUGIN / "skills" / "answers" / "SKILL.md").read_text()
+        decisions_new = self.help_of("decisions", "new")
+        # The skill passes `--kind product`, `--by people` or `--by together`, and `--people`, to `decisions new`.
+        self.assertIn("--kind {product,technical}", decisions_new)
+        self.assertIn("--by {agent,together,people}", decisions_new)
+        self.assertIn("--people PEOPLE", decisions_new)
+        self.assertIn("--by together", text)
+        self.assertIn("(or `--json`)", text)
+        self.assertIn("--json", self.help_of("assumptions"))
+        self.assertIn("settle <proposal>#aN --decision <file>", text)
+        self.assertIn("--people <who answered>", text.split("**Settle it:**", 1)[1])  # an uncommitted tick names them
+
+    def test_an_unattended_run_tests_ticks_against_head_including_untracked_checklists(self) -> None:
+        # `git diff` alone compares with the index: it misses staged ticks and checklists never committed.
+        text = " ".join((PLUGIN / "skills" / "answers" / "SKILL.md").read_text().split())
+        rule = text.split("**Unattended runs take committed answers only.**", 1)[1].split("**Read the answer.**", 1)[0]
+        self.assertIn("`git status --porcelain -- docs/assumptions/<file>`", rule)
+        self.assertIn("`git diff HEAD -- docs/assumptions/<file>`", rule)
+        self.assertIn("`??`", rule)
+        self.assertNotIn("`git diff -- docs/assumptions/`", rule)
 
 
 class CliTest(unittest.TestCase):
@@ -291,11 +349,17 @@ class ManifestTest(unittest.TestCase):
         for agent in sorted((PLUGIN / "agents").glob("*.md")):
             front = re.match(r"\A---\n(.*?)\n---\n", agent.read_text(), re.S).group(1)
             self.assertIn(f"name: {agent.stem}\n", front + "\n")
-            tools = re.search(r"^tools: (.*)$", front, re.M).group(1)
-            self.assertEqual({t.strip() for t in tools.split(",")}, {"Read", "Grep", "Glob", "Bash"}, agent.name)
+            tools = {t.strip() for t in re.search(r"^tools: (.*)$", front, re.M).group(1).split(",")}
+            if agent.stem == "builder":
+                # The one agent that writes (docs/proposals/build-workflow.md): the guard confines it to its
+                # task, so it must be one the hook knows.
+                self.assertTrue({"Edit", "Write"} <= tools, agent.name)
+                self.assertIn("discipline:builder", (PLUGIN / "hooks" / "readonly_guard.py").read_text())
+                continue
+            self.assertEqual(tools, {"Read", "Grep", "Glob", "Bash"}, agent.name)
 
     def test_doc_and_checklist_commands_print_every_guide(self) -> None:
-        for name in ("engineering", "working", "stack", "bootstrap", "upgrade"):
+        for name in ("engineering", "working", "stack", "bootstrap", "upgrade", "answers"):
             r = subprocess.run([DISCIPLINE, "doc", name], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, (name, r.stderr))
             self.assertNotIn("\n---\n", r.stdout[:20], name)  # frontmatter stripped

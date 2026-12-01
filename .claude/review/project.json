@@ -7,5 +7,17 @@
   "affectedTests": "the test modules in plugins/discipline/tests/ covering the modules you changed (python3 -m unittest tests.test_<name>, run in plugins/discipline); test_team and test_tasks exercise most modules end to end",
   "targetedChecks": "python3 -m unittest tests.test_<module> in plugins/discipline, and `node -e` parsing of review-loop.js",
   "scriptCheckable": "",
-  "deltaFocus": "bugs or regressions introduced, new code without tests (or tests that don't assert the behaviour), and tests weakened or re-pinned to match the code without a spec change or decision behind it"
+  "deltaFocus": "bugs or regressions introduced, new code without tests (or tests that don't assert the behaviour), and tests weakened or re-pinned to match the code without a spec change or decision behind it",
+  "testGlobs": [
+    "plugins/discipline/tests/**"
+  ],
+  "build": {
+    "concurrency": 1,
+    "maxTasks": 8
+  },
+  "commits": {
+    "by": "agent",
+    "granularity": "task",
+    "since": "2026-12-01"
+  }
 }

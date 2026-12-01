@@ -105,6 +105,16 @@ request loop, verification, delegation, handover) is /discipline:working.
 - Errors are wrapped with context; HTTP errors use one shape (e.g. problem+json).
 -->
 
+## Build loop
+`/discipline:build-loop` builds the tasks of accepted proposals unattended: it plans (`discipline
+build plan`), builds each task with a builder confined to the task's paths, verifies it (`discipline
+tasks built --strict`: acceptance tests, tests with the code, the gate), lists the builders' assumptions,
+runs the review loop over what it built, and commits when `commits.by` in `.claude/review/project.json`
+is `agent`. Before each round it processes answered assumptions (`/discipline:answers`).
+- **Standing permission:** <!-- ADAPT: from bootstrap batch 3, question 3: e.g. "agents run the build
+  loop on accepted proposals without asking, up to build.maxTasks tasks per run", or "agents propose a
+  build run and wait for a go-ahead." -->
+
 ## Review loop
 Run `/discipline:review-loop` at the end of each phase or sizeable feature, or as a periodic
 sweep. It is incremental and cheap when little has changed:

@@ -306,6 +306,22 @@ class StateTest(unittest.TestCase):
         self.assertLessEqual(len(plan["selected"]), 1)
         self.assertEqual(json.loads(review.RUN.read_text())["tree"], "tree")
 
+    def test_a_plan_stopped_at_the_usage_limit_holds_no_units(self):
+        import json
+        import time
+        review.USAGE.write_text(json.dumps({"captured_at": int(time.time()),
+                                            "rate_limits": {"seven_day": {"used_percentage": 90}}}))
+
+        def plan(stop_at: float) -> None:
+            review.cmd_plan(argparse.Namespace(unit=None, lens=None, max_units=4, stop_at=stop_at))
+
+        with mock.patch.object(review, "snapshot_tree", return_value="tree"), redirect_stdout(io.StringIO()):
+            plan(101)
+            self.assertTrue(review.active_units())  # a running review keeps builders off its units
+            plan(80)  # the workflow stops right after this plan: it never reaches `mark`
+        self.assertEqual(review.active_units(), [])
+        self.assertTrue(json.loads(review.RUN.read_text())["finished"])
+
     def mark(self, no_advance: bool) -> dict:
         import json
         uid = review.UNITS["units"][0]["id"]
@@ -823,13 +839,13 @@ class WorkflowBookkeepingTest(unittest.TestCase):
     QUESTION = {"lens": "behaviour", "severity": "low", "file": "src/a.py", "title": "Q1", "kind": "question",
                 "scenario": "unclear", "fix": "50", "options": ["50", "100"], "blocking": False}
 
-    def run_loop(self, fix, findings=None, verdicts=None, plan=None, args=None):
+    def run_loop(self, fix, findings=None, verdicts=None, plan=None, args=None, extra=None):
         import json
         findings = [self.DEFECT, self.QUESTION, {**self.QUESTION, "title": "Q2"}] if findings is None else findings
         verdicts = [{"index": 0, "real": True, "reason": "yes"}, {"index": 1, "real": True, "reason": "open"}] if verdicts is None else verdicts
         responses = {"plan": plan or self.PLAN, "review:core": {"findings": findings, "coverage": [], "skipped": []},
                      "verify:core": {"verdicts": verdicts}, "touched": {"files": []}, "fix": fix,
-                     "delta:1": {"findings": [], "coverage": [], "skipped": []}}
+                     "delta:1": {"findings": [], "coverage": [], "skipped": []}, **(extra or {})}
         stdin = json.dumps({"script": str(PLUGIN / "workflows" / "review-loop.js"), "args": args or {}, "responses": responses})
         out = subprocess.run(["node", str(PLUGIN / "tests" / "run_workflow.js")], input=stdin, capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -863,6 +879,27 @@ class WorkflowBookkeepingTest(unittest.TestCase):
         self.assertEqual((q2["status"], q2["kind"], q2["confirmed"]), ("open", "question", False))
         self.assertEqual((outcomes["Q1"]["status"], outcomes["D1"]["status"]), ("assumed", "fixed"))
         self.assertEqual([a["title"] for a in result["assumed"]], ["Q1"])
+
+    def test_a_verifier_without_a_verdict_is_asked_again(self):
+        # docs/decisions/2026-12-01-defects-nobody-refuted-are-fixed-a-verifier-without-a-verdic.md
+        fix = {"fixed": ["core#1"], "rejected": [], "assumed": [{"id": "core#2"}], "gatePassing": True, "gateFailures": []}
+        outcomes, prompts, result = self.run_loop(fix=fix, findings=[self.DEFECT, self.QUESTION], verdicts=[],
+                                                  extra={"verify-again:core": {"verdicts": [{"index": 0, "real": True, "reason": "yes"},
+                                                                                            {"index": 1, "real": True, "reason": "open"}]}})
+        self.assertIn("#0", prompts["verify-again:core"])
+        self.assertEqual((outcomes["D1"]["status"], outcomes["Q1"]["status"]), ("fixed", "assumed"))
+        self.assertEqual(result["verifierFlakes"], [])
+
+    def test_a_defect_nobody_refuted_is_fixed_and_a_silent_verifier_is_reported_as_a_flake(self):
+        # docs/decisions/2026-12-01-defects-nobody-refuted-are-fixed-a-verifier-without-a-verdic.md: "Defects
+        # should be fixed, always, if we believe it is a defect. Flakes need to be investigated."
+        fix = {"fixed": ["core#1"], "rejected": [], "assumed": [], "gatePassing": True, "gateFailures": []}
+        outcomes, prompts, result = self.run_loop(fix=fix, findings=[self.DEFECT, self.QUESTION], verdicts=[])
+        self.assertIn("D1", prompts["fix"].split("Findings:", 1)[1].split("Questions", 1)[0])
+        self.assertEqual(outcomes["D1"]["status"], "fixed")
+        self.assertEqual((outcomes["Q1"]["status"], outcomes["Q1"]["confirmed"]), ("open", False))  # questions still wait
+        self.assertNotIn("Q1", self.build_section(prompts["fix"]))
+        self.assertEqual(sorted(f["title"] for f in result["verifierFlakes"]), ["D1", "Q1"])
 
     def test_a_question_the_fixer_judges_blocking_is_recorded_blocking(self):
         outcomes, _, result = self.run_loop(fix={

@@ -1,6 +1,6 @@
 ---
 title: Traceability from request to commit
-status: proposal             # proposal | accepted | building | built | dropped
+status: built             # proposal | accepted | building | built | dropped
 date: 2026-12-01
 area: [method, records]
 decisions: []                # the docs/decisions/ files this proposal led to
@@ -123,5 +123,10 @@ serves teams who must answer "why was this built this way" for an audit.
    hard rule for commits)*; (b) fail, with an explicit `Task: none` for such commits.
 
 ## Q-a. Answers
+
+Built on the recommendations while unanswered (`docs/assumptions/traceability.md`), then confirmed by
+the maintainer on 2026-12-01:
+1. Per task, on `main`. `docs/decisions/` "This repository commits per task, on main".
+2. Warn. `docs/decisions/` "Commits without task trailers are a gate warning, not a failure".
 
 ## Built

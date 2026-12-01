@@ -23,3 +23,10 @@ end-to-end and smoke numbers). Example:
 - This repository set up with discipline (gate `make check`, CI, plugin from the checkout); baseline
   at 0.5.0; first self-review: 28 findings, 23 fixed, 3 rejected, 2 assumptions.
 
+## 2026-12-01: build workflow and traceability (0.6.0)
+- `/discipline:build-loop`, `discipline:builder` and its guard, `discipline build`, build-time verification
+  in `tasks built`, the review run claiming its units, `/discipline:answers`; commit trailers and
+  settings, decision `from:`, `discipline trace`, the untraced-commit warning. Built through our own
+  tasks; reviewed: 29 findings, 28 fixed (two high: a failed parallel task committed with a good one,
+  a retried integrate reverting the task), 1 rejected, 2 built as assumptions.
+

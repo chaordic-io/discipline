@@ -142,7 +142,11 @@ class Item:
 
     @property
     def chosen(self) -> list[Option]:
-        return [o for o in self.options if o.ticked]
+        """The options the person picked. The agent ticked the built one; when another is ticked too, the
+        person chose that one and simply didn't untick the built one, so the built tick doesn't count."""
+        ticked = [o for o in self.options if o.ticked]
+        others = [o for o in ticked if not o.built]
+        return others if others else ticked
 
     def state(self) -> str:
         """open | confirmed | changed | discuss | unclear: the person's answer, read from the ticks."""
@@ -371,6 +375,45 @@ def recorded_reviews() -> set[tuple]:
     return out
 
 
+def add_many(items: list[dict]) -> list[str]:
+    """Add several items, as `add` would one by one; all are checked before any is written."""
+    if not isinstance(items, list):
+        raise AssumptionError("--json takes a list of items")
+    for i, it in enumerate(items, 1):
+        if not isinstance(it, dict) or not it.get("question") or not isinstance(it.get("options"), list) or len(it["options"]) < 2:
+            raise AssumptionError(f"item {i}: needs a question and at least two options")
+        if not isinstance(it["question"], str) or not all(isinstance(o, str) and o.strip() for o in it["options"]):
+            raise AssumptionError(f"item {i}: the question and every option are non-empty text")
+        built = 1 if it.get("built") is None else it["built"]
+        if not isinstance(built, int) or isinstance(built, bool) or not 1 <= built <= len(it["options"]):
+            raise AssumptionError(f"item {i}: `built` is the number of the option built, 1 to {len(it['options'])} (got {built!r})")
+        for key in ("proposal", "unit", "task", "where", "context"):
+            if it.get(key) is not None and not isinstance(it.get(key), str):
+                raise AssumptionError(f"item {i}: `{key}` is text")
+        if it.get("blocking") and not it.get("task"):
+            raise AssumptionError(f"item {i}: a blocking question names the task it holds back")
+        name = Path(it.get("proposal") or "").stem
+        if name and name != GENERAL and not (review.ROOT / "docs" / "proposals" / f"{name}.md").is_file():
+            raise AssumptionError(f"item {i}: no proposal docs/proposals/{name}.md")
+    refs = []
+    for it in items:
+        kind = "blocking" if it.get("blocking") else "built"
+        refs.append(add(it["question"], it["options"], kind, 1 if it.get("built") is None else it["built"], it.get("proposal") or "",
+                        it.get("unit"), it.get("task") or "", it.get("where") or "", it.get("context") or "").ref)
+    return refs
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
+def _same_option(option: str, recommended: str) -> bool:
+    """Whether an option is the recommended one again: reviewers often repeat it with a sentence of
+    reasons added, so one starting with the other counts as the same."""
+    a, b = _norm(option), _norm(recommended)
+    return bool(a and b) and (a == b or a.startswith(b) or b.startswith(a))
+
+
 def from_review(rows: list[dict]) -> list[Item]:
     """Checklist items for review-loop outcomes: `assumed` (the recommendation was built) and
     `question` (nothing built; blocking when the review said so, a very high bar). A question already listed is skipped."""
@@ -383,7 +426,7 @@ def from_review(rows: list[dict]) -> list[Item]:
         if key in seen:
             continue
         recommended = (r.get("fix") or "").strip()
-        rest = [o for o in (r.get("options") or []) if o and o.strip() != recommended]
+        rest = [o for o in (r.get("options") or []) if o and not _same_option(o, recommended)]
         options = [recommended or "the current behaviour"] + (rest or ["something else (say what under Other)"])
         kind = "built" if r["status"] == "assumed" else ("blocking" if r.get("blocking") else "open")
         where = f"{r.get('file')}{':' + str(r['line']) if r.get('line') else ''}" if r.get("file") else ""
@@ -413,16 +456,28 @@ def who_answered(item: Item) -> list[str]:
     return [name] if name and name != "Not Committed Yet" else []
 
 
+REF = re.compile(r"^(?:docs/assumptions/)?([\w.-]+?)(?:\.md)?#a(\d+)$", re.I)
+
+
+def parse_ref(ref: str) -> tuple[str, int] | None:
+    """An item reference as (checklist name, number): `invoicing#a3`, `invoicing.md#a3` and
+    `docs/assumptions/invoicing.md#A3` are all ("invoicing", 3). None when `ref` isn't one. The one
+    reading of references, for `settle`, `decisions new --from` and `trace`."""
+    m = REF.match((ref or "").strip())
+    return (m.group(1), int(m.group(2))) if m else None
+
+
 def resolve(ref: str) -> Item:
-    m = re.match(r"^(?:docs/assumptions/)?([\w.-]+?)(?:\.md)?#a(\d+)$", ref.strip(), re.I)
-    if not m:
+    parsed = parse_ref(ref)
+    if not parsed:
         raise AssumptionError(f"name an item as <file>#aN, e.g. invoicing#a3 (got {ref!r})")
-    path = path_of(m.group(1))
+    name, n = parsed
+    path = path_of(name)
     if not path.exists():
         raise AssumptionError(f"no checklist {path.relative_to(review.ROOT)}")
-    item = next((i for i in parse(path)[0] if i.n == int(m.group(2))), None)
+    item = next((i for i in parse(path)[0] if i.n == n), None)
     if item is None:
-        raise AssumptionError(f"no open item A{m.group(2)} in {path.relative_to(review.ROOT)}")
+        raise AssumptionError(f"no open item A{n} in {path.relative_to(review.ROOT)}")
     return item
 
 
@@ -458,6 +513,8 @@ def settle(ref: str, decision: str, people: list[str] | None = None, today: str 
     dec = review.ROOT / "docs" / "decisions" / Path(decision).name
     if not dec.is_file():
         raise AssumptionError(f"record the decision first: no docs/decisions/{Path(decision).name}")
+    from . import decisions  # noqa: PLC0415
+    recorded = decisions.entry(dec)
     who = people or who_answered(item)
     if not who:
         raise AssumptionError("the answer isn't committed yet, so git can't say who gave it: name them (--people)")
@@ -499,7 +556,8 @@ def settle(ref: str, decision: str, people: list[str] | None = None, today: str 
         del lines[start]
     change = "" if state == "confirmed" else " (changed from what was built)"
     entry = (f"- A{item.n}. {item.question} → {item.answer()}{change} ({', '.join(who)}, {today}) "
-             f"→ docs/decisions/{dec.name}")
+             f"→ docs/decisions/{dec.name}" + (f" (task {item.task})" if item.task else "")
+             + (f" (answer task {task_id})" if task_id and task_id != item.task else ""))
     text = "\n".join(lines).rstrip("\n") + "\n"
     settled_at = re.search(r"^## Settled[ \t]*\n", text, re.M)
     if settled_at:
@@ -515,6 +573,8 @@ def settle(ref: str, decision: str, people: list[str] | None = None, today: str 
         review.append_jsonl(review.HISTORY, [{**{k: item.review.get(k) for k in ("unit", "file", "title", "lens")},
                                               "status": "answered", "reason": f"{item.answer()} ({', '.join(who)}): docs/decisions/{dec.name}",
                                               "at": review.next_at(review.HISTORY)}])
+    if recorded and not recorded.legacy and not recorded.error and not recorded.source:
+        decisions.set_fields(dec, **{"from": f"{item.file}#a{item.n}"})  # the decision says where it came from
     return item, who, task_id
 
 
@@ -581,8 +641,10 @@ def main(argv: list[str] | None = None) -> int:
         q.add_argument("--proposal")
         q.add_argument("--json", action="store_true")
     ad = sub.add_parser("add")
-    ad.add_argument("question")
-    ad.add_argument("--option", action="append", default=[], required=True, help="repeat; the recommended one first")
+    ad.add_argument("question", nargs="?")
+    ad.add_argument("--option", action="append", default=[], help="repeat; the recommended one first")
+    ad.add_argument("--json", metavar="FILE", help="add a list of items: [{question, options, built?, blocking?, "
+                    "proposal?, unit?, task?, where?, context?}] (the build loop lists its builders' assumptions this way)")
     kind = ad.add_mutually_exclusive_group()
     kind.add_argument("--built", type=int, default=1, help="the option that was built (default 1, the recommended one)")
     kind.add_argument("--blocking", action="store_true", help="a very high bar: building the wrong answer would change the direction of the product or of a large piece of work, or destroy what can't be recovered; nothing built, the task waits")
@@ -601,7 +663,17 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--proposal", help="the proposal that task goes under (default: the checklist's)")
     a = p.parse_args(argv)
     try:
+        if a.cmd == "add" and a.json:
+            try:
+                listed = json.loads(Path(a.json).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                raise AssumptionError(f"can't read the items in {a.json}: {e}") from e
+            for ref in add_many(listed):
+                print(ref)
+            return 0
         if a.cmd == "add":
+            if not a.question or len(a.option) < 2:
+                raise AssumptionError("give the question and at least two --option (or --json FILE)")
             if a.blocking and not a.task:
                 raise AssumptionError("a blocking question holds back the task it names: give it (--task <proposal>/<NN>)")
             item = add(a.question, a.option, "blocking" if a.blocking else "open" if a.open else "built", a.built,

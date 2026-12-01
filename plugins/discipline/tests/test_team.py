@@ -19,6 +19,16 @@ PROFILE = {"product": "Invoicing", "kinds": ["backend-service"], "languages": ["
            "performance": "minor", "data": "tenant data", "overrides": {"add": {}, "remove": {}}}
 
 
+# What a test repository must not inherit from whoever runs the tests: the plugin's own project, and a
+# git identity set in the environment, which would override the repository's own (user.name "t").
+LEAKS = ("CLAUDE_PROJECT_DIR", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
+         "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+
+
+def clean_env() -> dict:
+    return {k: v for k, v in os.environ.items() if k not in LEAKS}
+
+
 class Repo:
     """A set-up repository on `main`, with one unit `core` (src/**) and the lenses the profile selects."""
 
@@ -41,7 +51,7 @@ class Repo:
         self.commit("set up")
 
     def git(self, *args: str) -> str:
-        return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, text=True).stdout
+        return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, text=True, env=clean_env()).stdout
 
     def write(self, rel: str, text: str) -> None:
         path = self.root / rel
@@ -53,7 +63,7 @@ class Repo:
         self.git("commit", "-q", "-m", msg)
 
     def run(self, *args: str) -> subprocess.CompletedProcess:
-        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+        env = clean_env()
         return subprocess.run([DISCIPLINE, *args], cwd=self.root, capture_output=True, text=True, env=env)
 
     def review_everything(self) -> None:

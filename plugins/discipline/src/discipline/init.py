@@ -49,6 +49,7 @@ GITIGNORE = [
     ".claude/review/run.json",
     ".claude/review/snapshot.index",
     ".claude/review/outcomes.tmp.json",
+    ".claude/build/",
     ".agents/USER.local.md",
 ]
 # Append-only files that branches add to: git's built-in union merge keeps both sides' lines, so

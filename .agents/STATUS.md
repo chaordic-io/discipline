@@ -12,13 +12,23 @@ within a phase goes onto the roadmap or is dropped with a one-line reason. Budge
 <!-- Numbered items, each with its state (done / in progress on <branch> / next), a pointer to its
 proposal and decisions, and the user's words that ordered it, with the date. -->
 1. **0.6.0: tasks, assumption checklists, the review loop building recommendations** — done and
-   committed (not yet pushed or tagged: the maintainer's). Next: the README rewrite. (Maintainer, 2026-12-01; see
-   `CHANGELOG.md` 0.6.0 and `docs/decisions/2026-12-01-working-method-set-up-with-discipline-0-6-0.md`.)
-2. **build-loop workflow** — later: a builder agent type guarding `owns`, worktrees per task.
-3. **Eval sets for the prompts** — later (the ai lens is on without them).
-4. **Traceability from request to commit** — proposal written, two questions open
-   (`docs/proposals/traceability.md` §Q); next after 0.6.0 is committed. (Maintainer, 2026-12-01:
-   "proceed as recommended".)
+   committed with the README rewrite (d5faacc, 7e6de26); pushing and tagging are the maintainer's.
+   (`CHANGELOG.md` 0.6.0, `docs/decisions/2026-12-01-working-method-set-up-with-discipline-0-6-0.md`.)
+2. **Build workflow** — done (0.6.0), with traceability (maintainer, 2026-12-01: "I'd like to have build
+   workflow and traceability"). Proposal to write, in two parts: build-time verification first
+   (`tasks built` runs the gate; acceptance tests must exist and change; `testGlobs`; a Tests section
+   in the brief), then `build-loop.js` (builders in worktrees, a builder agent type whose hook guards
+   `owns`, integration by the commit policy, the review loop claiming its units while it fixes, a
+   driver running build → review → plan until nothing is ready, blocked or the quota stops it).
+3. **Traceability from request to commit** — done (0.6.0); answers in its §Q-a
+   (`docs/proposals/traceability.md`): commit trailers, granularity per task or per proposal (branch,
+   squash merge), decision `from:`, `discipline trace`.
+4. **Tracker sync** — later: the rule and `tasks list --json` exist; inbound and outbound sync through
+   a connector, and tracker priority ordering the queue, don't.
+5. **Delivery adapter** — later: a per-project delivery step after integration, behind the gate.
+6. **Metrics** — later: cycle time, findings per change, escaped defects, cost per change.
+7. **Holdout acceptance scenarios** — later: scenarios builders can't see, checked after the build.
+8. **Eval sets for the prompts** — later (the ai lens is on without them).
 
 ## Branches in flight
 
@@ -27,7 +37,7 @@ Not kept here: each branch's work file says who works on it, its roadmap item an
 
 ## State of the default branch
 
-- **Built and verified:** `make check` passes (189 tests, Python 3.10 and current). The release log is `CHANGELOG.md`.
+- **Built and verified:** `make check` passes (262+ tests). The release log is `CHANGELOG.md`.
 - **Review:** `discipline review status` / `open`.
 
 ## Open questions for the user
@@ -39,6 +49,11 @@ review questions`). Answers become decisions in docs/decisions/. -->
 ## Follow-ups and known issues
 
 <!-- Things found along the way that are not on the roadmap yet. -->
+- The Stop hook asks for a work-file update on every turn while a background step edits files that
+  "In progress" already names; it could skip those.
+- The queue orders proposals by their `date`; there is no explicit order field yet.
+- `discipline init` always enables the marketplace plugin; a plugin's own repository (like this one)
+  wants it off.
 
 ## How to resume
 

@@ -82,5 +82,65 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(hooks["hooks"][0]["command"], '"${CLAUDE_PLUGIN_ROOT}/hooks/readonly_guard.py"')
 
 
+class BuilderGuardTest(unittest.TestCase):
+    """A builder edits only inside its task (`.claude/build/task.json`) and `docs/`, and never changes the
+    loop's state or the repository's history; without a task file it is not restricted."""
+
+    def setUp(self):
+        import tempfile
+        self.root = Path(tempfile.mkdtemp())
+        (self.root / ".claude" / "build").mkdir(parents=True)
+        (self.root / ".claude" / "build" / "task.json").write_text(json.dumps({"id": "invoicing/02", "owns": ["src/billing/", "tests/billing"]}))
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def edit(self, rel: str, tool: str = "Edit", absolute: bool = True, cwd: str | None = None) -> dict | None:
+        path = str(self.root / rel) if absolute else rel
+        key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+        return guard.decide({"tool_name": tool, "agent_type": "discipline:builder", "cwd": cwd or str(self.root),
+                             "tool_input": {key: path}})
+
+    def test_inside_owns_and_docs_is_allowed(self):
+        for rel in ("src/billing/numbers.py", "src/billing/deep/x.py", "tests/billing/test_x.py", "docs/SPEC.md",
+                    "docs/decisions/2026-12-01-x.md"):
+            self.assertIsNone(self.edit(rel), rel)
+        self.assertIsNone(self.edit("src/billing/x.py", "Write", absolute=False))
+        self.assertIsNone(self.edit("src/billing/n.ipynb", "NotebookEdit"))
+
+    def test_outside_owns_is_denied_with_the_reason(self):
+        for rel in ("src/other.py", "src/billingx/y.py", ".agents/STATUS.md", ".claude/review/units.json", "Makefile"):
+            out = self.edit(rel)
+            self.assertIsNotNone(out, rel)
+            self.assertIn("outside what task invoicing/02 owns", out["hookSpecificOutput"]["permissionDecisionReason"])
+        out = self.edit("/etc/passwd", absolute=False)
+        self.assertIn("outside the repository", out["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_the_task_file_is_found_from_a_subdirectory(self):
+        (self.root / "src" / "billing").mkdir(parents=True)
+        self.assertIsNotNone(self.edit("src/other.py", cwd=str(self.root / "src" / "billing")))
+
+    def test_without_a_task_file_a_builder_is_not_restricted(self):
+        (self.root / ".claude" / "build" / "task.json").unlink()
+        self.assertIsNone(self.edit("src/other.py"))
+
+    def test_commands_that_change_history_or_the_loops_state_are_denied(self):
+        for command in ("git commit -m x", "git push", "git stash", "git checkout main", "git reset --hard",
+                        "discipline tasks built invoicing/02", "discipline assumptions add Q --option a --option b",
+                        "discipline review mark x:y", "discipline build commit invoicing/02"):
+            self.assertTrue(self.denied(command), command)
+        for command in ("git diff", "git status", "python3 -m unittest", "discipline decisions new X --kind technical --by agent",
+                        "discipline tasks list", "make check"):
+            self.assertFalse(self.denied(command), command)
+
+    def denied(self, command: str) -> bool:
+        out = guard.decide(bash(command, "discipline:builder"))
+        return bool(out) and out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    def test_reviewers_are_still_read_only(self):
+        self.assertIsNotNone(guard.decide({"tool_name": "Edit", "agent_type": READER, "tool_input": {"file_path": str(self.root / "docs/x.md")}}))
+
+
 if __name__ == "__main__":
     unittest.main()

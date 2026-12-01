@@ -11,11 +11,16 @@
     discipline spec-rules             spec rules and the tests that pin them
     discipline ai-evals               prompts and their eval sets
     discipline handover               size budgets of the files every session reads
-    discipline doc <name>             a guide: engineering, working, stack, bootstrap, upgrade
+    discipline doc <name>             a guide: engineering, working, stack, bootstrap, upgrade, answers
     discipline work [--list]          this branch's work file (its continuation point)
     discipline tasks new|list|plan|start|built|set
                                       the build steps of accepted proposals: what can be built next,
                                       and when a task is done (built, then reviewed)
+    discipline build plan|prepare|integrate|commit|cleanup
+                                      the build loop's bookkeeping: what to build, a builder's
+                                      worktree and guard, bringing its work back, committing with trailers
+    discipline trace <ref>            how and why something was built: from a proposal, a task, an
+                                      assumption or a file, to its request, decisions, commits and review
     discipline decisions new|list|confirm|index|check|search|migrate
                                       the decision log: one file per decision, its index, search, and
                                       the move of older decisions to front matter
@@ -39,6 +44,8 @@ COMMANDS = {
     "work": ("work", "main"),
     "decisions": ("decisions", "main"),
     "tasks": ("tasks", "main"),
+    "build": ("build", "main"),
+    "trace": ("trace", "main"),
     "assumptions": ("assumptions", "main"),
     "review": ("review", "main"),
     "lenses": ("lenses", "main"),
