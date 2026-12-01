@@ -1,6 +1,6 @@
 ---
 name: working
-description: The way of working with coding agents - the request loop (clarify, proposal, spec first, tests, verify, review, write it down, report), the verification flow, delegation, several sessions on one repository, review-loop practice, keeping the handover files small, reporting, and lessons learned. Use at the start of sizeable work, before delegating, when verifying or reporting, when running or acting on the review loop, and at the end of a phase or session.
+description: The way of working with coding agents - the request loop (clarify, proposal, spec first, tests, verify, review, write it down, report), tasks and the build queue, assumptions built on and confirmed later, the verification flow, delegation, several sessions on one repository, review-loop practice, keeping the handover files small, reporting, and lessons learned. Use at the start of sizeable work, before delegating, when verifying or reporting, when running or acting on the review loop, and at the end of a phase or session.
 ---
 # How we work
 
@@ -32,7 +32,8 @@ Commands are the `discipline` CLI from the plugin; `discipline help` lists them.
    options with trade-offs, the open questions with a recommended answer each, and numbered build
    steps. Statements about laws, standards or third-party behaviour cite their source and are marked
    *(verify)* until checked against the primary source. Batch the questions; build only once they are
-   answered.
+   answered. When the user accepts it (`status: accepted`), its build steps become tasks in
+   `docs/tasks/` (see "Tasks and the queue"): accepting the proposal is the approval to build all of it.
 3. **Spec first.** Read the relevant `docs/SPEC.md` section, change the behaviour, update the spec, and
    add a decision in `docs/decisions/` (`--kind product`): trigger, decision, alternatives turned
    down, spec reference.
@@ -83,24 +84,99 @@ The defence is to keep every assumption visible until the user has confirmed or 
 - **Technical decisions people take part in are recorded too.** `--by together --people <names>` when
   a developer and an agent settled it in conversation; `--by people --people <names>` when developers
   decided without an agent (an agent told of one records it, quoting them). `--by agent` is only for
-  what an agent may decide alone; a product decision is never `agent`.
+  what an agent may decide alone; a product decision is never `agent`. Until people answer, an open
+  product question is an assumption in `docs/assumptions/` (below), not a decision.
 - **What the user decides, always:** anything that changes what a user sees or can do, money, permissions
   and roles, personal or tenant data, legal or contractual behaviour, cost, external commitments
   (APIs others depend on), and anything hard to undo (data migrations, deletions, published formats).
-  Also anything that crosses a non-goal or a success measure in spec section 0.
-- **When the work can't wait for the answer:** go ahead on the most conservative assumption (the
-  most restrictive, the easiest to undo), but never silently:
-  - in the spec, mark the assumed text `(assumed <YYYY-MM-DD>, not confirmed)`; never write an
+  Also anything that crosses a non-goal or a success measure in spec section 0. Deciding is theirs;
+  waiting for them is not required: while an accepted proposal is built, the agent builds its
+  recommendation as an assumption, and they confirm or change it.
+- **When the spec is silent, build the recommendation, record it, raise it.** Work on an accepted
+  proposal doesn't stop for a question the proposal didn't foresee, whether a builder meets it or the
+  review loop does: build the option you would recommend, with tests, and make it easy to see and to
+  change later:
+  - list it in the proposal's checklist: `discipline assumptions add "<question>" --proposal <name>
+    --task <id> --where <file> --option "<recommended>" --option "<other>" … --context "<what the spec
+    leaves open>"` (the recommended option first, built and ticked). The review loop lists its own
+    questions there by itself, under the proposal whose task last changed the unit;
+  - in the spec, mark the text that rests on it with the marker the command prints,
+    `(assumed <YYYY-MM-DD>, not confirmed; docs/assumptions/<proposal>.md#aN)`; never write an
     assumption as settled text;
-  - list it under "Assumptions to confirm" in the branch's work file, with the question and the options;
-  - name it in the report, and ask it in the next batch of questions.
+  - name it in the task's "Built" section and in the report.
 
-  `discipline assumptions` lists every marker, and the gate warns about them, so none is forgotten.
-  When the user answers, record a decision, update the spec text, and remove the marker.
+  **Blocking is a very high bar.** Only when building the wrong answer would take the product, or a
+  large and long-running piece of work, in a different direction, or would destroy what can't be
+  recovered (data people need deleted, money moved, messages sent to people outside). Wording, defaults,
+  limits, and an option or a feature that can be changed, switched off or removed later are never
+  blocking; where access or security is concerned, build the more restrictive option, which can be
+  loosened later. A blocking question is added with `--blocking --task <id>`: nothing is built, that
+  task waits, and every task that doesn't depend on it carries on.
+
+  **People answer in the checklist, whenever suits them.** `docs/assumptions/<proposal>.md` is theirs
+  to read at any time: ticking a question confirms the ticked (built) option; ticking another option
+  instead asks for a change; "Other:" takes a few words, a link to a longer description, or "discuss in
+  chat". **Processing answers** is the same for both loops (`discipline assumptions` lists them; the
+  session start says when there are any):
+  - **confirmed:** record the decision (`discipline decisions new … --kind product --by people
+    --people <who answered>`; git says who ticked it), update the spec text and drop its marker, then
+    `discipline assumptions settle <proposal>#aN --decision <file>`;
+  - **changed** (or the answer to a question nothing was built for): the same, and `settle` turns it into
+    work: the task a blocking question held back carries the answer itself; otherwise
+    `settle … --owns <paths>` creates a task in the proposal, approved by the answer (no other approval);
+  - **link:** read what it points to; that is the answer;
+  - **discuss in chat:** don't process it; raise it with the user in this session, and once agreed,
+    tick the agreed option (or have them tick it) and process it as above;
+  - **unclear** (no option or several ticked): ask in the report.
+
+  At the end of each proposal, point the user to its checklist with the number still open.
 - **Behaviour nobody wrote down is an assumption too.** A default, a state, a side effect or an error
   case the spec doesn't mention, added because the code "needed" it, gets the same treatment.
-- **Agents you delegate to** report every assumption they made (see Delegation); the review loop's
-  fixer hands product questions back instead of deciding them.
+- **Agents you delegate to** report every assumption they made (see Delegation), and you list them; the
+  review loop's fixer builds the recommendation of the questions it meets and the loop lists them, except
+  blocking ones, which it hands back.
+
+## Tasks and the queue
+
+A task is one build step of an accepted proposal, in a file of its own: `docs/tasks/<proposal>/<NN>-<slug>.md`,
+its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict over statuses.
+
+- **From proposal to tasks.** When a proposal is accepted, turn its "Build steps" into tasks:
+  `discipline tasks new "<title>" --proposal <name> --owns <paths> [--depends-on <id> ...]
+  [--spec <section> ...] [--acceptance <test> ...]`, then fill in each task's brief (what to build, the
+  spec sections and decisions it rests on, what done looks like). Splitting the steps is technical work:
+  no second approval. `owns` names the paths the task changes; `--exclusive` marks one that must run
+  alone (a rename across the code, a dependency upgrade). A task still being worked out is `--draft`.
+- **The queue** is the accepted proposals, oldest first, each one's tasks in order.
+  `discipline tasks plan` names the next task that can start (`--max N` for several at once, with
+  paths that don't overlap): its proposal is accepted, every task it depends on is done, no open review
+  question sits in its units, and no other task or branch owns its paths.
+- **Building one:** `discipline tasks start <id>` (it snapshots the tree, and moves the proposal to
+  `building`), build it with tests, pass the gate, then `discipline tasks built <id>`. That records the
+  units it changed and warns about files changed outside what it owns.
+- **Done means reviewed.** A built task is done once every lens of every unit it changed has been
+  reviewed since (`discipline tasks list` works this out from the review ledger). So the loop is: build
+  a task, run the review loop over what it changed (it picks those units up by itself, as changed),
+  then plan the next. A task that depends on another waits until that one is done, not only built, so
+  the review loop's fixes never land under work built on top. When every task of a proposal is done,
+  set the proposal's status to `built`.
+- **Only the review loop fixes findings.** Builders build; the loop's fixer fixes what reviewers found.
+  Each change is then either "built for task X" or "fixed for finding Y".
+- **Waiting on people** is rare: a blocking assumption holds back the task it names, and the tasks whose
+  paths cover the unit a blocking review question is about, until it is settled (the bar is in "Deciding,
+  assuming, asking"). `discipline tasks set <id> blocked --reason "..."` is for anything else outside
+  the agents' hands (an account, a key, a supplier); set it `ready` when that arrives.
+- **Answers become tasks the same way, whichever loop raised the question:** `discipline assumptions
+  settle` hands an answer to the task it held back, or creates a task for it (`from:` names the
+  assumption; the answer approves it, even when the proposal was already `built`).
+- **A team tracker (Jira, Linear, GitHub issues).** No field is owned by both sides. The tracker owns
+  that the work exists, its priority, who is responsible and whether it is dropped; the repository owns
+  the spec, the decisions, the proposal, the tasks' paths and dependencies, and their engineering state.
+  A proposal or task names its issue in `tracker:`. Coming in, a new or re-prioritised issue becomes a
+  proposal (status `proposal`) or a draft task here; it never makes a task ready by itself. Going out,
+  `discipline tasks list --json` gives each task's state, and the assumptions and blocked tasks go to
+  the issue as comments, through the tracker's connector. An answer given in the tracker counts once it
+  is recorded here (a decision, the spec), as any other answer.
 
 ## Verification flow
 
@@ -142,12 +218,14 @@ until green as the fix. If a test expectation was wrong, say so and correct the 
   - the user's request verbatim;
   - the decisions already made, and what has been ruled out;
   - the files to start from;
-  - the rules: "do NOT commit", "the gate must pass", "don't run the slow suites (I will)";
+  - the rules: "do NOT commit" (the delegating session commits, if `.agents/WORKING.md` lets agents
+    commit, after checking the work), "the gate must pass", "don't run the slow suites (I will)";
   - what to report: files changed, tests and their numbers, decisions for the user, and every
     assumption made where the brief, the spec and the decisions were silent (none may be written into
     the spec as settled; see "Deciding, assuming, asking").
 - **Never let two agents edit the same area.** When the review loop runs over some units, queue work
-  that touches them. Unrelated areas can run in parallel.
+  that touches them. Unrelated areas can run in parallel: tasks whose `owns` don't overlap
+  (`discipline tasks plan --max N`), each delegated with its task file as the brief.
 - **Sequence-numbered files** (migrations): take the next number at the moment the file is created,
   and have a test that enforces contiguous numbering.
 - **Agents' results are claims.** Check what matters: run the gate yourself, read the diff, look at
@@ -205,11 +283,13 @@ checkout (separate terminals or panes, e.g. a terminal multiplexer for agents).
   update `.agents/profile.json`, run `discipline lenses apply`, add the new lens to the
   units where it applies, and record it in `docs/decisions/`. The gate fails until units and profile
   agree.
-- A run that reports `questions`: add them to "Open questions for the user" in `STATUS.md` and ask
-  the person who answers them (`CLAUDE.md`, "Review loop") in the next batch, each with its options
-  and the recommendation. When answered: update
-  `docs/SPEC.md`, add a decision in `docs/decisions/`, change the code if the answer differs from the
-  current behaviour (with a test that names the rule), then `discipline review answer N --reason "..."`.
+- A run that reports `assumed` built those questions on their recommended option; `questions` got
+  nothing built (blocking, or rejected by the fixer). The loop lists both in `docs/assumptions/` for
+  the person who answers them (`CLAUDE.md`, "Review loop"): tell them in your report, and don't copy
+  the items into `STATUS.md`. When they answer by ticking, process each answer as in "Deciding,
+  assuming, asking": a decision in `docs/decisions/`, the spec updated, then `discipline assumptions
+  settle` (which also closes the review question and turns an answer asking for a change into a
+  task). Open questions recorded before 0.6 are closed with `discipline review answer N --reason "..."`.
 - A run that reports `strayWrites` fixed and marked nothing: look at those files with `git diff`, keep
   or revert them, and run again. A run that reports `disputed` findings sent serious findings to the
   fixer although one verifier refuted them; read the fixer's reasoning for each.
@@ -250,6 +330,9 @@ stand. So:
 ## Reporting
 
 - Short: what changed, test results with numbers, decisions the user still has to make, next steps.
+- At the end of a proposal: its tasks (`discipline tasks list --proposal <name>`) and its checklist,
+  `docs/assumptions/<proposal>.md`, with how many questions are open, so the user can answer them there
+  when it suits them.
 - Asked for status and an estimate: one status line plus a step-by-step table with realistic
   estimates, updated as you go (unless the team's preferences in `.agents/USER.md` say otherwise).
 - State failures and skipped steps plainly. When something is done and verified, say so without hedging.

@@ -11,11 +11,17 @@
   disagree, the fixer gets it. The run's result lists these as `disputed`.
 - **Questions:** where `docs/SPEC.md`, `docs/decisions/` and the proposals don't settle a behaviour
   (or contradict each other), reviewers report a question with options and a recommendation instead
-  of a defect. A verifier checks that the documents really don't answer it; the fixer never sees it.
-  The run's result lists them as `questions`, and `discipline review questions` lists every open one. Ask the
-  user (in one batch), write the answer into the spec and `docs/decisions/`, then close it with
-  `discipline review answer N --reason "<the answer; where it is recorded>"`. Reviewers see answered questions,
-  so they are not asked again.
+  of a defect. A verifier checks that the documents really don't answer it. Unless the question is
+  blocking (a very high bar: the wrong answer would change the direction of the product or of a large
+  piece of work, or destroy what can't be recovered), the fixer builds the recommended option, with
+  tests; the run's result lists it under `assumed`. Blocking questions, and those the fixer rejected,
+  get nothing built and are listed under `questions`; a blocking one holds back the tasks in its unit.
+  Both are listed in `docs/assumptions/<proposal>.md` (`discipline assumptions`), where people answer
+  by ticking; an agent processes each answer into a decision and runs `discipline assumptions settle`,
+  which also closes the review question. A question whose build was put off (a usage stop, a failed
+  fixer, the delta limit) or that no verifier could judge stays open and is built, or verified again,
+  by the next run. Reviewers see every question, so none is asked twice. Open questions recorded
+  before 0.6 are still closed with `discipline review answer N --reason "<the answer; where it is recorded>"`.
 - **Progress:** `discipline review status`, a units × lenses matrix of ok, baseline, stale and never.
 - **Existing code:** `discipline review baseline --reason "<why>" [--unit ID ...]` accepts the current
   content of every pair that isn't current yet, without reviewing it. From then on a change to a unit is

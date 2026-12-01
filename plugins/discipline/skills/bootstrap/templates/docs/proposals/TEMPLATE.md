@@ -61,7 +61,9 @@ the sources, conformance evidence. -->
 
 ## 6. Build steps
 
-<!-- Numbered, each small enough to gate on its own, with an estimate. -->
+<!-- Numbered, each small enough to gate on its own, with an estimate. When the proposal is accepted,
+each step becomes a task in docs/tasks/<this proposal>/ (`discipline tasks new`), with the paths it
+owns and the steps it depends on; accepting the proposal is the approval to build them all. -->
 | # | Step | Estimate |
 |---|---|---|
 | 1 | | |
@@ -77,4 +79,6 @@ the sources, conformance evidence. -->
 
 ## Built
 
-<!-- Conventions taken during the build, so they can be revisited. -->
+<!-- Conventions taken during the build, so they can be revisited. Questions the spec didn't settle while
+building are not listed here: they are in docs/assumptions/<this proposal's file name>, a checklist the
+user answers by ticking (`discipline assumptions --proposal <name>`). -->

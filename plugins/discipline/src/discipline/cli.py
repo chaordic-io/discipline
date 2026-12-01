@@ -3,7 +3,8 @@
     discipline init [DIR]             set a repository up from the templates (never overwrites)
     discipline check                  the gate checks (problems fail, warnings don't)
     discipline review <command>       review-loop bookkeeping: plan, show, checklist, diff, touched,
-                                      record, mark, requeue, status, open, questions, answer, quota
+                                      record, mark, baseline, requeue, status, evidence, open,
+                                      questions, answer, quota
     discipline lenses <show|apply|check|new>
                                       the review lenses the project profile selects; new adds
                                       the project's own lens
@@ -12,9 +13,15 @@
     discipline handover               size budgets of the files every session reads
     discipline doc <name>             a guide: engineering, working, stack, bootstrap, upgrade
     discipline work [--list]          this branch's work file (its continuation point)
-    discipline decisions new|index|check|search
-                                      the decision log: one file per decision, its index, and search
-    discipline assumptions            assumptions in the docs not yet confirmed
+    discipline tasks new|list|plan|start|built|set
+                                      the build steps of accepted proposals: what can be built next,
+                                      and when a task is done (built, then reviewed)
+    discipline decisions new|list|confirm|index|check|search|migrate
+                                      the decision log: one file per decision, its index, search, and
+                                      the move of older decisions to front matter
+    discipline assumptions [list|add|settle]
+                                      the checklists in docs/assumptions/ of questions the spec didn't
+                                      settle, answered by ticking: list them, add one, settle an answer
     discipline --version
 
 All commands act on the git repository around the current directory.
@@ -31,6 +38,7 @@ COMMANDS = {
     "doc": ("doc", "main"),
     "work": ("work", "main"),
     "decisions": ("decisions", "main"),
+    "tasks": ("tasks", "main"),
     "assumptions": ("assumptions", "main"),
     "review": ("review", "main"),
     "lenses": ("lenses", "main"),

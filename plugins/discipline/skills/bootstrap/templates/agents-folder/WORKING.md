@@ -7,9 +7,20 @@ this project.
 
 ## Git
 
-- By default the user commits, branches and pushes; agents leave work uncommitted, gated and described
-  in the branch's work file, and say when nothing is running so the user can commit. <!-- ADAPT: confirm with the
-  user; delete if agents may commit -->
+- **Never commit broken code, whoever commits.** A commit is made only when it compiles, its lint is
+  clean and its tests pass: the gate, run on exactly what is being committed. Not even "work in
+  progress" commits. This rule is not one of the choices below and doesn't change.
+
+<!-- ADAPT: keep the one policy the user chose in bootstrap batch 3, with the date, and delete the others. -->
+- **The user commits.** Agents leave work uncommitted, gated and described in the branch's work file,
+  and say when nothing is running so the user can commit.
+- **Agents commit as the user; the user pushes.** The main session commits each piece of work once it
+  is gated (and reviewed, when the review loop runs for it), with the repository's configured git
+  identity: the user's name and email, no `Co-Authored-By` trailer or other agent attribution. One
+  commit per task or coherent change, its message saying what and why. Subagents never commit; the
+  session that delegated commits their work after checking it. Agents never push.
+- **Agents commit and push**, as above, and push the branch after each commit (never force-push, never
+  push to the default branch unless the user said so).
 
 ## Lessons learned in this project
 

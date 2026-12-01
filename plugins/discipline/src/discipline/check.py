@@ -12,7 +12,11 @@ don't. Each check reads only the project's own files:
 - AI evals (`ai`/`aiEvals` in the profile): every prompt has its eval set and facets;
 - the decision log: docs/DECISIONS.md is the current index of docs/decisions/ (and each decision has
   an Area, a warning);
-- assumptions: text in docs/ marked "(assumed <date> …)" that nobody has confirmed yet (warnings);
+- assumptions (docs/assumptions/): open ones, answered ones to process, ones to discuss, unclear answers,
+  and spec markers naming no open item (warnings: a question waiting for a person never fails the gate);
+- tasks (docs/tasks/): readable front matter, a known status, an existing proposal and dependencies, no
+  dependency cycle, no two building tasks owning the same paths; blocked tasks and proposals whose
+  status disagrees with their tasks are warnings;
 - work files: on the default branch, work files of merged branches left behind (warnings);
 - handover budgets: files every session reads that have grown past their budget (warnings).
 """
@@ -23,7 +27,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import __version__, ai_evals, assumptions, decisions, handover, lenses, review, spec_rules, work
+from . import __version__, ai_evals, assumptions, decisions, handover, lenses, review, spec_rules, tasks, work
 
 
 def _older(a: str, b: str) -> bool:
@@ -106,11 +110,8 @@ def run(root: Path | None = None) -> Result:
             res.section("ai evals", ai_evals.problems(ai_evals.report(profile["aiEvals"], files)))
     errs, warns = decisions.problems(root / "docs" / "decisions", root / "docs" / "DECISIONS.md")
     res.section("decisions", errs, warns)
-    assumed = assumptions.find(root)
-    if assumed:
-        res.section("assumptions", warnings=[f"{len(assumed)} assumptions not confirmed (`discipline assumptions`): "
-                                             + ", ".join(f"{f}:{n}" for f, n, _, _ in assumed[:10])
-                                             + (" …" if len(assumed) > 10 else "")])
+    res.section("tasks", *tasks.problems())
+    res.section("assumptions", warnings=assumptions.warnings())
     left = work.leftovers()
     if left:
         res.section("work files", warnings=[f"on the default branch, work files of merged branches remain: {', '.join(left)} "

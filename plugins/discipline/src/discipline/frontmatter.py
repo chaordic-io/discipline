@@ -164,3 +164,13 @@ def dump(data: dict[str, Value], comments: dict[str, str] | None = None) -> str:
         note = (comments or {}).get(key)
         lines.append(f"{line:<28} # {note}" if note else line)
     return "\n".join(lines + ["---", ""])
+
+
+def update_fields(path, comments: dict[str, str] | None = None, **fields: Value) -> None:
+    """Change front matter fields of a file, keeping its body (and the comments `comments` gives).
+    ValueError when the file has no front matter or it can't be read."""
+    meta, body = split(path.read_text(encoding="utf-8"))
+    if meta is None:
+        raise ValueError(f"{path.name} has no front matter")
+    meta.update(fields)
+    path.write_text(dump(meta, comments) + body, encoding="utf-8")

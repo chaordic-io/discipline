@@ -1,0 +1,78 @@
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "511a698d8df44247", "lens": "security", "unit": "review-loop"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "511a698d8df44247", "lens": "behaviour", "unit": "review-loop"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "511a698d8df44247", "lens": "tests", "unit": "review-loop"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "511a698d8df44247", "lens": "architecture", "unit": "review-loop"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "511a698d8df44247", "lens": "duplication", "unit": "review-loop"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "511a698d8df44247", "lens": "simplicity", "unit": "review-loop"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "719791b8f564b595", "lens": "contracts", "unit": "review-loop"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "511a698d8df44247", "lens": "ai", "unit": "review-loop"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "887f0b4efe55b582", "lens": "security", "unit": "gate"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "887f0b4efe55b582", "lens": "behaviour", "unit": "gate"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "887f0b4efe55b582", "lens": "tests", "unit": "gate"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "887f0b4efe55b582", "lens": "architecture", "unit": "gate"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "887f0b4efe55b582", "lens": "duplication", "unit": "gate"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "887f0b4efe55b582", "lens": "simplicity", "unit": "gate"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "db6157e6561a09a6", "lens": "contracts", "unit": "gate"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "023bffdb6395ac31", "lens": "security", "unit": "records"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "023bffdb6395ac31", "lens": "behaviour", "unit": "records"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "023bffdb6395ac31", "lens": "tests", "unit": "records"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "023bffdb6395ac31", "lens": "architecture", "unit": "records"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "023bffdb6395ac31", "lens": "duplication", "unit": "records"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "023bffdb6395ac31", "lens": "simplicity", "unit": "records"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "00a4da3a82b442b6", "lens": "contracts", "unit": "records"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "ad1926f998a40583", "lens": "security", "unit": "cli"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "ad1926f998a40583", "lens": "behaviour", "unit": "cli"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "ad1926f998a40583", "lens": "tests", "unit": "cli"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "ad1926f998a40583", "lens": "architecture", "unit": "cli"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "ad1926f998a40583", "lens": "duplication", "unit": "cli"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "ad1926f998a40583", "lens": "simplicity", "unit": "cli"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "108aa02830534ef0", "lens": "contracts", "unit": "cli"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "cea01f4f98dda35d", "lens": "behaviour", "unit": "method"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "cea01f4f98dda35d", "lens": "ai", "unit": "method"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "cea01f4f98dda35d", "lens": "contracts", "unit": "method"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "cea01f4f98dda35d", "lens": "duplication", "unit": "method"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "cea01f4f98dda35d", "lens": "simplicity", "unit": "method"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "cea01f4f98dda35d", "lens": "security", "unit": "method"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "1394a819d78f93fe", "lens": "supply-chain", "unit": "packaging"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "1394a819d78f93fe", "lens": "security", "unit": "packaging"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "1394a819d78f93fe", "lens": "contracts", "unit": "packaging"}
+{"at": 1796154873498, "baseline": "adopted discipline on its own repository; 0.5.0 (the last commit, in use since 2026-11-16) is accepted as it is, the 0.6.0 changes are reviewed", "hash": "1394a819d78f93fe", "lens": "architecture", "unit": "packaging"}
+{"at": 1796156177466, "hash": "76a3be4c83435ffd", "lens": "security", "unit": "review-loop"}
+{"at": 1796156177466, "hash": "76a3be4c83435ffd", "lens": "behaviour", "unit": "review-loop"}
+{"at": 1796156177466, "hash": "76a3be4c83435ffd", "lens": "tests", "unit": "review-loop"}
+{"at": 1796156177466, "hash": "76a3be4c83435ffd", "lens": "architecture", "unit": "review-loop"}
+{"at": 1796156177466, "hash": "76a3be4c83435ffd", "lens": "duplication", "unit": "review-loop"}
+{"at": 1796156177466, "hash": "76a3be4c83435ffd", "lens": "simplicity", "unit": "review-loop"}
+{"at": 1796156177466, "hash": "4d40adb6cff95897", "lens": "contracts", "unit": "review-loop"}
+{"at": 1796156177466, "hash": "76a3be4c83435ffd", "lens": "ai", "unit": "review-loop"}
+{"at": 1796156177466, "hash": "9b1fa855accffdc3", "lens": "security", "unit": "gate"}
+{"at": 1796156177466, "hash": "9b1fa855accffdc3", "lens": "behaviour", "unit": "gate"}
+{"at": 1796156177466, "hash": "9b1fa855accffdc3", "lens": "tests", "unit": "gate"}
+{"at": 1796156177466, "hash": "9b1fa855accffdc3", "lens": "architecture", "unit": "gate"}
+{"at": 1796156177466, "hash": "9b1fa855accffdc3", "lens": "duplication", "unit": "gate"}
+{"at": 1796156177466, "hash": "9b1fa855accffdc3", "lens": "simplicity", "unit": "gate"}
+{"at": 1796156177466, "hash": "681b57885113fd74", "lens": "contracts", "unit": "gate"}
+{"at": 1796156177466, "hash": "61f495daf03a472b", "lens": "security", "unit": "records"}
+{"at": 1796156177466, "hash": "61f495daf03a472b", "lens": "behaviour", "unit": "records"}
+{"at": 1796156177466, "hash": "61f495daf03a472b", "lens": "tests", "unit": "records"}
+{"at": 1796156177466, "hash": "61f495daf03a472b", "lens": "architecture", "unit": "records"}
+{"at": 1796156177466, "hash": "61f495daf03a472b", "lens": "duplication", "unit": "records"}
+{"at": 1796156177466, "hash": "61f495daf03a472b", "lens": "simplicity", "unit": "records"}
+{"at": 1796156177466, "hash": "afcccbcc74faa0e0", "lens": "contracts", "unit": "records"}
+{"at": 1796156177466, "hash": "f1a7b8cb0d7a2126", "lens": "security", "unit": "cli"}
+{"at": 1796156177466, "hash": "f1a7b8cb0d7a2126", "lens": "behaviour", "unit": "cli"}
+{"at": 1796156177466, "hash": "f1a7b8cb0d7a2126", "lens": "tests", "unit": "cli"}
+{"at": 1796156177466, "hash": "f1a7b8cb0d7a2126", "lens": "architecture", "unit": "cli"}
+{"at": 1796156177466, "hash": "f1a7b8cb0d7a2126", "lens": "duplication", "unit": "cli"}
+{"at": 1796156177466, "hash": "f1a7b8cb0d7a2126", "lens": "simplicity", "unit": "cli"}
+{"at": 1796156177466, "hash": "d333631293a4394c", "lens": "contracts", "unit": "cli"}
+{"at": 1796156177466, "hash": "780a83eabcaac30c", "lens": "behaviour", "unit": "method"}
+{"at": 1796156177466, "hash": "780a83eabcaac30c", "lens": "ai", "unit": "method"}
+{"at": 1796156177466, "hash": "780a83eabcaac30c", "lens": "contracts", "unit": "method"}
+{"at": 1796156177466, "hash": "780a83eabcaac30c", "lens": "duplication", "unit": "method"}
+{"at": 1796156177466, "hash": "780a83eabcaac30c", "lens": "simplicity", "unit": "method"}
+{"at": 1796156177466, "hash": "780a83eabcaac30c", "lens": "security", "unit": "method"}
+{"at": 1796156177466, "hash": "15f263df5c3c7a34", "lens": "supply-chain", "unit": "packaging"}
+{"at": 1796156177466, "hash": "15f263df5c3c7a34", "lens": "security", "unit": "packaging"}
+{"at": 1796156177466, "hash": "15f263df5c3c7a34", "lens": "contracts", "unit": "packaging"}
+{"at": 1796156177466, "hash": "15f263df5c3c7a34", "lens": "architecture", "unit": "packaging"}

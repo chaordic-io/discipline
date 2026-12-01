@@ -4,6 +4,83 @@ Each release lists what changed and, under **Migration**, what a repository set 
 version has to do (`/discipline:upgrade` walks through it). Versions follow semantic versioning:
 a minor release adds without breaking, a major one needs migration steps.
 
+## 0.6.0 (2026-12-01)
+
+- **Tasks: the build steps of accepted proposals, one file each.** `docs/tasks/<proposal>/<NN>-<slug>.md`
+  carries a step's front matter (`title`, `proposal`, `status`: draft | ready | building | built |
+  blocked | dropped, `owns`, `depends-on`, `exclusive`, `spec`, `acceptance`, `tracker`). Accepting a
+  proposal is the approval to build all of its tasks; nothing else needs approving.
+- **`discipline tasks new · list · plan · start · built · set`.** `plan` names what can be built next,
+  in queue order (proposals oldest first): the proposal accepted, every dependency done, no open review
+  question in the task's units, and no other building task or branch owning its paths. One at a time
+  by default; `--max N` gives tasks whose paths don't overlap, and an `exclusive` task runs alone.
+  `start` snapshots the tree and moves the proposal to `building`; `built` records the units the task
+  changed and warns about files changed outside what it owns.
+- **Done means reviewed.** A built task is done once every lens of every unit it changed has a review in
+  the ledger since it was built (a baseline doesn't count; a requeue makes it due again). Dependent
+  tasks wait for done, not built, so the review loop's fixes never land under work built on top. The
+  review loop needs no change: it picks up what a task changed as changed units.
+- **Assumptions: build the recommendation, raise the question, answer it in a checklist.** Where the
+  spec is silent during a build, the agent builds the option it recommends (no longer the most
+  conservative one) and lists the question in `docs/assumptions/<proposal>.md` (`discipline assumptions
+  add`), a Markdown checklist with the built option ticked. People answer by ticking, whenever it suits
+  them: the question to confirm, another option to change it, or "Other:" with words, a link to a
+  longer description, or "discuss in chat" (the next session raises it). `discipline assumptions`
+  lists what is open, answered, to discuss or unclear; `discipline assumptions settle` moves an answer to
+  "Settled" with its decision (who answered is read from git). Spec markers name the item
+  (`(assumed <date>, not confirmed; docs/assumptions/<proposal>.md#aN)`).
+- **Only blocking questions wait, and the bar is very high:** the wrong answer would take the product,
+  or a large and long-running piece of work, in a different direction, or destroy what can't be
+  recovered. Wording, defaults and anything that can be changed or removed later are never blocking. A
+  blocking item holds back the task it names and the tasks covering its review unit, until settled.
+- **One path from answer to work, for both loops.** An answer that asks for a change becomes work in
+  the same way whether a builder or the review loop raised the question: the task the blocking question
+  held back carries the answer, or `settle --owns <paths>` creates a task (`from:` names the assumption;
+  the answer approves it, even when the proposal was already built).
+- **The review loop builds the recommendation too.** A question a reviewer or the fixer raises is built
+  on its recommended option by the fixer, recorded as `assumed`, and listed in the checklist of the
+  proposal whose task last changed the unit (`general.md` otherwise); the delta review doesn't raise it
+  again. Only questions flagged `blocking` get nothing built, and those the fixer judges blocking are
+  recorded as blocking. `discipline review record` lists them (in `general.md` when the proposal that
+  built the unit is gone), before it writes the history, so a failure leaves nothing half recorded. A
+  question whose build was put off (a usage stop, a failed fixer, files changed during the read-only
+  phases, the delta limit) or that no verifier could judge is recorded `open` and built, or verified
+  again, by the next run. `discipline review status` and `evidence` show the `assumed` outcomes.
+- `discipline decisions confirm <file> --people …` records that people agreed to a decision an agent
+  recorded alone; `--supersedes <file>` on a new decision replaces one.
+- `discipline assumptions add --blocking` needs the task it holds back (`--task`). A checklist that
+  isn't UTF-8 is a warning of the gate, not a crash, and `settle` changes nothing when the task for
+  the answer can't be created (a missing `--proposal`).
+- **Who commits.** The template `.agents/WORKING.md` "Git" section now opens with a fixed rule, never
+  commit broken code, whoever commits (the gate, on exactly what is committed), followed by three
+  policies to choose from: the user commits; agents commit as the user and the user pushes; agents
+  commit and push. Its old "the user commits by default" line is gone. `CLAUDE.md` gains the same
+  "Never commit broken code" rule, and bootstrap batch 3 now recommends that agents commit as the user
+  and the user pushes.
+- **The gate** fails on unreadable task files (including files that aren't UTF-8), unknown statuses, missing proposals or dependencies,
+  dependency cycles, ready or building tasks that own nothing, and two building tasks owning the same
+  paths; it warns about blocked tasks and proposals whose status disagrees with their tasks.
+- **Session start** shows the queue (building, waiting for review, next, blocked) and the assumptions:
+  to discuss in chat, answered and waiting to be processed, open. `discipline decisions search` finds tasks too. The read-only
+  reviewers can't change tasks or confirm decisions.
+- `/discipline:working` has a new section, "Tasks and the queue", including how to work with a team
+  tracker (Jira, Linear): no field is owned by both sides.
+
+### Migration (from 0.5.x)
+
+Nothing has to change: a repository without `docs/tasks/` works as before.
+
+1. `discipline init` adds `docs/tasks/README.md` and `docs/assumptions/README.md`. Merge the changed
+   template text by hand where you kept your own: `CLAUDE.md` (proposals, the assumptions rule and the
+   "Never commit broken code" rule), `.agents/WORKING.md` "Git" (the fixed rule, then keep the policy
+   your repository already follows, dated), the proposal template's "Build steps" note, and
+   `docs/decisions/README.md` (who decided).
+2. Existing `(assumed …)` markers in the spec keep working, and the gate now names each one that points
+   at no checklist item: add one with `discipline assumptions add` and put its reference in the marker.
+3. Open review questions recorded before 0.6 still hold back tasks in their units; answer them as before
+   (`discipline review answer`), or list them in a checklist.
+4. Pin `v0.6.0` in the gate and set `"discipline": "0.6.0"` in `.agents/profile.json`.
+
 ## 0.5.0 (2026-11-16)
 
 - **Technical decisions are recorded like product ones, with who made them.** Each decision in

@@ -1,10 +1,14 @@
 """The decision log: one file per decision in docs/decisions/, and a generated index.
 
     discipline decisions new "<title>" [--kind K] [--by B] [--people P ...] [--area A ...]
-                                         create docs/decisions/<today>-<slug>.md and update the index
+                             [--supersedes FILE]
+                                         create docs/decisions/<today>-<slug>.md and update the index;
+                                         --supersedes: it replaces FILE (whose superseded-by is set)
+    discipline decisions confirm FILE --people P ... [--by together|people]
+                                         people confirmed a decision an agent made alone
     discipline decisions list [--kind K] [--by B] [--area A] [--spec S] [--all]
                                          the decisions in force (with --all, superseded ones too)
-    discipline decisions search <words>  decisions, proposals and answered review questions mentioning
+    discipline decisions search <words>  decisions, proposals, tasks and answered review questions mentioning
                                          all the words
     discipline decisions index           regenerate docs/DECISIONS.md, the index
     discipline decisions check           exit 1 if the index is out of date or a decision is malformed
@@ -233,8 +237,9 @@ def problems(directory: Path | None = None, index: Path | None = None,
                  for e in current if e.superseded and Path(e.superseded_by).name not in names]
         product_by_agent = [e.file for e in current if e.kind == "product" and e.by == "agent"]
         if product_by_agent:
-            warns.append("product decisions made by an agent alone (product decisions are the user's: confirm them, "
-                         f"then set decided-by and people): {', '.join(product_by_agent)}")
+            warns.append("product decisions made by an agent alone (product decisions are people's: an open question "
+                         "belongs in docs/assumptions/ until answered; if people agreed, `discipline decisions confirm "
+                         f"<file> --people <names>`): {', '.join(product_by_agent)}")
         unnamed = [e.file for e in current if e.by in ("together", "people") and not e.people]
         if unnamed:
             warns.append(f"decisions made with people who aren't named (`people:`): {', '.join(unnamed)}")
@@ -286,6 +291,30 @@ def new(title: str, today: str | None = None, directory: Path | None = None, kin
     return path
 
 
+def set_fields(path: Path, **fields) -> None:
+    """Change front matter fields of a decision, keeping its body and the comments of the others."""
+    check_fields(path)
+    frontmatter.update_fields(path, COMMENTS, **fields)
+
+
+def check_fields(path: Path) -> None:
+    """ValueError unless the decision's front matter can be read and changed."""
+    try:
+        meta, _ = frontmatter.split(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as e:
+        raise ValueError(f"{path.name} isn't UTF-8 text") from e
+    if meta is None:
+        raise ValueError(f"{path.name} has no front matter (run `discipline decisions migrate`)")
+
+
+def resolve(name: str, directory: Path | None = None) -> Path:
+    """A decision's file from its name or path."""
+    path = (directory or DIR) / Path(name).name
+    if not path.is_file():
+        raise ValueError(f"no decision docs/decisions/{Path(name).name}")
+    return path
+
+
 def select(items: list[Entry], kind: str | None = None, by: str | None = None, area: str | None = None,
            spec: str | None = None, include_superseded: bool = False) -> list[Entry]:
     def keep(e: Entry) -> bool:
@@ -316,6 +345,11 @@ def search(words: list[str], directory: Path | None = None) -> list[str]:
         if all(w in text.lower() for w in words):
             title = title_of(meta, frontmatter.strip(text), path.stem)[0]
             hits.append(f"proposal ({meta.get('status') or 'no status'})  {path.relative_to(root).as_posix()}  {title}")
+    for path in sorted((root / "docs" / "tasks").glob("*/*.md")) if (root / "docs" / "tasks").is_dir() else []:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if all(w in text.lower() for w in words):
+            meta = frontmatter.read(text)
+            hits.append(f"task ({meta.get('status') or 'no status'})  {path.relative_to(root).as_posix()}  {meta.get('title') or path.stem}")
     for folder in elsewhere(root):
         for path in sorted((root / folder).rglob("*.md")) if (root / folder).is_dir() else []:
             text = path.read_text(encoding="utf-8", errors="replace")
@@ -473,6 +507,11 @@ def main(argv: list[str] | None = None) -> int:
     n.add_argument("--by", choices=DECIDED_BY, help="agent (alone) | together (agents and people) | people")
     n.add_argument("--people", nargs="+", default=[], help="who decided (names or roles)")
     n.add_argument("--area", nargs="+", default=[])
+    n.add_argument("--supersedes", help="the decision this one replaces")
+    cf = sub.add_parser("confirm")
+    cf.add_argument("file")
+    cf.add_argument("--people", nargs="+", required=True, help="who confirmed it")
+    cf.add_argument("--by", choices=("together", "people"), default="together")
     ls = sub.add_parser("list")
     ls.add_argument("--kind", choices=KINDS)
     ls.add_argument("--by", choices=DECIDED_BY)
@@ -499,9 +538,30 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "new":
         if a.by == "agent" and a.people:
             p.error("--by agent means an agent decided alone: use --by together to name people")
+        try:
+            old = resolve(a.supersedes) if a.supersedes else None
+            if old:
+                check_fields(old)  # before the new decision is written, so a failure leaves nothing half done
+        except ValueError as e:
+            p.error(str(e))
         path = new(a.title, kind=a.kind or "", by=a.by or "", people=a.people, area=a.area)
+        if old:
+            set_fields(old, **{"superseded-by": path.name})
+            print(f"{old.relative_to(review.ROOT)} is superseded by it")
         print(path.relative_to(review.ROOT))
         INDEX.write_text(render(entries(), elsewhere()))
+        return 0
+    if a.cmd == "confirm":
+        try:
+            path = resolve(a.file)
+            e = entry(path)
+            if e is None or e.by != "agent":
+                p.error(f"{path.name} was not made by an agent alone; nothing to confirm")
+            set_fields(path, **{"decided-by": a.by, "people": a.people})
+        except ValueError as err:
+            p.error(str(err))
+        INDEX.write_text(render(entries(), elsewhere()))
+        print(f"confirmed {path.name} ({a.by}: {', '.join(a.people)})")
         return 0
     if a.cmd == "migrate":
         done, check = migrate()

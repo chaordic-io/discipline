@@ -42,6 +42,9 @@ class GuardTest(unittest.TestCase):
             "discipline review mark a:tests", "discipline review baseline --reason x", "discipline review record x.json", "discipline lenses apply",
             "discipline review requeue --lens gdpr --reason x", "discipline lenses new gdpr --why x",
             "discipline decisions new 'x'", "discipline decisions index", "discipline decisions migrate", "discipline work",
+            "discipline decisions confirm x.md --people A", "discipline tasks new 'x' --proposal p --owns src/",
+            "discipline tasks start p/01", "discipline tasks built p/01", "discipline tasks set p/01 dropped",
+            "discipline assumptions add Q --option a --option b", "discipline assumptions settle p#a1 --decision d.md",
             "cd src && rm x", "find . -name '*.tmp' | xargs rm",
         ]:
             self.assertTrue(self.denied(bash(cmd)), cmd)
@@ -53,6 +56,7 @@ class GuardTest(unittest.TestCase):
             "pytest -q tests/test_a.py 2>&1 | tail -20", "discipline review show auth", "discipline review diff",
             "discipline review checklist security", "discipline doc engineering", "npm audit --omit=dev",
             "discipline decisions search rounding", "discipline decisions list --kind technical --area money", "discipline work --list", "discipline assumptions",
+            "discipline tasks plan", "discipline tasks list --json", "discipline assumptions list", "discipline assumptions list --json",
             "ruff check src", "black --check src", "echo done", "cat a 2>/dev/null", "go vet ./... 2>&1",
             "wc -l src/*.go > /dev/null", "jq '.a' f.json",
         ]:

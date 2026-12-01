@@ -71,9 +71,9 @@ of it, and checks those files for half-done edits before going on. -->
 
 ## Assumptions to confirm
 
-<!-- Each assumption this branch works on where nothing written settles the question: the question, the
-options, what was assumed (the most conservative), and where it is marked "(assumed <date>, not
-confirmed)" in the spec. Removed when the user answers and a decision records it. -->
+<!-- Each assumption built on this branch where nothing written settled the question: its item in
+docs/assumptions/ (`discipline assumptions add`) and where the spec marks it "(assumed <date>, not
+confirmed; docs/assumptions/<proposal>.md#aN)". Removed when it is settled. -->
 """
 
 
@@ -208,12 +208,43 @@ def session_context() -> str | None:
         lines.append("In progress when the last session stopped (it stopped in the middle of this step): " + step
                      + "\nBefore going on, check the files it names for half-done edits, finish or undo them, "
                        "then update the work file.")
+    queue = tasks_summary()
+    if queue:
+        lines.append(queue)
     newer = changed_since(path)
     if newer:
         shown = ", ".join(newer[:10]) + (f" and {len(newer) - 10} more" if len(newer) > 10 else "")
         lines.append(f"{len(newer)} uncommitted files changed after the work file was last updated ({shown}): "
                      "the continuation point may be behind them. Compare before relying on it.")
     return "\n\n".join(lines)
+
+
+def tasks_summary() -> str:
+    """One paragraph on the task queue and the assumptions waiting for a person, or "" when there are none."""
+    from . import assumptions, tasks  # noqa: PLC0415
+    try:
+        queue = tasks.plan(max_tasks=1)
+        s = assumptions.summary()
+    except Exception:  # noqa: BLE001  (a malformed task file is the gate's to report, not the session start's)
+        return ""
+    parts = []
+    if queue["building"]:
+        parts.append("building " + ", ".join(t["id"] for t in queue["building"]))
+    if queue["reviewPending"]:
+        parts.append("built, review pending: " + ", ".join(t["id"] for t in queue["reviewPending"]))
+    if queue["selected"]:
+        parts.append(f"next: {queue['selected'][0]['id']} ({queue['selected'][0]['title']})")
+    if queue["blocked"]:
+        parts.append("blocked: " + ", ".join(f"{t['id']} ({t['reason']})" for t in queue["blocked"]))
+    if s["discuss"]:
+        parts.append(f"{s['discuss']} assumptions the user asked to DISCUSS IN CHAT: raise them with the user now "
+                     "(`discipline assumptions`)")
+    if s["answered"]:
+        parts.append(f"{s['answered']} answered assumptions to process into decisions (`discipline assumptions`)")
+    if s["open"]:
+        parts.append(f"{s['open']} assumptions open for a person in docs/assumptions/"
+                     + (f" ({s['blocking']} blocking)" if s["blocking"] else ""))
+    return ("Tasks and assumptions: " + "; ".join(parts) + ".") if parts else ""
 
 
 def stop_reason() -> str | None:

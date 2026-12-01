@@ -242,6 +242,28 @@ Some rules run through all of it:
   `discipline decisions list --kind technical --area numbering` lists the ones in force;
   `discipline decisions search <words>` also finds proposals (dropped ones included) and answered
   review questions. Proposals and work files carry front matter too.
+- **Accepting a proposal is the approval to build it.** Its build steps become tasks, one file each in
+  `docs/tasks/`, each naming the paths it owns and the tasks it depends on. `discipline tasks plan`
+  names what can be built next; a task is **done** only once the review loop has reviewed what it
+  changed, and the tasks that depend on it wait until then. Builders build, and only the review loop's
+  fixer fixes findings. With concurrency 1 (the default) it is one task at a time, built then
+  reviewed; `--max N` builds tasks whose paths don't overlap in parallel.
+- **Build the recommendation, raise the question, answer it when it suits you.** Where an accepted
+  proposal's build, or the review loop, meets a question the spec doesn't settle, the agent builds the
+  option it recommends and lists the question in `docs/assumptions/<proposal>.md`: a Markdown checklist
+  with the built option ticked. You read it whenever you like and answer by ticking: the question to
+  confirm, another option to change it, or "Other:" with a few words, a link, or "discuss in chat".
+  Agents process the answers into decisions (git says who answered), and an answer that asks for a
+  change becomes a task, the same way whichever loop raised it. Only **blocking** questions hold work
+  back, and the bar is very high: the wrong answer would change the direction of the product or of a
+  large piece of work, or destroy what can't be recovered.
+
+  ```markdown
+  - [ ] **A3. Do credit notes keep the invoice's number?** — built (task invoicing/02 · src/billing/credit.py)
+    - [x] Keep the invoice's number _(recommended, built)_
+    - [ ] Their own sequence
+    - [ ] Other:
+  ```
 - **Verification has layers**, in order of cost: targeted checks while iterating, the gate, slow suites,
   screenshots for UI, claims tests (copy can't claim what the code doesn't do), conformance evidence for
   rule engines, the review loop.
@@ -276,8 +298,9 @@ flowchart TD
     V2 --> TC{"Did the read-only phases<br/>change any file?"}
     TC -- yes --> STOP["Fix and mark nothing;<br/>list the files"]
     TC -- no --> SPLIT{"Kind of finding"}
-    SPLIT -- "question" --> QU["Recorded for the user<br/>(discipline review questions)"]
-    SPLIT -- "confirmed defect" --> FX["Fix<br/>one fixer for all findings;<br/>lint + affected tests"]
+    SPLIT -- "question, not blocking" --> FX
+    SPLIT -- "question, blocking" --> QU["Nothing built; listed for people<br/>(docs/assumptions/)"]
+    SPLIT -- "confirmed defect" --> FX["Fix<br/>one fixer: fixes defects, builds<br/>recommendations; lint + affected tests"]
     SPLIT -- "refuted" --> RJ["Rejected, with the reason;<br/>never raised again"]
     FX --> DL["Delta review<br/>only the fixer's diff"]
     DL -- "new findings" --> FX
@@ -285,7 +308,7 @@ flowchart TD
     QU --> RC
     RJ --> RC
     STOP --> RC
-    RC["Record<br/>outcomes to history,<br/>mark reviewed pairs in the ledger"]
+    RC["Record<br/>outcomes to history, assumptions<br/>and questions to docs/assumptions/,<br/>mark reviewed pairs in the ledger"]
 ```
 
 What keeps it trustworthy and cheap:
@@ -295,10 +318,13 @@ What keeps it trustworthy and cheap:
   touched` checks afterwards that nothing changed.
 - **No repeats.** Reviewers see every earlier finding in their unit. A rejected finding stays rejected
   unless the code changes so that the reason no longer holds.
-- **Questions, not guesses.** Where the spec, the decisions and the proposals don't settle a behaviour,
-  the reviewer raises a question with options and a recommendation. A verifier checks the documents
-  really don't answer it. The fixer never sees questions; you answer them, the answer goes into the spec
-  and DECISIONS, and `discipline review answer` closes them.
+- **Questions, built on and listed.** Where the spec, the decisions and the proposals don't settle a
+  behaviour, the reviewer raises a question with options and a recommendation. A verifier checks the
+  documents really don't answer it. Unless it is blocking (a very high bar), the fixer builds the
+  recommended option, and the question is listed in `docs/assumptions/<proposal>.md` with that option
+  ticked; a blocking one gets nothing built and holds back the tasks in its unit. You answer by
+  ticking; agents record each answer as a decision and run `discipline assumptions settle`, which also
+  closes the review question.
 - **Lens context.** A unit can name files outside it that a lens depends on, such as the API contract
   for the contracts lens. Editing the contract re-queues the contract review of every unit that
   implements or consumes it, and nothing else.
@@ -452,6 +478,8 @@ flowchart LR
 | `.agents/work/<branch>.md` | One per branch (`discipline work`): who works on it, what it owns, its continuation point, the step in progress, and its state. `discipline work --list` shows every branch in flight. Deleted when the branch merges. |
 | `.agents/USER.md`, `USER.local.md` | The team's roles and shared preferences; each person's own, not committed. |
 | `.agents/HISTORY.md` | A few lines per entry, added at the end; older entries move to `docs/history.md`. |
+| `docs/assumptions/` | One checklist per proposal: questions built on the recommended option, answered by ticking (`discipline assumptions`). |
+| `docs/tasks/` | One file per build step of an accepted proposal (`discipline tasks new`): what it owns, what it depends on, its status; done is worked out from the review ledger. |
 | `docs/decisions/` | One file per product or technical decision (`discipline decisions new`), with front matter (kind, who decided, area, spec), read by `discipline decisions list` and `search`; `docs/DECISIONS.md` is the generated index. |
 | `CLAUDE.md` | Rules, not explanations. |
 
@@ -501,7 +529,7 @@ duplication, vulnerability and licence scans, and `discipline check`, pinned so 
 agree:
 
 ```sh
-uvx --from "git+https://github.com/chaordic-io/discipline@v0.5.0#subdirectory=plugins/discipline" discipline check
+uvx --from "git+https://github.com/chaordic-io/discipline@v0.6.0#subdirectory=plugins/discipline" discipline check
 ```
 
 `discipline check` fails when a file belongs to no review unit (or to two), when the units disagree with
@@ -524,8 +552,9 @@ its eval set and facets (if the product calls models). Over-budget handover file
 | `discipline spec-rules` · `ai-evals` · `handover` | The individual checks, with details. |
 | `discipline doc engineering · working · stack · bootstrap · upgrade` | The guides, as text. |
 | `discipline work [--list]` | This branch's work file, created if missing; or every branch in flight, from git. |
-| `discipline decisions new · list · search · index · check · migrate` | A new decision file; the decisions in force, filtered by kind, who decided, area or spec section; search decisions, proposals and answered questions before asking or designing; the index; convert pre-0.5 decisions to front matter. |
-| `discipline assumptions` | Assumptions in the docs not yet confirmed. |
+| `discipline tasks new · list · plan · start · built · set` | Tasks from accepted proposals: create one; every task with its state (`--json` for a tracker); what can be built next; mark one building, then built (records the units the review loop reviews next); block, drop or re-ready one. |
+| `discipline decisions new · list · confirm · search · index · check · migrate` | A new decision file (`--supersedes` to replace one); the decisions in force, filtered by kind, who decided, area or spec section; a person confirming an agent's decision; search decisions, proposals, tasks and answered questions before asking or designing; the index; convert pre-0.5 decisions to front matter. |
+| `discipline assumptions [list] · add · settle` | The checklists in `docs/assumptions/`: what is open, answered, to discuss or unclear; add a question (built on, or `--blocking`); settle an answer into its decision and, when it asks for a change, a task. |
 
 It acts on the git repository around the current directory. Inside Claude Code the plugin puts it on
 the PATH; elsewhere, run it with `uvx` as above or `uv tool install` it.

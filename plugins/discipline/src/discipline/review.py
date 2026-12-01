@@ -5,7 +5,7 @@ State lives in .claude/review/. The first three are committed and append-only (o
 line, merged with git's union driver, so branches combine their reviews without conflicts):
   ledger.jsonl   {unit, lens, hash, at}: the (unit, lens) pair was reviewed at that content
                  ({unit, lens, requeue, at}: reviews of the pair before that row no longer count)
-  history.jsonl  one line per finding outcome (fixed, rejected, open, question, answered), with "at"
+  history.jsonl  one line per finding outcome (fixed, rejected, open, question, assumed, answered), with "at"
   trees.jsonl    {unit, tree, at}: the tree a fully current unit was marked at (the next diff base)
   run.json       per-run snapshot taken by `plan` (unit hashes + git tree) for `diff`/`mark`; ignored
 
@@ -342,16 +342,22 @@ def latest_open() -> list[dict]:
 CARRY_KEYS = ("unit", "lens", "severity", "file", "line", "title", "scenario", "fix", "confirmed")
 
 
+QUESTION_KEYS = ("kind", "options", "blocking")
+
+
 def carried() -> list[dict]:
     """Open findings detailed enough to act on. `confirmed` is true only for findings a verifier
-    confirmed whose fix was deferred; the workflow re-verifies the others before fixing them."""
-    return [{**{k: h.get(k) for k in CARRY_KEYS}, "confirmed": h.get("confirmed") is True}
+    confirmed whose fix was deferred; the workflow re-verifies the others before fixing them. An open
+    question (its build put off for a passing reason, or no verifier judged it) keeps its kind, options
+    and blocking flag, so the next run builds it on its recommendation like any question."""
+    return [{**{k: h.get(k) for k in CARRY_KEYS}, "confirmed": h.get("confirmed") is True,
+             **({k: h.get(k) for k in QUESTION_KEYS} if h.get("kind") == "question" else {})}
             for h in latest_open() if h.get("scenario")]
 
 
-STATUSES = {"fixed", "rejected", "open", "question", "answered"}
+STATUSES = {"fixed", "rejected", "open", "question", "answered", "assumed"}
 ROW_KEYS = ("unit", "lens", "severity", "file", "line", "title", "status", "reason", "scenario", "fix",
-            "verdict", "options", "confirmed", "run")
+            "verdict", "options", "confirmed", "blocking", "run")
 
 
 def open_questions() -> list[dict]:
@@ -437,7 +443,8 @@ def evidence(since: str | None = None) -> str:
     out += ["", "## Findings" + (f" since {since}" if since else ""), ""]
     if not latest:
         out.append("None recorded.")
-    for status, title in (("fixed", "Fixed"), ("rejected", "Rejected (with the reason)"), ("open", "Open"),
+    for status, title in (("fixed", "Fixed"), ("assumed", "Built on an assumption (to be confirmed in docs/assumptions/)"),
+                          ("rejected", "Rejected (with the reason)"), ("open", "Open"),
                           ("question", "Questions for the user"), ("answered", "Answered questions")):
         items = [h for h in latest if h["status"] == status]
         if not items:
@@ -671,9 +678,19 @@ def cmd_record(a) -> None:
             sys.exit(f"bad status in {r}")
         if not r.get("unit"):
             r["unit"] = unit_of(r.get("file") or "")
-        out.append({**{k: r.get(k) for k in ROW_KEYS}, "at": at + i})  # keeps the run's order
+        row = {k: r.get(k) for k in ROW_KEYS}
+        if r.get("kind") == "question":  # an open question keeps its kind, so the next run builds it
+            row["kind"] = "question"
+        out.append({**row, "at": at + i})  # keeps the run's order
+    # Questions and assumptions go to the checklist people read and answer (docs/assumptions/), before the
+    # history is written: if listing fails, nothing is recorded, and running record again is safe (an
+    # item already listed is never listed twice).
+    from . import assumptions  # noqa: PLC0415
+    items = assumptions.from_review(out)
     append_jsonl(HISTORY, out)
     print(f"recorded {len(rows)}")
+    if items:
+        print(f"listed {len(items)} for people in docs/assumptions/: {', '.join(i.ref for i in items)}")
 
 
 def cmd_mark(a) -> None:
@@ -775,8 +792,9 @@ def cmd_status(_a) -> None:
         print(f"{u['id']:26}{row}")
     latest = latest_outcomes()
     counts = {s: sum(h["status"] == s for h in latest.values()) for s in ("fixed", "rejected", "open", "question", "answered")}
+    assumed = sum(h["status"] == "assumed" for h in latest.values())
     print(f"\ncoverage {ok + based}/{total} pairs current" + (f" ({based} baseline: accepted when discipline was adopted, not reviewed)" if based else "")
-          + f"; findings so far: {counts}")
+          + f"; findings so far: {counts}" + (f"; built on an assumption: {assumed} (`discipline assumptions`)" if assumed else ""))
     if counts["question"]:
         print(f"{counts['question']} open questions for the user: `discipline review questions`")
     from . import handover  # noqa: PLC0415

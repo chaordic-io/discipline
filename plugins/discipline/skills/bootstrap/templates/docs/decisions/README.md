@@ -21,7 +21,11 @@ choices (a name, a file layout) stay as conventions in the decision or proposal 
 (`/discipline:working`, "Deciding, assuming, asking"); `together` when agents and people decided it
 in conversation; `people` when people decided it without an agent, recorded by them or by an agent
 they told. `people` names who, so a question about it goes to the right person. A product decision is
-never `agent`: an agent that has to go ahead without an answer works on a marked assumption instead.
+never `agent`: an open product question is an assumption in `docs/assumptions/`, built on the
+recommended option and answered by people there; the decision is recorded when they answer
+(`discipline assumptions settle`). If people agreed to a decision an agent recorded alone,
+`discipline decisions confirm <file> --people <names>`; a decision replaced by another names it with
+`--supersedes <file>`.
 
 **Read by `list` and `search`, not in full:** `discipline decisions list --area <area>` (or
 `--kind technical`, `--spec <section>`, `--by agent`) lists the decisions in force;

@@ -1,0 +1,28 @@
+{
+  "_comment": "The project profile: what kind of product this is. discipline lenses turns it into the review lenses (show / apply / check). Fill it from the bootstrap questions; allowed values are listed in discipline lenses. Re-run `discipline lenses apply` whenever it changes. 'specRules' is null, or switches on the gate check that every business rule in the spec is pinned by a test (see discipline spec-rules). 'ai' lists how the product uses models (rag, assistive, agentic; [] for none); with any mode, 'aiEvals' says where prompts and their eval sets live (see discipline ai-evals). 'decisionsElsewhere' lists folders of decisions recorded before discipline was adopted (e.g. [\"docs/adr\"]), which stay where they are and are searched too. 'overrides' turns a lens on or off by hand, with the reason. 'customLenses' adds the project's own lenses, {name: {checklist, why, secondOpinion?}}: create one with `discipline lenses new`.",
+  "discipline": "0.6.0",
+  "product": "discipline: a Claude Code plugin and CLI that give coding agents a dependable working method (spec first, one gate, incremental multi-agent review, tasks and assumptions, handover files), for teams who let agents work unattended",
+  "kinds": [
+    "cli",
+    "library"
+  ],
+  "languages": [
+    "en"
+  ],
+  "interfaces": [
+    "published-library"
+  ],
+  "performance": "minor",
+  "data": "none of its own; it runs hooks and commands inside users' Claude Code sessions and repositories",
+  "specRules": null,
+  "ai": [],
+  "aiEvals": null,
+  "decisionsElsewhere": [],
+  "customLenses": {},
+  "overrides": {
+    "add": {
+      "ai": "the skills, the lens checklists and the review-loop workflow are prompts that drive agents; ai stays [] until they have eval sets"
+    },
+    "remove": {}
+  }
+}

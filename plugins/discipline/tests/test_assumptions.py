@@ -1,0 +1,205 @@
+"""Assumption checklists: the parser over tricky inputs, render → parse round trips, how an answer is
+read from the ticks, and settling an answer (in real git repositories, through the `discipline` command)."""
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+PLUGIN = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PLUGIN / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from discipline import assumptions  # noqa: E402
+from test_tasks import PROPOSAL, TaskRepo  # noqa: E402
+
+HEAD = assumptions.INTRO.format(title="Invoicing", what="the proposal", link="Proposal: x\n")
+
+
+class ParseTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def checklist(self, body: str, settled: str = "", after: str = "") -> Path:
+        path = self.tmp / "invoicing.md"
+        path.write_text(HEAD.replace("## Open\n", "## Open\n\n" + body).replace("## Settled\n", "## Settled\n\n" + settled) + after,
+                        encoding="utf-8")
+        return path
+
+    def item(self, body: str) -> assumptions.Item:
+        items, _ = assumptions.parse(self.checklist(body))
+        self.assertEqual(len(items), 1, body)
+        return items[0]
+
+    def test_render_then_parse_keeps_everything(self):
+        ref = {"file": "src/a.py", "lens": "behaviour", "title": "Gaps?", "unit": "billing"}
+        block = assumptions.render(3, "Do credit notes keep the invoice's number?", ["Keep it", "Their own"], "built", 1,
+                                   task="invoicing/02", where="src/billing/credit.py:4",
+                                   context="Spec 4.2 is silent.\nSecond line.", review_ref=ref)
+        i = self.item(block)
+        self.assertEqual((i.n, i.question, i.ticked, i.task, i.blocking, i.built, i.state()),
+                         (3, "Do credit notes keep the invoice's number?", False, "invoicing/02", False, True, "open"))
+        self.assertEqual(i.context, ["Spec 4.2 is silent.", "Second line."])
+        self.assertEqual([(o.text, o.ticked, o.recommended, o.built) for o in i.options],
+                         [("Keep it", True, True, True), ("Their own", False, False, False), ("Other:", False, False, False)])
+        self.assertEqual(i.review, ref)
+
+    def test_a_path_or_task_containing_blocking_is_not_blocking(self):
+        for where, task in (("src/net/nonblocking_io.py", ""), ("src/a.py", "blocking-io/01"), ("lib/BLOCKING.md", "")):
+            block = assumptions.render(1, "Q?", ["a", "b"], "built", 1, task=task, where=where)
+            self.assertFalse(self.item(block).blocking, (where, task))
+            self.assertTrue(self.item(assumptions.render(1, "Q?", ["a", "b"], "blocking", 1, task=task, where=where)).blocking)
+        self.assertFalse(self.item(assumptions.render(1, "Is the queue non-blocking?", ["a", "b"], "open", 1)).blocking)
+
+    def test_a_question_may_contain_bold_text(self):
+        block = assumptions.render(2, "Is **net** or **gross** shown?", ["net", "gross"], "blocking", 1, where="src/a.py")
+        i = self.item(block)
+        self.assertEqual((i.question, i.blocking), ("Is **net** or **gross** shown?", True))
+
+    def test_an_item_without_a_note_still_parses(self):
+        i = self.item("- [ ] **A4. Old item?**\n  - [x] a _(recommended, built)_\n  - [ ] b\n")
+        self.assertEqual((i.n, i.question, i.note, i.built), (4, "Old item?", "", True))
+
+    def test_settled_numbers_count_even_with_a_section_after_settled(self):
+        path = self.checklist(assumptions.render(3, "Q?", ["a", "b"], "built", 1), settled="- A1. X → a (Ann, 2026-12-01)\n",
+                              after="\n## Notes\n\n- A2. not an item, just a note\n")
+        items, settled = assumptions.parse(path)
+        self.assertEqual(([i.n for i in items], settled), ([3], {1}))
+
+    def tick(self, block: str, *pairs: tuple[str, str]) -> assumptions.Item:
+        for old, new in pairs:
+            self.assertIn(old, block)
+            block = block.replace(old, new, 1)
+        return self.item(block)
+
+    def test_how_an_answer_is_read_from_the_ticks(self):
+        block = assumptions.render(1, "Q?", ["Keep", "Change"], "built", 1)
+        asked = ("- [ ] **A1.", "- [x] **A1.")
+        self.assertEqual(self.tick(block).state(), "open")
+        self.assertEqual(self.tick(block, asked).state(), "confirmed")
+        self.assertEqual(self.tick(block, asked, ("  - [x] Keep", "  - [ ] Keep"), ("  - [ ] Change", "  - [x] Change")).state(), "changed")
+        # The built option left ticked next to another one: which did they mean?
+        self.assertEqual(self.tick(block, asked, ("  - [ ] Change", "  - [x] Change")).state(), "unclear")
+        self.assertEqual(self.tick(block, asked, ("  - [x] Keep", "  - [ ] Keep")).state(), "unclear")  # nothing ticked
+        other = (asked, ("  - [x] Keep", "  - [ ] Keep"))
+        self.assertEqual(self.tick(block, *other, ("  - [ ] Other:", "  - [x] Other:")).state(), "unclear")  # no words
+        for words, state in (("discuss in chat", "discuss"), ("let's discuss this", "discuss"), ("Discussion first", "discuss"),
+                             ("number them like chat messages", "changed"), ("use the talk-page format", "changed"),
+                             ("see docs/notes/credit.md", "changed")):
+            self.assertEqual(self.tick(block, *other, ("  - [ ] Other:", f"  - [x] Other: {words}")).state(), state, words)
+
+    def test_a_link_in_other(self):
+        for text, link in (("Other: see [the note](docs/notes/a.md)", "docs/notes/a.md"),
+                           ("Other: https://example.invalid/x?y=1", "https://example.invalid/x?y=1"),
+                           ("Other: read ../notes/credit.md first", "../notes/credit.md"),
+                           ("Other: just keep it", "")):
+            self.assertEqual(assumptions.Option(text, True).link, link, text)
+
+    def test_render_refuses_too_few_options_and_a_built_option_out_of_range(self):
+        with self.assertRaises(assumptions.AssumptionError):
+            assumptions.render(1, "Q?", ["only"], "built", 1)
+        with self.assertRaises(assumptions.AssumptionError):
+            assumptions.render(1, "Q?", ["a", "b"], "built", 3)
+
+    def test_a_checklist_that_is_not_utf8_is_reported_not_raised(self):
+        path = self.checklist(assumptions.render(1, "Crédit?", ["a", "b"], "built", 1))
+        path.write_bytes(path.read_text(encoding="utf-8").encode("utf-16"))
+        with self.assertRaises(assumptions.AssumptionError):
+            assumptions.parse(path)
+
+
+class SettleTest(unittest.TestCase):
+    def setUp(self):
+        self.repo = TaskRepo()
+
+    def tearDown(self):
+        self.repo.close()
+
+    def checklist(self) -> str:
+        return (self.repo.root / "docs/assumptions/invoicing.md").read_text()
+
+    def answered_with_a_change(self) -> str:
+        r = self.repo
+        r.ok("assumptions", "add", "Do credit notes keep the number?", "--proposal", "invoicing",
+             "--option", "Keep it", "--option", "Their own")
+        text = self.checklist()
+        for old, new in (("- [ ] **A1.", "- [x] **A1."), ("  - [x] Keep", "  - [ ] Keep"), ("  - [ ] Their own", "  - [x] Their own")):
+            text = text.replace(old, new, 1)
+        r.write("docs/assumptions/invoicing.md", text)
+        return r.ok("decisions", "new", "Own numbers", "--kind", "product", "--by", "people").strip()
+
+    def test_settle_into_a_missing_proposal_changes_nothing(self):
+        r = self.repo
+        dec = self.answered_with_a_change()
+        before = self.checklist()
+        out = r.run("assumptions", "settle", "invoicing#a1", "--decision", dec, "--people", "Ann", "--owns", "src/x/",
+                    "--proposal", "typo")
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn("no proposal docs/proposals/typo.md", out.stderr)
+        self.assertNotIn("Traceback", out.stderr)
+        self.assertEqual(self.checklist(), before)  # still open, can be settled once corrected
+        self.assertFalse((r.root / "docs/tasks/typo").exists())
+
+    def test_settle_into_another_proposal(self):
+        r = self.repo
+        dec = self.answered_with_a_change()
+        r.write("docs/proposals/credit.md", PROPOSAL.format(status="accepted").replace("Invoicing", "Credit notes"))
+        out = r.ok("assumptions", "settle", "invoicing#a1", "--decision", dec, "--people", "Ann", "--owns", "src/x/",
+                   "--proposal", "credit")
+        self.assertIn("task credit/01 builds the answer", out)
+        self.assertIn("- A1. Do credit notes keep the number? → Their own (changed from what was built)", self.checklist())
+
+    def test_a_settled_entry_goes_into_settled_even_when_a_section_follows_it(self):
+        r = self.repo
+        dec = self.answered_with_a_change()
+        r.write("docs/assumptions/invoicing.md", self.checklist().replace("  - [x] Their own", "  - [ ] Their own")
+                .replace("  - [ ] Keep it", "  - [x] Keep it") + "\n## Notes\n\nfree text\n")
+        r.ok("assumptions", "settle", "invoicing#a1", "--decision", dec, "--people", "Ann")
+        text = self.checklist()
+        self.assertLess(text.index("- A1. Do credit"), text.index("## Notes"))
+        self.assertGreater(text.index("- A1. Do credit"), text.index("## Settled"))
+        out = r.ok("assumptions", "add", "Next?", "--proposal", "invoicing", "--option", "a", "--option", "b")
+        self.assertEqual(out.splitlines()[0], "docs/assumptions/invoicing.md#a2")  # A1 is not reused
+
+    def test_blocking_needs_the_task_it_holds_back(self):
+        r = self.repo
+        out = r.run("assumptions", "add", "Delete sent invoices?", "--unit", "billing", "--option", "void", "--option", "delete",
+                    "--blocking")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("--task", out.stderr)
+        self.assertEqual(sorted(p.name for p in (r.root / "docs/assumptions").glob("*.md") if p.name != "README.md"), [])
+
+    def test_an_unreadable_checklist_is_a_warning_not_a_crash(self):
+        r = self.repo
+        r.ok("assumptions", "add", "Crédit?", "--proposal", "invoicing", "--option", "a", "--option", "b")
+        path = r.root / "docs/assumptions/invoicing.md"
+        path.write_bytes(path.read_text(encoding="utf-8").encode("utf-16"))  # e.g. saved by an editor on Windows
+        out = r.run("check", "--json")
+        self.assertNotIn("Traceback", out.stderr)
+        self.assertIn("docs/assumptions/invoicing.md: unreadable (not UTF-8 text)", "\n".join(json.loads(out.stdout)["warnings"]))
+        self.assertEqual(r.run("assumptions").returncode, 0)
+
+    def test_review_items_whose_proposal_is_gone_go_to_general(self):
+        r = self.repo
+        r.ok("tasks", "new", "Billing", "--proposal", "invoicing", "--owns", "src/billing/")
+        r.ok("tasks", "start", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.ok("tasks", "built", "invoicing/01")
+        (r.root / "docs/proposals/invoicing.md").unlink()  # renamed or removed since
+        rows = [{"unit": "billing", "lens": "behaviour", "file": "src/billing/numbers.py", "title": f"Gaps {n}?", "status": "assumed",
+                 "scenario": "spec silent", "fix": "allow", "options": ["allow", "no"]} for n in (1, 2)]
+        q = r.root / "q.json"
+        q.write_text(json.dumps(rows))
+        out = r.run("review", "record", str(q))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("recorded 2", out.stdout)
+        text = (r.root / "docs/assumptions/general.md").read_text()
+        self.assertIn("**A1. Gaps 1?**", text)
+        self.assertIn("**A2. Gaps 2?**", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

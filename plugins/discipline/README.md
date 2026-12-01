@@ -37,11 +37,11 @@ with no installation (it falls back to `uv run` when there is no suitable `pytho
 as CI, run it pinned with uv:
 
 ```sh
-uvx --from "git+https://github.com/chaordic-io/discipline@v0.5.0#subdirectory=plugins/discipline" discipline check
+uvx --from "git+https://github.com/chaordic-io/discipline@v0.6.0#subdirectory=plugins/discipline" discipline check
 ```
 
-`discipline help` lists the commands: `init`, `check`, `review …`, `lenses …`, `spec-rules`,
-`ai-evals`, `handover`, `doc <guide>`.
+`discipline help` lists the commands: `init`, `check`, `review …`, `lenses …`, `tasks …`,
+`decisions …`, `assumptions`, `work`, `spec-rules`, `ai-evals`, `handover`, `doc <guide>`.
 
 ## Development
 

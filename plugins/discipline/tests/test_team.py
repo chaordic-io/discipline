@@ -260,11 +260,10 @@ class AssumptionsAndSearchTest(unittest.TestCase):
         r.write("docs/decisions/2026-11-04-old.md", "# Old\n- **Area:** x\n- quoted: (assumed 2026-11-01, not confirmed)\n")
         r.run("decisions", "index")
         listed = r.run("assumptions").stdout
-        self.assertIn("docs/SPEC.md:", listed)
-        self.assertIn("1 assumptions not confirmed", listed)  # the decision quoting a marker doesn't count
+        self.assertIn("spec markers naming no item: docs/SPEC.md:", listed)  # the decision quoting a marker doesn't count
         out = json.loads(r.run("check", "--json").stdout)
         self.assertEqual(out["problems"], [])
-        self.assertTrue(any("1 assumptions not confirmed" in w for w in out["warnings"]), out["warnings"])
+        self.assertTrue(any("1 spec markers naming no item" in w for w in out["warnings"]), out["warnings"])
         r.write("docs/SPEC.md", spec + "\n- Un-voiding is admin-only.\n")  # confirmed: the marker goes
         out = json.loads(r.run("check", "--json").stdout)
         self.assertFalse(any("assumptions" in w for w in out["warnings"]))

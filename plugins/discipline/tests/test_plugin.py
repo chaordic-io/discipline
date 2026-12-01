@@ -224,6 +224,45 @@ class TextTest(unittest.TestCase):
         self.assertIn("name: 'review-loop'", workflow)
 
 
+class CliTest(unittest.TestCase):
+    """The dispatcher: every command it names exists, and its help text names every command and subcommand."""
+
+    def help_block(self, name: str) -> str:
+        from discipline import cli  # noqa: PLC0415
+        lines = cli.__doc__.splitlines()
+        start = next(i for i, l in enumerate(lines) if l.strip().startswith(f"discipline {name}"))
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].strip().startswith("discipline ")), len(lines))
+        return "\n".join(lines[start:end])
+
+    def test_every_command_resolves_and_is_in_the_help(self):
+        import importlib  # noqa: PLC0415
+        from discipline import cli  # noqa: PLC0415
+        for name, (module, func) in cli.COMMANDS.items():
+            self.assertTrue(callable(getattr(importlib.import_module(f"discipline.{module}"), func)), name)
+            self.assertIn(f"discipline {name}", cli.__doc__, name)
+
+    def test_the_help_names_every_subcommand(self):
+        from discipline import cli  # noqa: PLC0415
+        for name in cli.COMMANDS:
+            out = subprocess.run([DISCIPLINE, name, "--help"], capture_output=True, text=True).stdout
+            m = re.search(r"\{([\w,-]+)\}", out)
+            if not m:
+                continue
+            block = self.help_block(name)
+            for sub in m.group(1).split(","):
+                self.assertRegex(block, rf"\b{re.escape(sub)}\b", f"`discipline --help` doesn't name `discipline {name} {sub}`")
+
+    def test_dispatch_and_version(self):
+        manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
+        out = subprocess.run([DISCIPLINE, "--version"], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(out, f"discipline {manifest['version']}")
+        r = subprocess.run([DISCIPLINE, "tasks", "--help"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("discipline tasks", r.stdout)
+        r = subprocess.run([DISCIPLINE, "no-such-command"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+
+
 class ManifestTest(unittest.TestCase):
     def test_plugin_and_marketplace_agree(self) -> None:
         manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())

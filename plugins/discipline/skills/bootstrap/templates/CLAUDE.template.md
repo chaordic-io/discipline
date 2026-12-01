@@ -18,7 +18,9 @@ approach abandoned), also add a decision (`discipline decisions new "<title>" --
 the alternatives turned down and what was tried and abandoned, and where it is in the spec. Before
 designing, check what was turned down already (`discipline decisions list --area <area>`,
 `discipline decisions search <words>`). New features start as a proposal in `docs/proposals/` (template:
-`docs/proposals/TEMPLATE.md`) with the user's open questions.
+`docs/proposals/TEMPLATE.md`) with the user's open questions. Accepting a proposal approves building
+it: its build steps become tasks in `docs/tasks/` (`discipline tasks new`), built in the order
+`discipline tasks plan` gives, each done once the review loop has reviewed what it changed.
 
 ## Layout
 <!-- ADAPT: one line per top-level directory: what lives there, which files are generated and must
@@ -44,9 +46,16 @@ request loop, verification, delegation, handover) is /discipline:working.
   (`discipline decisions search <words>`, the spec, the proposals, STATUS.md) and apply it, citing it.
   Agents decide only technical, reversible choices invisible to users, and record them. The user decides
   anything user-visible, money, permissions, data, legal, cost, external commitments, and anything hard
-  to undo. Work that can't wait proceeds on the most conservative assumption, marked
-  `(assumed <YYYY-MM-DD>, not confirmed)` in the spec, listed in the branch's work file and reported;
-  never written into the spec as settled. `discipline assumptions` lists them.
+  to undo. Deciding is theirs, but work doesn't wait for it: where an accepted proposal's build (or the
+  review loop) meets a question the spec doesn't settle, build the recommended option and list it in
+  `docs/assumptions/<proposal>.md` (`discipline assumptions add`), a checklist people answer by ticking;
+  mark the spec text `(assumed <YYYY-MM-DD>, not confirmed; docs/assumptions/<proposal>.md#aN)`, never
+  as settled. Only a question whose wrong answer would change the direction of the product or of a large
+  piece of work, or destroy what can't be recovered, is `--blocking` (a very high bar; wording,
+  defaults and anything that can be changed or removed later never are). Answers are processed into
+  decisions, and into tasks when they ask for a change (`discipline assumptions settle`).
+- **Never commit broken code.** Whoever commits, a commit compiles, lints clean and passes its tests (the
+  gate, on exactly what is committed). Who may commit and push is in `.agents/WORKING.md`.
 - **Tests for everything.** Every new function or endpoint gets tests in the same change.
   - Use property-based tests or fuzz tests for parsers, conversions, arithmetic and anything with an
     invariant. <!-- ADAPT: libraries -->
@@ -119,10 +128,11 @@ sweep. It is incremental and cheap when little has changed:
   (default 8).
 - **Diff reviews:** a changed unit is reviewed as a diff against the tree it was last marked at
   (pinned under `refs/review/trees/`, recovered from a matching commit if lost).
-- **Questions, not guesses:** where the spec, `docs/decisions/` and the proposals don't settle a
-  behaviour, reviewers raise a question for the user; it is never fixed by an agent. Open ones:
-  `discipline review questions`. Once answered and recorded in the spec and DECISIONS,
-  close it with `discipline review answer N --reason "..."`.
+- **Questions become assumptions:** where the spec, `docs/decisions/` and the proposals don't settle a
+  behaviour, a reviewer raises a question with options and a recommendation; the fixer builds the
+  recommendation and the loop lists it in `docs/assumptions/<proposal>.md` for people to confirm or
+  change by ticking. Only blocking questions (a very high bar) get nothing built. Answers are processed
+  with `discipline assumptions settle`, which also closes the review question.
 - **Each run:** one read-only reviewer per unit applies every pending lens; one skeptic per unit
   verifies its findings (a refuted critical or high security or supply-chain finding gets a second,
   independent verifier); a check confirms the read-only phases changed nothing; one fixer handles all

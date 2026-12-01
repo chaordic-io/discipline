@@ -92,8 +92,16 @@ class StateTest(unittest.TestCase):
         review.TREES = self.tmp / "trees.jsonl"
         self.units = mock.patch.object(review, "UNITS", SAMPLE)
         self.units.start()
+        # `record` lists questions in docs/assumptions/: keep those in the temporary folder too.
+        from discipline import assumptions, tasks  # noqa: PLC0415
+        self.folders = [mock.patch.object(assumptions, "DIR", self.tmp / "assumptions"),
+                        mock.patch.object(tasks, "DIR", self.tmp / "tasks")]
+        for f in self.folders:
+            f.start()
 
     def tearDown(self):
+        for f in self.folders:
+            f.stop()
         self.units.stop()
         for k, v in self.saved.items():
             setattr(review, k, v)
@@ -118,6 +126,50 @@ class StateTest(unittest.TestCase):
             review.cmd_status(argparse.Namespace())
         self.assertIn("{'fixed': 1, 'rejected': 0, 'open': 1, 'question': 0, 'answered': 0}", out.getvalue())
         self.assertEqual([h["title"] for h in review.latest_open()], ["B"])
+
+    def test_assumed_outcomes_are_counted_and_in_the_evidence(self):
+        a = {"unit": "u", "lens": "behaviour", "severity": "low", "file": "src/core/a", "title": "Page size?", "status": "assumed",
+             "scenario": "spec silent", "fix": "50", "options": ["50", "100"], "at": 1}
+        self.write_history(a, {**a, "title": "Fixed one", "status": "fixed", "at": 2})
+        with mock.patch.object(review, "all_hashes", return_value={"core": {"security": "x", "tests": "x", "architecture": "x"},
+                                                                     "web": {"tests": "x"}}), \
+                mock.patch.object(review, "repo_files", return_value=[]):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                review.cmd_status(argparse.Namespace())
+            report = review.evidence()
+        self.assertIn("built on an assumption: 1", out.getvalue())
+        self.assertIn("### Built on an assumption (to be confirmed in docs/assumptions/): 1 (1 low)", report)
+        self.assertIn("**Page size?**", report)
+
+    def test_an_open_question_is_carried_with_what_is_needed_to_build_it(self):
+        import json
+        src = self.tmp / "outcomes.json"
+        q = {"unit": "u", "lens": "behaviour", "severity": "low", "file": "f", "line": 2, "title": "Page size?", "status": "open",
+             "reason": "not built yet: fixer failed", "scenario": "spec silent", "fix": "50", "options": ["50", "100"],
+             "kind": "question", "blocking": False, "confirmed": True}
+        src.write_text(json.dumps([q, {**q, "title": "A defect", "kind": None, "options": None}]))
+        with redirect_stdout(io.StringIO()) as out:
+            review.cmd_record(argparse.Namespace(file=str(src)))
+        self.assertNotIn("listed", out.getvalue())  # nothing built yet, nothing to confirm yet
+        rows = {r["title"]: r for r in review.carried()}
+        self.assertEqual({k: rows["Page size?"][k] for k in ("kind", "options", "blocking", "confirmed", "fix")},
+                         {"kind": "question", "options": ["50", "100"], "blocking": False, "confirmed": True, "fix": "50"})
+        self.assertNotIn("kind", rows["A defect"])
+        self.assertEqual(review.open_questions(), [])  # not a question waiting for people
+
+    def test_record_lists_for_people_before_writing_the_history(self):
+        import json
+        from discipline import assumptions  # noqa: PLC0415
+        src = self.tmp / "outcomes.json"
+        src.write_text(json.dumps([{"unit": "u", "lens": "behaviour", "file": "f", "title": "Q?", "status": "assumed",
+                                    "scenario": "s", "fix": "a", "options": ["a", "b"]}]))
+        with mock.patch.object(assumptions, "from_review", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            review.cmd_record(argparse.Namespace(file=str(src)))
+        self.assertEqual(review.history(), [])  # nothing half recorded: running record again is safe
+        with redirect_stdout(io.StringIO()):
+            review.cmd_record(argparse.Namespace(file=str(src)))
+        self.assertEqual([h["status"] for h in review.history()], ["assumed"])
 
     def test_quota_unknown_never_blocks(self):
         self.assertEqual(review.quota(80)["ok"], True)
@@ -759,6 +811,93 @@ class RealSkipsTest(unittest.TestCase):
 
     def test_a_full_review_counts_every_skip(self):
         self.assertEqual(self.real_skips(["anything"], ["a/x.go"], since=None), ["anything"])
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class WorkflowBookkeepingTest(unittest.TestCase):
+    """What review-loop.js records for each finding, run end to end by tests/run_workflow.js with scripted agents."""
+
+    PLAN = {"lenses": ["behaviour", "tests"], "quota": {"ok": True, "known": False}, "open": [],
+            "selected": [{"unit": "core", "lenses": ["behaviour"], "reason": "never reviewed"}], "remainingUnits": 0, "uncovered": []}
+    DEFECT = {"lens": "behaviour", "severity": "medium", "file": "src/a.py", "title": "D1", "kind": "defect", "scenario": "s", "fix": "f"}
+    QUESTION = {"lens": "behaviour", "severity": "low", "file": "src/a.py", "title": "Q1", "kind": "question",
+                "scenario": "unclear", "fix": "50", "options": ["50", "100"], "blocking": False}
+
+    def run_loop(self, fix, findings=None, verdicts=None, plan=None, args=None):
+        import json
+        findings = [self.DEFECT, self.QUESTION, {**self.QUESTION, "title": "Q2"}] if findings is None else findings
+        verdicts = [{"index": 0, "real": True, "reason": "yes"}, {"index": 1, "real": True, "reason": "open"}] if verdicts is None else verdicts
+        responses = {"plan": plan or self.PLAN, "review:core": {"findings": findings, "coverage": [], "skipped": []},
+                     "verify:core": {"verdicts": verdicts}, "touched": {"files": []}, "fix": fix,
+                     "delta:1": {"findings": [], "coverage": [], "skipped": []}}
+        stdin = json.dumps({"script": str(PLUGIN / "workflows" / "review-loop.js"), "args": args or {}, "responses": responses})
+        out = subprocess.run(["node", str(PLUGIN / "tests" / "run_workflow.js")], input=stdin, capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        res = json.loads(out.stdout)
+        return {o["title"]: o for o in res["result"]["outcomes"]}, res["prompts"], res["result"]
+
+    def build_section(self, prompt: str) -> str:
+        return prompt.split("Questions to build on their recommended option", 1)[1].split("\nFix each one.", 1)[0] \
+            if "Questions to build on their recommended option" in prompt else ""
+
+    def test_questions_put_off_by_a_failed_fixer_stay_open_and_are_built_next_run(self):
+        outcomes, prompts, _ = self.run_loop(fix=None)
+        q1 = outcomes["Q1"]
+        self.assertEqual((q1["status"], q1["kind"], q1["confirmed"], q1["options"]), ("open", "question", True, ["50", "100"]))
+        self.assertEqual(outcomes["D1"]["status"], "open")
+        # The next run: the open question is carried (as review.carried() gives it) and built on its recommendation.
+        carried = {k: q1.get(k) for k in ("unit", "lens", "severity", "file", "line", "title", "scenario", "fix", "confirmed",
+                                          "kind", "options", "blocking")}
+        plan = {**self.PLAN, "selected": [], "open": [carried]}
+        outcomes, prompts, _ = self.run_loop(fix={"fixed": [], "rejected": [], "assumed": [{"id": "open#1"}], "gatePassing": True,
+                                                  "gateFailures": []}, plan=plan)
+        self.assertIn("Q1", self.build_section(prompts["fix"]))
+        self.assertEqual(outcomes["Q1"]["status"], "assumed")
+
+    def test_an_unverified_question_is_not_built_but_kept_open_to_verify_again(self):
+        outcomes, prompts, result = self.run_loop(fix={"fixed": ["core#1"], "rejected": [], "assumed": [{"id": "core#2"}],
+                                                       "gatePassing": True, "gateFailures": []})
+        self.assertNotIn("Q2", self.build_section(prompts["fix"]))
+        self.assertIn("Q1", self.build_section(prompts["fix"]))
+        q2 = outcomes["Q2"]
+        self.assertEqual((q2["status"], q2["kind"], q2["confirmed"]), ("open", "question", False))
+        self.assertEqual((outcomes["Q1"]["status"], outcomes["D1"]["status"]), ("assumed", "fixed"))
+        self.assertEqual([a["title"] for a in result["assumed"]], ["Q1"])
+
+    def test_a_question_the_fixer_judges_blocking_is_recorded_blocking(self):
+        outcomes, _, result = self.run_loop(fix={
+            "fixed": ["core#1"], "gatePassing": True, "gateFailures": [], "assumed": [],
+            "rejected": [{"id": "core#2", "justification": "would delete data",
+                          "question": {"unclear": "deleting is final", "options": ["void", "delete"], "recommended": "void"}}]})
+        q1 = outcomes["Q1"]
+        self.assertEqual((q1["status"], q1["blocking"], q1["scenario"], q1["fix"]), ("question", True, "deleting is final", "void"))
+        self.assertEqual([q["blocking"] for q in result["questions"]], [True])
+
+    def test_a_question_the_fixer_rejects_on_purpose_stays_a_question(self):
+        outcomes, _, _ = self.run_loop(fix={"fixed": ["core#1"], "gatePassing": True, "gateFailures": [], "assumed": [],
+                                            "rejected": [{"id": "core#2", "justification": "the spec settles it"}]})
+        self.assertEqual((outcomes["Q1"]["status"], outcomes["Q1"]["blocking"]), ("question", False))
+
+    def test_a_finding_reported_assumed_without_a_question_is_recorded_assumed(self):
+        outcomes, _, result = self.run_loop(fix={"fixed": [], "rejected": [], "assumed": [{"id": "core#1"}, {"id": "core#2"}],
+                                                 "gatePassing": True, "gateFailures": []})
+        d1 = outcomes["D1"]
+        self.assertEqual((d1["status"], d1["scenario"], d1["fix"]), ("assumed", "s", "f"))
+        self.assertNotIn("did not report", d1["reason"])
+        self.assertEqual(sorted(a["title"] for a in result["assumed"]), ["D1", "Q1"])
+
+    def test_a_question_put_off_by_the_usage_guard_stays_open(self):
+        quota = {"ok": False, "known": True, "week": 99, "five_hour": None, "ageSeconds": 1}
+        import json
+        responses_plan = {**self.PLAN, "quota": {"ok": True, "known": True, "week": 10, "five_hour": None, "ageSeconds": 1}}
+        stdin = json.dumps({"script": str(PLUGIN / "workflows" / "review-loop.js"), "args": {"stopAt": 90}, "responses": {
+            "plan": responses_plan, "review:core": {"findings": [self.QUESTION], "coverage": [], "skipped": []},
+            "verify:core": {"verdicts": [{"index": 0, "real": True, "reason": "open"}]}, "touched": {"files": []},
+            "quota:fix": quota}})
+        out = subprocess.run(["node", str(PLUGIN / "tests" / "run_workflow.js")], input=stdin, capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        q1 = json.loads(out.stdout)["result"]["outcomes"][0]
+        self.assertEqual((q1["status"], q1["kind"], q1["confirmed"]), ("open", "question", True))
 
 
 if __name__ == "__main__":

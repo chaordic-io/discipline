@@ -6,9 +6,9 @@ export const meta = {
     { title: 'Plan', detail: 'pick stale (unit, lens) pairs from the ledger; snapshot the tree' },
     { title: 'Review', detail: 'one read-only agent per unit, applying every pending lens checklist' },
     { title: 'Verify', detail: 'one skeptic per unit refutes that unit’s findings in a batch; refuted critical/high security and supply-chain findings get a second, independent verifier; then a check that nothing was written' },
-    { title: 'Fix', detail: 'one fixer for all confirmed findings; lint + the affected tests at the end (the full gate runs after the loop)' },
+    { title: 'Fix', detail: 'one fixer for all confirmed findings, and the recommended option of each question that is not blocking; lint + the affected tests at the end (the full gate runs after the loop)' },
     { title: 'Delta', detail: 'review only the fixer’s diff; fix again if needed' },
-    { title: 'Record', detail: 'append outcomes to history (questions for the user included), mark reviewed pairs in the ledger' },
+    { title: 'Record', detail: 'append outcomes to history, list assumptions and questions in docs/assumptions/ for people, mark reviewed pairs in the ledger' },
   ],
 }
 
@@ -25,7 +25,10 @@ export const meta = {
 // - A refuted critical/high finding in a SECOND_OPINION lens is rejected only if a second,
 //   independent verifier also refutes it; if the two disagree, the fixer gets it.
 // - A finding of kind `question` (the spec, decisions and proposals don't settle the behaviour) is
-//   verified like any other, but never fixed: it is recorded for the user (`discipline review questions`).
+//   verified like any other. Unless it is blocking, the fixer builds the recommended option and it is
+//   recorded as `assumed`; either way it is listed in docs/assumptions/<proposal>.md, a checklist people
+//   answer by ticking (`discipline assumptions`). A blocking question (a very high bar) gets nothing built and holds
+//   back the tasks in its unit until it is answered.
 
 const A = args || {}
 const maxUnits = A.maxUnits || 8
@@ -111,6 +114,9 @@ const PLAN = {
   required: ['lenses', 'quota', 'open', 'selected', 'remainingUnits', 'uncovered'],
 }
 
+// The (very high) bar for a question to wait for people instead of being built on the recommendation.
+const BLOCKING = 'only when building the wrong answer would take the product, or a large and long-running piece of work, in a different direction, or would destroy what cannot be recovered (data people need deleted, money moved, messages sent to people outside the team). Wording, defaults, limits, an option or a feature that can be changed, switched off or removed later are never blocking; where access or security is concerned, build the more restrictive option, which can be loosened later. Very few questions are blocking'
+
 // FINDING and REVIEW depend on the lenses, which the plan reads from units.json.
 const findingSchema = (lenses) => ({
   type: 'object',
@@ -124,6 +130,7 @@ const findingSchema = (lenses) => ({
     scenario: { type: 'string', description: 'defect: the failure scenario; question: what is unclear and why it matters' },
     fix: { type: 'string', description: 'defect: the fix; question: the recommended option' },
     options: { type: 'array', items: { type: 'string' }, description: 'question only: the options, the current behaviour among them' },
+    blocking: { type: 'boolean', description: 'question only: true only when it meets the blocking bar in the prompt; almost always false' },
   },
   required: ['lens', 'severity', 'file', 'title', 'scenario', 'fix'],
 })
@@ -179,7 +186,7 @@ const FIXED = {
           justification: { type: 'string' },
           question: {
             type: 'object',
-            description: 'only when the fix needs a product decision: the question for the user',
+            description: 'only when the fix needs a blocking product decision (see the prompt): the question for people',
             properties: {
               unclear: { type: 'string', description: 'what is not settled and why it matters' },
               options: { type: 'array', items: { type: 'string' }, description: 'at least two, the current behaviour among them' },
@@ -189,6 +196,27 @@ const FIXED = {
           },
         },
         required: ['id', 'justification'],
+      },
+    },
+    assumed: {
+      type: 'array',
+      description: 'ids built on an assumption: every question you were asked to build, and every finding whose fix needed a product decision you made on the recommended option',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          question: {
+            type: 'object',
+            description: 'for a finding (not one of the questions you were given): the question you settled',
+            properties: {
+              unclear: { type: 'string' },
+              options: { type: 'array', items: { type: 'string' }, description: 'at least two, the one you built first' },
+              recommended: { type: 'string', description: 'the option you built' },
+            },
+            required: ['unclear', 'options', 'recommended'],
+          },
+        },
+        required: ['id'],
       },
     },
     gatePassing: { type: 'boolean' },
@@ -215,17 +243,20 @@ const describe = (f) =>
     : `[${f.id}] (${f.lens}/${f.severity}) ${f.title} @ ${f.file}${f.line ? ':' + f.line : ''}\n  scenario: ${f.scenario}\n  fix: ${f.fix}` +
       (f.verdict ? `\n  verifier: ${f.verdict}` : '')
 
-const fixPrompt = (items, openQuestions) => `You are fixing review findings in the ${PROJECT.name} repo. ${PROJECT.fixRules}
+const fixPrompt = (items, toAssume, waiting) => `You are fixing review findings in the ${PROJECT.name} repo. ${PROJECT.fixRules}
 
 Findings:
-${items.map(describe).join('\n')}
-${openQuestions.length ? `
-Open questions for the user (product behaviour nobody has decided yet). Do not settle them: don't build anything that presumes an answer, and don't write an answer into docs/SPEC.md or anywhere else:
-${openQuestions.map((q) => `- ${q.title} (${q.file}): ${q.scenario}`).join('\n')}
+${items.length ? items.map(describe).join('\n') : '(none)'}
+${toAssume.length ? `
+Questions to build on their recommended option (product behaviour nobody has decided yet). Build the recommended option as if it were decided, with tests, so the behaviour is consistent and tested; people confirm or change it afterwards from docs/assumptions/, which the loop fills in for you. Don't write the answer into docs/SPEC.md as settled. Report each id in \`assumed\`:
+${toAssume.map(describe).join('\n')}
+` : ''}${waiting.length ? `
+Questions waiting for people (blocking: building a guess could take the work in the wrong direction). Don't build anything that presumes an answer, and don't write one into docs/SPEC.md or anywhere else:
+${waiting.map((q) => `- ${q.title} (${q.file}): ${q.scenario}`).join('\n')}
 ` : ''}
 Fix each one. Reject a finding only with a concrete written justification (it contradicts the spec, it is already handled, or the fix would be harmful).
 Fix the code, not the tests. Never change an existing test's expected value, loosen or skip a test, or delete one, unless docs/SPEC.md or a decision in docs/decisions/ says the old expectation was wrong; then cite it in the test (the spec section or rule ID) and in your report. If a test seems wrong but nothing written says so, don't touch it: reject the finding with \`question\` set.
-You implement decisions; you never make product decisions. Where a fix would require deciding behaviour that docs/SPEC.md, docs/decisions/ and docs/proposals/ leave open (who may do something, whether a feature should exist, what an edge case should produce), don't decide it: reject that finding with \`question\` set (what is unclear, the options with the current behaviour among them, your recommendation). It goes to the user. One exception: a real security risk (data of another tenant or user exposed, an action without its permission) may get the most restrictive interim fix, with a test, but say in the justification that the rule is provisional, and still set \`question\`; never write a provisional rule into docs/SPEC.md as settled: if the spec must mention it, mark it \`(assumed <YYYY-MM-DD>, not confirmed)\`.
+Where a fix would require deciding behaviour that docs/SPEC.md, docs/decisions/ and docs/proposals/ leave open (who may do something, whether a feature should exist, what an edge case should produce): unless it is blocking, build the option you recommend and report the finding in \`assumed\` with the question (what is unclear, the options with the one you built first, your recommendation); people confirm or change it from docs/assumptions/. If it is blocking (${BLOCKING}), don't decide it: reject that finding with \`question\` set. One exception: a real security risk (data of another tenant or user exposed, an action without its permission) may get the most restrictive interim fix, with a test, but say in the justification that the rule is provisional, and still set \`question\`. Never write an assumed or provisional rule into docs/SPEC.md as settled.
 Keep tool output small to save tokens: while iterating run only targeted checks (e.g. ${PROJECT.targetedChecks}). When done, run your gate ONCE: ${PROJECT.fixGate} plus ${PROJECT.affectedTests}. Redirect output to a log file and inspect failures with grep/tail rather than printing whole logs; fix and re-run until it passes. Do NOT run the full \`${PROJECT.gate}\`: it runs once after the loop.
 Report the ids fixed (each entry in \`fixed\` must be exactly an id such as \`api-orgs#3\`, nothing else), the ids rejected with justification, whether your gate passes (\`gatePassing\`, with the commands you ran listed in \`gateFailures\` only if they fail), and any remaining failures (concise). Tests you could not run because the environment blocks them (for example unreachable test containers) are not failures of your code: list them in \`gateFailures\` prefixed "not run:".`
 
@@ -317,9 +348,13 @@ const REVIEW = reviewSchema(LENSES)
 if (guarded) log(`usage: ${plan.quota.known ? usage(plan.quota) : 'unknown'} (stop at ${limits})`)
 if (guarded && !plan.quota.ok) return { stoppedForQuota: true, week: plan.quota.week, fiveHour: plan.quota.five_hour, stopAt, stopAt5h, remainingUnits: plan.remainingUnits + plan.selected.length }
 // Open findings from earlier runs: only those a verifier confirmed (fix deferred) go straight to
-// the fixer; the rest (unverified, or found by a delta review) are verified again below.
+// the fixer; the rest (unverified, or found by a delta review) are verified again below. Open rows of
+// kind `question` are questions whose build was put off for a passing reason (usage guard, a failed
+// fixer, a read-only breach, the delta limit, no verdict): confirmed ones are built this run.
 const openRows = plan.open.map((f, i) => ({ ...f, id: `open#${i + 1}` }))
-const carried = openRows.filter((f) => f.confirmed === true).map((f) => ({ ...f, verdict: 'confirmed in an earlier run; fix was deferred' }))
+const carriedAll = openRows.filter((f) => f.confirmed === true).map((f) => ({ ...f, verdict: 'confirmed in an earlier run; fix was deferred' }))
+const carried = carriedAll.filter((f) => !isQuestion(f))
+const carriedQuestions = carriedAll.filter(isQuestion)
 const reverify = openRows.filter((f) => f.confirmed !== true)
 if (openRows.length) log(`${openRows.length} open findings carried over from earlier runs (${reverify.length} to verify first)`)
 if (plan.uncovered.length) log(`files not covered by any unit (add them to .claude/review/units.json): ${plan.uncovered.join(', ')}`)
@@ -344,7 +379,7 @@ Unit: ${sel.unit} (${sel.since ? 'changed since its last full review' : sel.reas
         ? `This unit was fully reviewed before, and only some of it has changed since. Run \`${RP} diff --unit ${sel.unit} --since ${sel.since}\` and review THOSE CHANGES: read the changed files and enough surrounding code (callers, tests, the spec) to judge them. Do not re-review unchanged code, except where a change makes an existing problem worse. Files you did not read because they are unchanged are not skips.`
         : 'Read every file of the unit in full, tests included.'} Look outside the unit only to check callers, contracts, the spec, or (duplication and simplicity lenses) to search the whole repo for similar logic or for existing machinery that already does the job.
 4. Report substantive, verifiable findings only: a concrete failure scenario pointing at real code. No style nits. At most 10 per lens, most severe first. Where a finding breaks an engineering principle (E1–E10: \`discipline doc engineering\`; this project's own: .agents/ENGINEERING.md), put its ID in the title (e.g. "E9: validation failure logged as error").
-5. Where docs/SPEC.md, docs/decisions/ and docs/proposals/ don't settle what the behaviour should be (or contradict each other), and the user hasn't answered it before (\`discipline decisions search <words>\`; answered questions are also in step 1's output), don't guess and don't report a defect: report kind="question" with what is unclear and why it matters in \`scenario\`, the options in \`options\` (the current behaviour among them) and your recommended option in \`fix\`. The user answers questions; the fixer never sees them.
+5. Where docs/SPEC.md, docs/decisions/ and docs/proposals/ don't settle what the behaviour should be (or contradict each other), and the user hasn't answered it before (\`discipline decisions search <words>\`; answered questions are also in step 1's output), don't guess and don't report a defect: report kind="question" with what is unclear and why it matters in \`scenario\`, the options in \`options\` (the current behaviour among them) and your recommended option in \`fix\`. Set \`blocking\` true ${BLOCKING}; otherwise (nearly always) the fixer builds your recommendation and people confirm or change it afterwards.
 In \`coverage\` give, per lens, one sentence on what you checked. List in \`skipped\` any unit file you did not read in full (ideally none).${PROJECT.scriptCheckable ? ` Exception: ${PROJECT.scriptCheckable} instead of read line by line; that is not a skip.` : ''}`,
       { label: `review:${sel.unit}`, phase: 'Review', schema: REVIEW, agentType: READER, ...reviewOpts },
     ),
@@ -376,12 +411,19 @@ if (partialUnits.length) log(`partial review (files skipped) for: ${partialUnits
 
 const all = results.flatMap((r) => r.findings).concat(reverified)
 const confirmed = all.filter((f) => f.real === true && !isQuestion(f))
-// Questions a verifier confirmed, or could not judge, go to the user; refuted ones are rejected below.
-const questions = all.filter((f) => isQuestion(f) && f.real !== false)
+// Questions a verifier confirmed (this run, or in an earlier one whose build was put off): the fixer
+// builds the recommendation of those that aren't blocking (recorded as assumed); the blocking ones wait
+// for people. Refuted ones are rejected below. A question no verifier could judge is treated like an
+// unverified defect: recorded open, verified again next run, and nothing is built for it meanwhile
+// (assumed 2026-12-01, not confirmed: the more restrictive of the two options).
+const questions = all.filter((f) => isQuestion(f) && f.real === true).concat(carriedQuestions)
+const waiting = questions.filter((f) => f.blocking === true)
+let toAssume = questions.filter((f) => f.blocking !== true)
+const assumedOutcomes = []
 const rejectedByVerifier = all.filter((f) => f.real === false)
-const unverified = all.filter((f) => f.real === null && !isQuestion(f))
+const unverified = all.filter((f) => f.real === null)
 const disputed = all.filter((f) => f.disputed)
-log(`${all.length} findings: ${confirmed.length} confirmed, ${rejectedByVerifier.length} refuted, ${unverified.length} unverified, ${questions.length} questions for the user`)
+log(`${all.length} findings: ${confirmed.length} confirmed, ${rejectedByVerifier.length} refuted, ${unverified.length} unverified, ${questions.length} questions (${toAssume.length} to build on the recommendation, ${waiting.length} waiting for people)`)
 if (disputed.length) log(`${disputed.length} serious findings refuted by one verifier but upheld by a second — sent to the fixer: ${disputed.map((f) => f.id).join(', ')}`)
 
 // The read-only phases must have changed nothing in the reviewed units. If they did, nothing is fixed
@@ -418,32 +460,46 @@ const record = (f, status, reason) =>
     // Open findings keep their details so a later run can fix them without re-reviewing.
     // `confirmed` lets the next run skip re-verification only for verifier-confirmed findings.
     ...(status === 'open' ? { scenario: f.scenario, fix: f.fix, confirmed: f.confirmed === true } : {}),
-    // Questions keep what the user needs to decide.
-    ...(status === 'question' ? { scenario: f.scenario, fix: f.fix, options: f.options || [] } : {}),
+    // An open question (its build put off for a passing reason) keeps what the next run needs to build it.
+    ...(status === 'open' && isQuestion(f) ? { kind: 'question', options: f.options || [], blocking: f.blocking === true } : {}),
+    // Questions and assumptions keep what people need to decide; `review record` lists them in docs/assumptions/.
+    ...(status === 'question' || status === 'assumed'
+      ? { scenario: f.scenario, fix: f.fix, options: f.options || [], blocking: status === 'question' ? f.blocking === true : false }
+      : {}),
   })
 rejectedByVerifier.forEach((f) => record(f, 'rejected', f.verdict))
-questions.forEach((f) => record(f, 'question', f.verdict))
+waiting.forEach((f) => record(f, 'question', f.verdict))
 unverified.forEach((f) => record(f, 'open', 'verifier gave no verdict'))
+
+// A question whose build was put off for a passing reason (usage guard, a failed fixer, a read-only
+// breach, the delta limit) is recorded open, like a deferred defect, so the next run builds it.
+function putOff(fs, why) { fs.forEach((f) => record({ ...f, kind: 'question', blocking: false }, 'open', why)) }
+// A question the fixer rejected on purpose stays a question, with nothing built: listed for people, not blocking.
+function notBuilt(fs, why) { fs.forEach((f) => record({ ...f, blocking: false }, 'question', why)) }
 
 let gate = { gatePassing: null, gateFailures: [] }
 let toFix = carried.concat(confirmed)
 if (!readOnlyHeld) {
   toFix.forEach((f) => record(f, 'open', 'not fixed: files changed during the read-only phases'))
+  putOff(toAssume, 'not built yet: files changed during the read-only phases')
   toFix = []
+  toAssume = []
 }
 const deltaHistory = []
 // True while the latest fixer pass has not been followed by a successful delta review.
 let unreviewedFix = false
-for (let d = 0; toFix.length; d++) {
+for (let d = 0; toFix.length || toAssume.length; d++) {
   phase('Fix')
   if (!(await quotaOk(d === 0 ? 'fix' : `fix:delta${d}`))) {
     stoppedForQuota = true
     toFix.forEach((f) => record(f, 'open', `deferred: weekly usage guard (${stopAt}%)`))
+    putOff(toAssume, `not built yet: usage guard (${limits})`)
     break
   }
-  const fix = await agent(fixPrompt(toFix, questions), { label: d === 0 ? 'fix' : `fix:delta${d}`, phase: 'Fix', schema: FIXED })
+  const fix = await agent(fixPrompt(toFix, toAssume, waiting), { label: d === 0 ? 'fix' : `fix:delta${d}`, phase: 'Fix', schema: FIXED })
   if (!fix) {
     toFix.forEach((f) => record(f, 'open', 'fixer failed'))
+    putOff(toAssume, 'not built yet: fixer failed')
     log('fixer failed — findings recorded as open')
     break
   }
@@ -453,21 +509,48 @@ for (let d = 0; toFix.length; d++) {
   const idOf = (x) => { const m = /^\s*\[?([\w.-]+#\d+)/.exec(String(x)); return m ? m[1] : String(x).trim() }
   const fixedIds = new Set(fix.fixed.map(idOf))
   const rej = new Map(fix.rejected.map((r) => [idOf(r.id), r.justification]))
-  // A finding whose fix needs a product decision becomes a question for the user, not a rejection.
+  // A finding whose fix needs a blocking product decision becomes a question for people.
   const asked = new Map(fix.rejected.filter((r) => r.question).map((r) => [idOf(r.id), r]))
+  // Built on an assumption: the questions given to build, and findings the fixer settled on its recommendation.
+  const assumedById = new Map((fix.assumed || []).map((a) => [idOf(a.id), a]))
+  const builtOn = (f, q, why) => {
+    const a = q ? { ...f, kind: 'question', scenario: q.unclear, options: q.options, fix: q.recommended } : f
+    assumedOutcomes.push(a)
+    record(a, 'assumed', why)
+  }
   toFix.forEach((f) => {
     const q = asked.get(f.id)
+    const a = assumedById.get(f.id)
     if (q) {
-      const question = { ...f, kind: 'question', scenario: q.question.unclear, options: q.question.options, fix: q.question.recommended }
-      questions.push(question)
-      // An interim security fix may have been applied anyway; the question still goes to the user.
+      const question = { ...f, kind: 'question', scenario: q.question.unclear, options: q.question.options, fix: q.question.recommended, blocking: true }
+      waiting.push(question)
+      // An interim security fix may have been applied anyway; the question still goes to people.
       record(question, 'question', `fixer: ${q.justification}`)
-    } else if (rej.has(f.id)) record(f, 'rejected', `fixer: ${rej.get(f.id)}`)
+    } else if (a && a.question) builtOn(f, a.question, 'fixer built its recommendation')
+    // Reported as built on an assumption without saying what was assumed: list it with the finding's own words.
+    else if (a) builtOn({ ...f, kind: 'question' }, null, 'fixer built it on an assumption it did not describe')
+    else if (rej.has(f.id)) record(f, 'rejected', `fixer: ${rej.get(f.id)}`)
     else record(f, fixedIds.has(f.id) ? 'fixed' : 'open', fixedIds.has(f.id) ? '' : 'fixer did not report it')
   })
-  const unreported = toFix.filter((f) => !fixedIds.has(f.id) && !rej.has(f.id)).length
+  toAssume.forEach((f) => {
+    const q = asked.get(f.id)
+    if (q) {
+      // The fixer judged it blocking: nothing built, and it holds back the tasks in its unit.
+      const question = { ...f, kind: 'question', scenario: q.question.unclear || f.scenario, options: q.question.options || f.options,
+        fix: q.question.recommended || f.fix, blocking: true }
+      waiting.push(question)
+      record(question, 'question', `fixer: ${q.justification}`)
+    } else if (assumedById.has(f.id) || fixedIds.has(f.id)) builtOn(f, null, 'built on the recommended option')
+    else if (rej.has(f.id)) notBuilt([f], `not built: ${rej.get(f.id)}`)
+    else putOff([f], 'not built yet: the fixer did not report it')
+  })
+  const unreported = toFix.filter((f) => !fixedIds.has(f.id) && !rej.has(f.id) && !assumedById.has(f.id)).length
   if (unreported) log(`fixer did not report ${unreported} of ${toFix.length} findings — recorded as open for the next run`)
-  if (asked.size) log(`fixer handed ${asked.size} finding(s) back as questions for the user (they need a product decision)`)
+  if (asked.size) log(`fixer handed ${asked.size} finding(s) back as questions for people (blocking)`)
+  const builtThisPass = toAssume.filter((f) => !asked.has(f.id) && (assumedById.has(f.id) || fixedIds.has(f.id))).length
+    + toFix.filter((f) => !asked.has(f.id) && assumedById.has(f.id)).length
+  if (builtThisPass) log(`${builtThisPass} question(s) built on the recommended option — listed in docs/assumptions/ for people`)
+  toAssume = []
 
   phase('Delta')
   if (!(await quotaOk(`delta${d + 1}`))) {
@@ -477,10 +560,11 @@ for (let d = 0; toFix.length; d++) {
     break
   }
   const deltaLenses = LENSES.filter((l) => toFix.some((f) => f.lens === l) || plan.selected.some((s) => s.lenses.includes(l)))
+  const builtAssumptions = assumedOutcomes.map((f) => `${f.file}: ${f.title} (built: ${f.fix})`)
   const delta = await agent(
     `You are reviewing ONLY the changes a fixer just made to the ${PROJECT.name} repo. You are STRICTLY READ-ONLY.
 Run \`${RP} diff\` to see every change since the review snapshot. Read .agents/review-context.md for this project's specifics. Review those changes for ${PROJECT.deltaFocus}, and through the checklists of the lenses involved: ${deltaLenses.map(checklist).join('; ')}.
-Ignore pre-existing issues outside the changed lines unless the change makes them worse. A change that settles product behaviour the spec, decisions and proposals left open (in code or in docs/SPEC.md) is a finding of kind "question". Already raised in earlier delta passes (do not repeat): ${JSON.stringify(deltaHistory)}
+Ignore pre-existing issues outside the changed lines unless the change makes them worse. A change that settles product behaviour the spec, decisions and proposals left open (in code or in docs/SPEC.md) is a finding of kind "question" (\`blocking\` true ${BLOCKING}). These were built on their recommended option on purpose and are listed for people as assumptions: check they are built well, but don't raise them as questions again: ${JSON.stringify(builtAssumptions)}. Already raised in earlier delta passes (do not repeat): ${JSON.stringify(deltaHistory)}
 High bar: report only problems you have confirmed by reading the code, with a concrete failure scenario.`,
     { label: `delta:${d + 1}`, phase: 'Delta', schema: REVIEW, agentType: READER, ...reviewOpts },
   )
@@ -491,13 +575,15 @@ High bar: report only problems you have confirmed by reading the code, with a co
   }
   unreviewedFix = false
   const deltaFindings = delta.findings.map((f, i) => ({ ...f, id: `delta${d + 1}#${i + 1}` }))
-  deltaFindings.filter(isQuestion).forEach((f) => { questions.push(f); record(f, 'question', 'raised by the delta review') })
+  deltaFindings.filter((f) => isQuestion(f) && f.blocking === true).forEach((f) => { waiting.push(f); record(f, 'question', 'raised by the delta review') })
+  toAssume = deltaFindings.filter((f) => isQuestion(f) && f.blocking !== true)
   toFix = deltaFindings.filter((f) => !isQuestion(f))
   deltaHistory.push(...deltaFindings.map((f) => `${f.file}: ${f.title}`))
   log(`delta ${d + 1}: ${toFix.length} findings in the fixer's changes`)
-  if (toFix.length && d + 1 >= maxDelta) {
+  if ((toFix.length || toAssume.length) && d + 1 >= maxDelta) {
     toFix.forEach((f) => record(f, 'open', 'found in delta review after the last fix pass'))
-    log(`delta limit reached — ${toFix.length} findings recorded as open`)
+    putOff(toAssume, 'not built yet: raised by the delta review after the last fix pass')
+    log(`delta limit reached — ${toFix.length} findings and ${toAssume.length} questions recorded as open for the next run`)
     break
   }
 }
@@ -528,9 +614,11 @@ return {
   stoppedForQuota,
   readOnlyHeld,
   strayWrites: strayWrites || [],
-  // Behaviour the written intent doesn't settle: ask the user (batched, with the recommendation),
-  // record the answer in docs/SPEC.md and docs/decisions/, then `discipline review answer N --reason ...`.
-  questions: questions.map((f) => ({ id: f.id, unit: f.unit || null, file: f.file, title: f.title, unclear: f.scenario, options: f.options || [], recommended: f.fix })),
+  // Behaviour the written intent doesn't settle, all listed in docs/assumptions/ (`discipline assumptions`)
+  // for people to answer by ticking: `assumed` was built on the recommended option and nothing waits;
+  // `questions` got nothing built (the blocking ones hold back the tasks in their unit).
+  assumed: assumedOutcomes.map((f) => ({ id: f.id, unit: f.unit || null, file: f.file, title: f.title, unclear: f.scenario, options: f.options || [], built: f.fix })),
+  questions: outcomes.filter((o) => o.status === 'question').map((o) => ({ unit: o.unit, file: o.file, title: o.title, unclear: o.scenario, options: o.options || [], recommended: o.fix, blocking: o.blocking === true })),
   disputed: disputed.map((f) => ({ id: f.id, lens: f.lens, severity: f.severity, file: f.file, title: f.title, verdict: f.verdict })),
   reviewed: plan.selected.map((s) => s.unit),
   marked: markPairs.length,
@@ -545,6 +633,7 @@ return {
     rejected: outcomes.filter((o) => o.status === 'rejected').length,
     open: outcomes.filter((o) => o.status === 'open').length,
     questions: outcomes.filter((o) => o.status === 'question').length,
+    assumed: outcomes.filter((o) => o.status === 'assumed').length,
   },
   outcomes,
   recordOk,
