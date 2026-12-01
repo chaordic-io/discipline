@@ -17,11 +17,10 @@ this file. Budget: 80 lines. -->
 ## Continuation point (start here)
 
 <!-- The next concrete step, precise enough that a fresh session can start on it without asking. -->
-0.6.0 and the setup are committed. Next: swap in the README rewrite (draft in the scratchpad:
-`/tmp/claude-1000/-workspace/636e651d-6cfd-4f4c-9aa2-299f1d04959b/scratchpad/README.draft.md`; if it is
-gone, rewrite README.md from first principles as asked on 2026-12-01: sell discipline, explain what it
-is, what parts of a software factory it brings and which each project plugs in), run the review loop
-over it, `make check`, commit. Then the traceability proposal once its §Q is answered.
+0.6.0, the setup and the README rewrite are committed and reviewed (39/39 pairs current). Next:
+process the maintainer's answers in `docs/assumptions/general.md` (A1, A2) when ticked, then the
+traceability proposal (`docs/proposals/traceability.md`) once its §Q is answered. Pushing and tagging
+v0.6.0 are the maintainer's.
 
 ## In progress
 
@@ -43,8 +42,9 @@ for the "meta improvement", 2026-12-01).
 
 - **Done on this branch:** 0.6.0 built; discipline set up on itself; first self-review run
   (wf_32cde5ac-576): 28 findings, 23 fixed, 3 rejected with reasons, 2 built as assumptions;
-  `make check` passes (189 tests, also on Python 3.10); committed.
-- **Uncommitted:** nothing yet besides what comes next.
+  `make check` passes (189 tests, also on Python 3.10); committed (d5faacc). README rewritten
+  and reviewed (1 finding, fixed: the gate rule was stated as a guarantee).
+- **Uncommitted:** nothing.
 - **Open for the maintainer:** `docs/assumptions/general.md` A1 (unverified questions are recorded open,
   not built) and A2 (bootstrap's recommended commit policy); `docs/proposals/traceability.md` §Q.
 - **Follow-up found:** the Stop hook asks for a work-file update on every turn while a background
