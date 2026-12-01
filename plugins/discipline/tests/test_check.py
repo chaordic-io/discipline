@@ -1,6 +1,5 @@
 """`discipline check` and the command line, run as a real command against throwaway repositories."""
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -10,7 +9,9 @@ from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discipline import __version__, lenses  # noqa: E402
+from test_team import clean_env  # noqa: E402
 
 FILLED = {"product": "Invoicing", "kinds": ["web-app"], "languages": ["en"], "interfaces": [],
           "performance": "minor", "data": "customer data", "overrides": {"add": {}, "remove": {}}}
@@ -19,7 +20,7 @@ FILLED = {"product": "Invoicing", "kinds": ["web-app"], "languages": ["en"], "in
 class Repo:
     def __init__(self) -> None:
         self.root = Path(tempfile.mkdtemp())
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True, env=clean_env())
 
     def write(self, rel: str, text: str) -> None:
         path = self.root / rel
@@ -35,7 +36,7 @@ class Repo:
         self.write(".agents/profile.json", json.dumps({**FILLED, **changes}))
 
     def run(self, *args: str, cwd: str = "") -> subprocess.CompletedProcess:
-        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+        env = clean_env()
         return subprocess.run([str(PLUGIN / "bin" / "discipline"), *args], cwd=self.root / cwd,
                               capture_output=True, text=True, env=env)
 
@@ -212,8 +213,7 @@ class UntracedCommitsTest(unittest.TestCase):
     """The gate warns, never fails, about commits since `commits.since` that name no task or proposal."""
 
     def setUp(self):
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from test_tasks import TaskRepo  # noqa: PLC0415  (importable only once the tests folder is on sys.path, just above)
+        from test_tasks import TaskRepo  # noqa: PLC0415  (imported here so the module does not load test_tasks unless this test runs)
         self.repo = TaskRepo()
 
     def tearDown(self):

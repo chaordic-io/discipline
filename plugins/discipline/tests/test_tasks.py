@@ -11,7 +11,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discipline import frontmatter, tasks  # noqa: E402
-from test_team import Repo  # noqa: E402
+from test_team import Repo, clean_env  # noqa: E402
 
 PROPOSAL = "---\ntitle: Invoicing\nstatus: {status}             # proposal | accepted | building | built | dropped\ndate: 2026-12-01\narea: [invoicing]\ndecisions: []\n---\n\n## Summary\n"
 
@@ -719,7 +719,7 @@ class RobustnessTest(unittest.TestCase):
                   "review.read_jsonl = lambda path: reads.append(str(path)) or real(path)\n"
                   "plan = tasks.plan(max_tasks=5)\n"
                   "print(json.dumps({'plan': plan, 'reads': reads.count(str(review.LEDGER))}))\n")
-        env = {k: v for k, v in __import__("os").environ.items() if k != "CLAUDE_PROJECT_DIR"}
+        env = clean_env()
         env["PYTHONPATH"] = str(PLUGIN / "src")
         out = subprocess.run([sys.executable, "-c", script], cwd=r.root, capture_output=True, text=True, env=env)
         self.assertEqual(out.returncode, 0, out.stderr)

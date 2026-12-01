@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1]
@@ -26,6 +27,9 @@ LEAKS = ("CLAUDE_PROJECT_DIR", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMI
 
 
 def clean_env() -> dict:
+    """The environment every subprocess a test starts gets: every git command, the CLI and the hooks. Git
+    exports GIT_DIR and GIT_INDEX_FILE to the hooks it runs (a pre-commit hook running the gate), and a test
+    that inherits them works on the outer repository instead of its temporary one (E5)."""
     return {k: v for k, v in os.environ.items() if k not in LEAKS}
 
 
@@ -51,7 +55,10 @@ class Repo:
         self.commit("set up")
 
     def git(self, *args: str) -> str:
-        return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, text=True, env=clean_env()).stdout
+        return self.try_git(*args, check=True).stdout
+
+    def try_git(self, *args: str, check: bool = False) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", *args], cwd=self.root, check=check, capture_output=True, text=True, env=clean_env())
 
     def write(self, rel: str, text: str) -> None:
         path = self.root / rel
@@ -93,6 +100,33 @@ class MergeTest(unittest.TestCase):
     def tearDown(self):
         self.repo.close()
 
+    def test_a_merge_ignores_the_git_location_and_identity_of_whoever_runs_the_tests(self):
+        """What git exports to a hook (GIT_DIR, GIT_INDEX_FILE) or a shell sets (an identity) must not send
+        the test repository's git, CLI or hook calls elsewhere (E5)."""
+        r = self.repo
+        decoy = Path(tempfile.mkdtemp())
+        try:
+            subprocess.run(["git", "init", "-q", str(decoy)], check=True, env=clean_env())
+            before = sorted(str(p.relative_to(decoy)) for p in decoy.rglob("*"))
+            leaks = {"GIT_DIR": str(decoy / ".git"), "GIT_WORK_TREE": str(decoy), "GIT_INDEX_FILE": str(decoy / ".git" / "index"),
+                     "GIT_AUTHOR_NAME": "leak", "GIT_AUTHOR_EMAIL": "leak@example.invalid",
+                     "GIT_COMMITTER_NAME": "leak", "GIT_COMMITTER_EMAIL": "leak@example.invalid"}
+            with mock.patch.dict(os.environ, leaks):
+                r.git("checkout", "-q", "-b", "x")
+                r.write("src/a.py", "a = 2\n")
+                r.commit("x")
+                r.git("checkout", "-q", "main")
+                r.write("src/b.py", "b = 2\n")
+                r.commit("main")
+                merged = r.try_git("merge", "--no-edit", "x")
+                self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+                self.assertEqual(r.run("check").returncode, 0)
+            self.assertEqual(sorted(str(p.relative_to(decoy)) for p in decoy.rglob("*")), before, "the decoy is untouched")
+            self.assertEqual(r.git("log", "-1", "--format=%an %cn").split(), ["t", "t"])
+            self.assertEqual((r.root / "src/a.py").read_text(), "a = 2\n")
+        finally:
+            shutil.rmtree(decoy, ignore_errors=True)
+
     def test_two_branches_review_merge_without_conflicts_and_keep_both_reviews(self):
         r = self.repo
         r.git("checkout", "-q", "-b", "feature/a")
@@ -109,7 +143,7 @@ class MergeTest(unittest.TestCase):
         r.git("checkout", "-q", "main")
         r.git("merge", "-q", "--no-edit", "feature/a")
         self.assertTrue(all(s == "ok" for s in r.status_row()), "a fast-forward keeps branch a's review")
-        merged = subprocess.run(["git", "merge", "--no-edit", "feature/b"], cwd=r.root, capture_output=True, text=True)
+        merged = r.try_git("merge", "--no-edit", "feature/b")
         self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)  # no conflict in the review state
         self.assertNotIn("<<<<<<<", (r.root / ".claude/review/ledger.jsonl").read_text())
 
@@ -135,7 +169,7 @@ class MergeTest(unittest.TestCase):
         r.commit("y")
         r.git("checkout", "-q", "main")
         r.git("merge", "-q", "--no-edit", "x")
-        merged = subprocess.run(["git", "merge", "--no-edit", "y"], cwd=r.root, capture_output=True, text=True)
+        merged = r.try_git("merge", "--no-edit", "y")
         self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
         self.assertEqual(len(list((r.root / "docs/decisions").glob("20*.md"))), 2)
         # The union-merged index has both rows; if they aren't in generated order, the gate says regenerate.
@@ -160,7 +194,7 @@ class MergeTest(unittest.TestCase):
         r.commit("y")
         r.git("checkout", "-q", "main")
         r.git("merge", "-q", "--no-edit", "x")
-        merged = subprocess.run(["git", "merge", "--no-edit", "y"], cwd=r.root, capture_output=True, text=True)
+        merged = r.try_git("merge", "--no-edit", "y")
         self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
         history = (r.root / ".agents/HISTORY.md").read_text()
         self.assertIn("branch x", history)
@@ -330,7 +364,7 @@ class InitTeamTest(unittest.TestCase):
     def test_init_marks_union_merges_and_ignores_personal_preferences(self):
         root = Path(tempfile.mkdtemp())
         try:
-            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "init", "-q", str(root)], check=True, env=clean_env())
             init.install(root)
             init.install(root)  # idempotent
             attrs = (root / ".gitattributes").read_text()
@@ -338,9 +372,9 @@ class InitTeamTest(unittest.TestCase):
                 self.assertEqual(attrs.count(line), 1, line)
             self.assertTrue((root / ".agents/USER.local.md").exists())
             r = subprocess.run(["git", "check-ignore", ".agents/USER.local.md", ".agents/USER.md"], cwd=root,
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, env=clean_env())
             self.assertEqual(r.stdout.split(), [".agents/USER.local.md"])
-            r = subprocess.run(["git", "check-attr", "merge", ".claude/review/ledger.jsonl"], cwd=root, capture_output=True, text=True)
+            r = subprocess.run(["git", "check-attr", "merge", ".claude/review/ledger.jsonl"], cwd=root, capture_output=True, text=True, env=clean_env())
             self.assertIn("merge: union", r.stdout)
             self.assertEqual((root / "docs/DECISIONS.md").read_text(), decisions.render([]))
         finally:
@@ -408,7 +442,7 @@ class AdoptionTest(unittest.TestCase):
     def test_survey_finds_what_exists_and_init_overwrites_none_of_it(self):
         root = Path(tempfile.mkdtemp())
         try:
-            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "init", "-q", str(root)], check=True, env=clean_env())
             files = {"CLAUDE.md": "our rules\n", "AGENTS.md": "agents\n", "docs/adr/0001-x.md": "# X\n",
                      "docs/decisions/0002-y.md": "# Y\n", "docs/product-requirements.md": "# PRD\n",
                      "Makefile": "check:\n", ".gitignore": "node_modules/\n", "docs/SPEC.md": "# Our spec\n"}
@@ -421,7 +455,7 @@ class AdoptionTest(unittest.TestCase):
                          ("spec", "docs/SPEC.md"), ("gate", "Makefile")]:
                 self.assertIn(item, found)
             self.assertTrue(init.survey(root)["dirty"])
-            out = subprocess.run([DISCIPLINE, "init", "--survey"], cwd=root, capture_output=True, text=True).stdout
+            out = subprocess.run([DISCIPLINE, "init", "--survey"], cwd=root, capture_output=True, text=True, env=clean_env()).stdout
             self.assertIn("Uncommitted changes", out)
             self.assertFalse((root / ".agents").exists(), "--survey copies nothing")
             init.install(root)
@@ -453,7 +487,7 @@ class ResumeTest(unittest.TestCase):
         self.repo.close()
 
     def hook(self, event: dict, **env) -> dict | None:
-        e = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PROJECT_DIR", "DISCIPLINE_STOP_CHECK")}
+        e = {k: v for k, v in clean_env().items() if k != "DISCIPLINE_STOP_CHECK"}
         r = subprocess.run([HOOK], input=json.dumps({"cwd": str(self.repo.root), **event}), capture_output=True,
                            text=True, env={**e, **env})
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -499,12 +533,13 @@ class ResumeTest(unittest.TestCase):
     def test_outside_a_set_up_repository_and_on_bad_input_the_hooks_do_nothing(self):
         plain = Path(tempfile.mkdtemp())
         try:
-            subprocess.run(["git", "init", "-q", str(plain)], check=True)
+            subprocess.run(["git", "init", "-q", str(plain)], check=True, env=clean_env())
             (plain / "x.txt").write_text("x")
             for event in ({"hook_event_name": "SessionStart"}, {"hook_event_name": "Stop"}):
-                r = subprocess.run([HOOK], input=json.dumps({"cwd": str(plain), **event}), capture_output=True, text=True)
+                r = subprocess.run([HOOK], input=json.dumps({"cwd": str(plain), **event}), capture_output=True, text=True,
+                                   env=clean_env())
                 self.assertEqual((r.returncode, r.stdout), (0, ""))
-            r = subprocess.run([HOOK], input="not json", capture_output=True, text=True)
+            r = subprocess.run([HOOK], input="not json", capture_output=True, text=True, env=clean_env())
             self.assertEqual((r.returncode, r.stdout), (0, ""))
         finally:
             shutil.rmtree(plain, ignore_errors=True)

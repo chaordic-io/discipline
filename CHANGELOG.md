@@ -58,7 +58,7 @@ stopping the work, and every step is traceable from the request to the commit.
   committed ticks, so git names who answered and a half-finished edit is never acted on.
 - **Traceability.** Commits carry `Task:` and `Proposal:` trailers. Decisions record where they came
   from (`from:` a proposal, a task or an assumption; `decisions new --from`, filled in by `settle`), and
-  the gate fails on one that names nothing. **`discipline trace <proposal | task | assumption | file>`**
+  the gate fails on a `from:` that names something that doesn't exist. **`discipline trace <proposal | task | assumption | file>`**
   walks from a file or a request to the decisions, tasks, commits, review outcomes and answers
   (Markdown, or `--json`). The commit settings live in `.claude/review/project.json` `commits`
   (`by`, `granularity`: per task, or per proposal on a branch squash-merged; `since`).

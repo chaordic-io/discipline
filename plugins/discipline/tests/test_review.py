@@ -1,6 +1,7 @@
 """Tests for the review bookkeeping and the lens, spec-rule, AI-eval and handover rules."""
 import argparse
 import io
+import os
 import re
 import shutil
 import subprocess
@@ -11,8 +12,10 @@ from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discipline import ai_evals, handover, review, spec_rules  # noqa: E402
 from discipline import lenses as lens_profile  # noqa: E402
+from test_team import clean_env  # noqa: E402
 
 PLUGIN = Path(__file__).resolve().parents[1]
 
@@ -454,11 +457,13 @@ class GitRepoCase(unittest.TestCase):
             mock.patch.object(review, "UNITS", {"lenses": {l: f"{l}.md" for l in self.UNIT["lenses"]},
                                                 "globalExclude": ["**/*.png"], "roots": ["a/"], "units": [self.UNIT]}),
             mock.patch.object(review, "INDEX", self.root / ".git" / "review.index"),
+            # review runs git in this process: it must not reach the outer repository through GIT_DIR (E5).
+            mock.patch.dict(os.environ, clean_env(), clear=True),
         ]
         for p in self.patches:
             p.start()
         self.env = {**review._SNAPSHOT_ID}
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True, env=clean_env())
 
     def tearDown(self):
         for p in self.patches:

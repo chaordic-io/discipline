@@ -1,12 +1,23 @@
 # discipline
 
-**Coding agents are fast. discipline makes them dependable, so you can leave them working for days.**
+**Hand coding agents a proposal. Get back software that is built, tested, reviewed and explained, plus a
+short list of questions to answer when it suits you.**
 
-discipline is a Claude Code plugin that gives coding agents a working method: work starts from a spec
-and a proposal you accept, one gate defines done, every change is reviewed by independent agents who
-try to prove each other wrong, open questions are built on and raised with you instead of stopping the
-work, and everything that was decided, assumed and reviewed is written down in the repository. It is
-opinionated about how work gets done and neutral about your stack.
+discipline is a Claude Code plugin that turns accepted proposals into finished work without someone
+watching every step. Agents build each task against the spec, prove it with tests and one gate, have it
+reviewed by independent agents who try to prove each other wrong, and commit it. Where the spec is
+silent, they build what they'd recommend and write the question down for you, instead of stopping or
+guessing quietly. Every request, decision, task, answer, review finding and commit is linked, so you can
+trace any line of code back to why it exists. It is opinionated about how work gets done and neutral
+about your stack.
+
+**discipline is built with discipline.** This repository runs on its own method: its proposals, tasks,
+assumption checklists, decisions and review history are all in the repository, every change goes
+through its own gate and review loop, and its plugin is loaded from the checkout, so the reviewers
+checking a change are the code being changed. Its first review of its own release found 28 issues in
+our code: 23 fixed, 3 rejected with written reasons, and 2 questions we answered by ticking a checklist.
+`discipline trace build-workflow` shows how the build workflow was built, from the request to the
+commits.
 
 ## Install
 
@@ -22,11 +33,51 @@ Or inside Claude Code: `/plugin marketplace add chaordic-io/discipline`, then
 ([Set up a repository](#set-up-a-repository) shows what it does).
 
 Requirements: git, and Python 3.10+ (or [uv](https://docs.astral.sh/uv/), which fetches a Python when
-there is none). The review loop is a Claude Code
-[dynamic workflow](https://code.claude.com/docs/en/workflows.md). These are available on every paid
+there is none). The build and review loops are Claude Code
+[dynamic workflows](https://code.claude.com/docs/en/workflows.md). These are available on every paid
 plan, with API access, and on Bedrock, Google Cloud and Foundry. On Pro, turn them on first: the
-Dynamic workflows row in `/config`. An admin can turn them off for an organisation (`disableWorkflows`), and
-then the review loop can't run.
+Dynamic workflows row in `/config`. An admin can turn them off for an organisation (`disableWorkflows`),
+and then the loops can't run.
+
+## How it works
+
+```mermaid
+flowchart LR
+    R([Your request]) --> P["Proposal<br/>your words, options,<br/>your questions"]
+    P -- "you accept" --> T["Tasks<br/>one per build step"]
+    T --> BL
+    subgraph BL["/discipline:build-loop (unattended)"]
+        direction TB
+        B["Build<br/>a builder per task,<br/>inside its paths"] --> V{"Verify<br/>tests + gate"}
+        V -- passes --> RV["Review loop<br/>review · refute · fix"]
+        RV --> C["Commit<br/>with Task: trailers"]
+    end
+    B -. "spec silent" .-> A["Assumptions checklist<br/>recommendation built,<br/>question written down"]
+    RV -. "spec silent" .-> A
+    A -. "you tick an answer,<br/>whenever" .-> D["Decision; a change<br/>becomes a task"]
+    D -.-> T
+    C --> TR(["discipline trace:<br/>request → decision →<br/>task → commit → review"])
+```
+
+1. **You ask; a proposal comes back.** Your request word for word, the options with their trade-offs,
+   the build steps, and the questions only you can answer. Accepting it is your approval to build all
+   of it.
+2. **The build loop builds it, unattended.** Each step becomes a task. A builder agent builds it inside
+   the paths the task owns, with tests in the same change. `discipline tasks built` then refuses it
+   unless its acceptance tests exist and changed, code didn't change without a test, and the gate
+   passes. The review loop reviews what was built, independent skeptics try to refute every finding,
+   one fixer fixes, and the task is committed with trailers naming it. Then the next task, until nothing
+   is ready.
+3. **Questions don't stop the work, and nothing is guessed silently.** Where the spec is silent, the
+   agent builds what it recommends and lists the question in `docs/assumptions/<proposal>.md`, with
+   the built option ticked. You tick an answer whenever you like; it becomes a decision, and a change
+   becomes a task, approved by your answer. Only a question whose wrong answer would change the
+   direction of the product, or destroy something that can't be recovered, holds its task back.
+4. **Everything is traceable.** `discipline trace src/billing/numbers.py` walks from the code to the
+   commits, the tasks, the decisions and their alternatives, the review findings and their verdicts,
+   the answers you gave, and your original words.
+
+The only points where work waits for you are accepting a proposal and the rare blocking question.
 
 ## Why discipline
 
@@ -35,102 +86,74 @@ remembering yesterday's decisions, knowing what "done" means, checking its work 
 honest about what it guessed, and leaving the repository so the next session can pick it up. Without
 that, speed turns into drift, and you can't leave the agent alone for long.
 
-discipline packages that discipline so you install it once and apply it to any repository:
+discipline packages that discipline, so you install it once and apply it to any repository:
 
-- **You decide what gets built; agents build it.** A feature starts as a proposal: your request word
-  for word, the options, and the questions only you can answer. Accepting it is your approval to build
-  all of it. Its build steps become tasks the agents work through in order, one at a time or in
-  parallel where they don't touch the same code.
-- **Work doesn't stop for questions, and nothing is guessed silently.** When the spec doesn't settle
-  something, the agent builds the option it recommends and lists the question in a Markdown checklist
-  for that proposal. You answer by ticking a box, whenever it suits you: confirm what was built, choose
-  another option, or ask to discuss it. Answers become decisions, and changes become tasks. Only a
-  question whose wrong answer would change the direction of the product, or destroy something that
-  can't be recovered, holds work back.
-- **One gate defines done.** A single deterministic check runs the same in every session and in CI, and
-  the rule is that nothing failing it is committed: agents follow it, and CI runs the gate on every pull
-  request (the plugin installs no commit hook that would enforce it). Failures are investigated to
-  their root cause, never re-run until green.
+- **A spec-driven harness.** The spec, the accepted proposals and the recorded decisions are the
+  contract. Code is reviewed against them, business rules can be pinned to tests by ID, and a decision
+  that turned an approach down keeps it from coming back.
+- **One gate defines done.** A single deterministic check runs the same in every session, in the build
+  loop and in CI. Nothing that fails it is committed; failures are investigated to their root cause,
+  never re-run until green.
 - **A deterministic multi-agent review graph.** Read-only reviewers fan out in parallel through the
   lenses that fit your product (security, behaviour, tests, architecture, duplication, simplicity,
   supply chain, performance, contracts, AI, localisation). Skeptics try to refute every finding, one
-  fixer fixes, and the fix is reviewed again. The control flow lives in code, not in the agents: a graph,
-  not a swarm.
+  fixer fixes, and the fix is reviewed again. The control flow lives in code, not in the agents: a
+  graph, not a swarm. The build loop is built the same way.
 - **Incremental, so it can run all the time.** Unchanged code is never reviewed twice; changed code is
   reviewed as a diff. A task is only done once the review has seen what it changed.
-- **A record of how and why everything was built.** Proposals, decisions (with the alternatives turned
-  down and who decided), tasks, assumptions and their answers, and every review finding with its
-  scenario, fix and verdict live in the repository. `discipline review evidence` turns the review side
-  into a report for a pull request or an audit.
-- **Sessions resume without a briefing.** Status, the continuation point, decisions and review state are
-  small files in the repository, and the plugin's hooks hand them to every new session. A crash, a new
-  machine or a new teammate picks up where things stopped.
+- **Assumptions out in the open.** What the agents had to decide without you is a checklist next to the
+  proposal, not a sentence buried in a chat log. Answer it in your own time.
+- **Evidence and traceability.** Proposals, decisions (with the alternatives turned down and who
+  decided), tasks, assumptions and answers, review findings with their scenario and verdict, and commits
+  with their trailers live in the repository and point at each other. `discipline trace` and
+  `discipline review evidence` turn them into a report for a pull request or an audit.
+- **Sessions resume without a briefing.** Status, the continuation point, the queue and the review state
+  are small files the plugin's hooks hand to every new session. A crash, a new machine or a new
+  teammate picks up where things stopped.
 - **Principles you can cite.** Engineering principles E1–E10 and stack criteria S1–S7 have stable
   numbers, so every decision and finding says what it rests on.
 
 The result: agents you can leave working, whose output you can trust and trace back to a reason.
 
-## How work flows
-
-```mermaid
-flowchart TD
-    R([Your request]) --> P["Proposal<br/>request verbatim, options,<br/>your questions"]
-    P -- "you accept" --> T["Tasks<br/>one file per build step:<br/>owns, depends on"]
-    T --> PL{"discipline tasks plan:<br/>what can start?"}
-    PL --> B["Build<br/>spec first, tests in<br/>the same change"]
-    B --> G{"Gate passes?"}
-    G -- no --> RC["Root cause,<br/>fix + regression test"] --> G
-    G -- yes --> RL["Review loop<br/>review · refute · fix ·<br/>re-review the fix"]
-    RL --> D(["Task done:<br/>built and reviewed"])
-    D --> PL
-    B -. "spec silent" .-> A["Build the recommendation,<br/>list it in<br/>docs/assumptions/&lt;proposal&gt;.md"]
-    RL -. "spec silent" .-> A
-    A -. "you tick an answer,<br/>whenever it suits you" .-> S["Decision recorded;<br/>a change becomes a task"]
-    S -.-> T
-```
-
-The only points where work waits for you are accepting a proposal and the rare blocking question.
-Everything else you review after the fact, from files written for that purpose: the assumptions
-checklist, the decisions, the review evidence.
-
 ## Where it fits: a software factory, light by design
 
 An "AI software factory" turns requests into shipped software with agents doing the building, inside a
-repeatable system with verification that doesn't trust the builders. discipline is the method and the
-quality layer of such a factory. It is deliberately a *light* factory: people approve what gets built
-and answer the questions that matter, asynchronously; it doesn't aim for "specs in, software out" with
-nobody reading the result.
+repeatable system with verification that doesn't trust the builders. discipline is the method, the
+build and review machinery, and the record-keeping of such a factory. It is deliberately a *light*
+factory: people approve what gets built and answer the questions that matter, asynchronously. It
+doesn't aim for "specs in, software out" with nobody reading the result.
 
 | Factory part | What discipline brings | What each project plugs in |
 |---|---|---|
 | **Intake** | Proposals with your request verbatim, options, questions and build steps; accepting one approves the work. | Where requests come from: a tracker (Jira, Linear, GitHub issues) linked by `tracker:`, with no field owned by both sides; `discipline tasks list --json` reports state back. |
 | **Specification** | `docs/SPEC.md` with its purpose and non-goals, one file per decision with the alternatives turned down, spec rules pinned to tests by ID. | The product's spec and its domain rules. |
-| **Planning** | Tasks with ownership and dependencies; `discipline tasks plan` picks what can start without two agents editing the same code. | How fine-grained tasks are. |
-| **Building** | The way of working (`/discipline:working`): spec first, tests in the same change, self-contained briefs for delegated work. | The stack and its tools (`/discipline:stack` helps choose). |
-| **Verification** | One gate as the only definition of done, `discipline check` inside it, and the rule that nothing failing it is committed. | The gate command itself: lint, tests against real services, coverage, scans for your stack; CI to run it. |
+| **Planning** | Tasks with ownership and dependencies; `discipline tasks plan` picks what can start without two builders, or a builder and the review, touching the same code. | How fine-grained tasks are; how many run at once (`build.concurrency`). |
+| **Building** | The build loop and its builder agent, confined to each task's paths by a hook; parallel builds in git worktrees. | The stack and its tools (`/discipline:stack` helps choose). |
+| **Verification** | `discipline tasks built`: acceptance tests exist and changed, no code without a test, the gate passes. One gate as the only definition of done, `discipline check` inside it. | The gate command itself: lint, tests against real services, coverage, scans for your stack; CI to run it; which files are tests (`testGlobs`). |
 | **Independent review** | The review loop: lenses chosen by the product profile, skeptic verification, one fixer, diff-only re-review, a ledger so nothing is reviewed twice. | Review units (how the code splits), the review context (layering, sizes, contracts), any lens of your own (`discipline lenses new`). |
-| **Human judgement** | Assumption checklists answered by ticking; the very high bar for blocking; answers turned into decisions and tasks. | Who answers which questions. |
-| **Traceability** | Proposals, decisions, tasks, assumptions, review history and evidence, all in the repository. | Commit and branch conventions (`.agents/WORKING.md`). |
-| **Delivery** | The rule that nothing failing the gate is committed, with CI running the gate; who commits and pushes is an explicit policy. | Deployment and release: your pipeline. |
+| **Human judgement** | Assumption checklists answered by ticking; the very high bar for blocking; answers turned into decisions and tasks (`/discipline:answers`, before every build round or on a `/loop`). | Who answers which questions. |
+| **Traceability** | `Task:`/`Proposal:` trailers, decisions that say where they came from, `discipline trace` from a file or a request; review evidence. | Commit policy and granularity: per task, or per proposal on a branch squash-merged. |
+| **Delivery** | Nothing failing the gate is committed; who commits and pushes is an explicit policy. | Deployment and release: your pipeline. |
 
-What discipline does not do: host or schedule agents outside Claude Code, choose a stack for you, or
-replace your tracker or your deployment pipeline. A workflow that builds tasks in parallel worktrees is
-on the roadmap; today the main session builds them, delegating where the plan allows.
+What discipline does not do: host or schedule agents outside Claude Code, choose a stack for you,
+replace your tracker or your deployment pipeline, or sync with a tracker by itself (it defines who owns
+what; an agent with your tracker's connector does the syncing).
 
 ## What it costs
 
 discipline trades some speed for trust, and it's worth being plain about the trade:
 
 - **Each feature takes longer to deliver, but is more likely to work first time.** The spec is updated
-  first, features start as a proposal whose questions get answered, tests come in the same change, and
-  nothing is done until the gate and the review loop have passed. An agent left to itself would declare
-  it finished sooner, and you would find out later what it missed.
+  first, features start as a proposal, tests come in the same change, and nothing is done until the
+  gate and the review have passed. An agent left to itself would declare it finished sooner, and you
+  would find out later what it missed.
 - **Reviews cost tokens and time.** A review run spawns a reviewer per unit, skeptics, a fixer and
-  re-reviewers. As an illustration (one small sample project, not a benchmark): the first run over
-  three units took about 13 agent calls and six minutes; a later run, after a small change, took 5.
-  Incremental review keeps this down, but it isn't free. It is likely cheaper over the life of a
-  feature: a bug caught in review costs one fix, while one found later costs a fix, the regression that
-  fix causes, and the fix after that, each with the context rebuilt from scratch.
+  re-reviewers; the build loop adds a builder per task and runs the review after each round. As an
+  illustration (this repository, not a benchmark): reviewing a release's changes across six units took
+  17 agent calls and about 18 minutes; a later run over one changed unit took 7 calls and under three
+  minutes. Incremental review keeps this down, but it isn't free. It is likely cheaper over the life of a
+  feature: a bug caught in review costs one fix, while one found later costs a fix, the regression it
+  causes, and the fix after that, each with the context rebuilt from scratch.
 - **You review assumptions after the fact.** Because work doesn't wait, some of what is built rests on a
   recommendation you may overturn, and then that part is rebuilt. The checklist keeps this visible and
   cheap to act on; a question that would be expensive to get wrong waits for you instead.
@@ -143,10 +166,11 @@ process than the work needs.
 ---
 
 [Set up a repository](#set-up-a-repository) · [How the parts fit](#how-the-parts-fit) ·
-[The way of working](#the-way-of-working) · [Tasks](#tasks-and-the-queue) ·
-[Assumptions](#assumptions-answered-by-ticking) · [The review loop](#the-review-loop) ·
-[Reviewers](#reviewers-chosen-by-the-product) · [Principles](#engineering-principles-and-stack-criteria) ·
-[Handover files](#handover-files) · [Working as a team](#working-as-a-team) · [The gate](#the-gate) ·
+[The way of working](#the-way-of-working) · [Tasks and the build loop](#tasks-and-the-build-loop) ·
+[Assumptions](#assumptions-answered-by-ticking) · [Traceability](#traceability) ·
+[The review loop](#the-review-loop) · [Reviewers](#reviewers-chosen-by-the-product) ·
+[Principles](#engineering-principles-and-stack-criteria) · [Handover files](#handover-files) ·
+[Working as a team](#working-as-a-team) · [The gate](#the-gate) ·
 [The `discipline` command](#the-discipline-command) · [This repository](#this-repository)
 
 ## Set up a repository
@@ -160,13 +184,12 @@ In the repository, run:
 The agent first surveys the repository, then copies the templates and asks three batches of
 questions, each with a recommended answer: the **product** (its purpose, success measures and
 non-goals, which open the spec, and what kind of product it is, which decides the reviewers), the
-**stack** (which decides the gate and tools) and **how you work** (who commits and pushes, whether
-agents may run the review loop on their own and within which usage limits, your standing
-preferences). Whatever you choose, the rule is the same: nothing is committed unless the gate
-passes (agents follow it and CI runs the gate; nothing installs a commit hook). It fills in the files,
-wires the gate, records the decisions, and with your go-ahead runs a first review. Setting up also
-enables the plugin in the repository's `.claude/settings.json`, so everyone who opens it works the same
-way.
+**stack** (which decides the gate and tools) and **how you work** (who commits and pushes, whether per
+task or per proposal, whether agents may run the build and review loops on their own and within which
+limits, your standing preferences). Whatever you choose, the rule is the same: nothing is committed
+unless the gate passes. It fills in the files, wires the gate, records the decisions, and with your
+go-ahead runs a first review. Setting up also enables the plugin in the repository's
+`.claude/settings.json`, so everyone who opens it works the same way.
 
 **On an existing project** nothing your team wrote is overwritten, merged or moved without your answer.
 Before copying anything, the survey lists what is already there (agent instructions such as
@@ -197,7 +220,7 @@ sequenceDiagram
     A->>D: discipline lenses apply (profile → reviewers)
     A->>U: Batch 2: the stack · Batch 3: how we work
     U-->>A: answers
-    A->>A: fill CLAUDE.md, .agents/, review units, gate
+    A->>A: fill CLAUDE.md, .agents/, review units, gate, build and commit settings
     A->>D: discipline check (until it passes)
     A->>U: first decision, STATUS continuation point
     U-->>A: go-ahead
@@ -217,16 +240,16 @@ involved.
 flowchart LR
     subgraph P["discipline plugin (versioned)"]
         direction TB
-        SK["Skills<br/>bootstrap · upgrade · working<br/>engineering · stack"]
-        WF["Workflow<br/>review-loop"]
-        AG["Agents<br/>11 lens checklists<br/>+ review-reader"]
-        HK["Hooks<br/>read-only guard ·<br/>session start · stop"]
+        SK["Skills<br/>bootstrap · upgrade · working<br/>answers · engineering · stack"]
+        WF["Workflows<br/>build-loop · review-loop"]
+        AG["Agents<br/>11 lens checklists ·<br/>review-reader · builder"]
+        HK["Hooks<br/>guard · session start · stop"]
         CLI["discipline command<br/>(stdlib Python)"]
     end
     subgraph R["Your repository (project-owned)"]
         direction TB
         CM["CLAUDE.md<br/>binding rules"]
-        AGS[".agents/<br/>profile · STATUS · work files<br/>USER · HISTORY · review-context"]
+        AGS[".agents/<br/>profile · STATUS · work files<br/>USER · WORKING · review-context"]
         DOC["docs/<br/>SPEC · decisions · proposals<br/>tasks · assumptions"]
         RV[".claude/review/<br/>units · project · ledger"]
     end
@@ -235,6 +258,7 @@ flowchart LR
     end
     SK -- templates --> R
     WF -- reads/writes --> RV
+    WF -- builds --> DOC
     AG -- read --> AGS
     CLI -- checks --> R
     CLI -. "uvx, pinned" .-> G
@@ -245,19 +269,22 @@ flowchart LR
 |---|---|
 | `/discipline:bootstrap` | Set a repository up: templates, questions, reviewers, gate. |
 | `/discipline:upgrade` | Move a repository to a newer plugin version. |
-| `/discipline:working` | The way of working (below), including tasks and assumptions. |
+| `/discipline:working` | The way of working (below), including tasks, the build loop and assumptions. |
+| `/discipline:answers` | Process the assumptions people answered: decisions, spec, tasks. |
 | `/discipline:engineering` | The engineering principles E1–E10. |
 | `/discipline:stack` | Choosing a stack: criteria S1–S7, shapes by product kind, capability checklist, examples. |
-| `/discipline:review-loop` | The review loop workflow. |
+| `/discipline:build-loop` | The build workflow: plan → build → verify → assumptions → review → commit, until nothing is ready. |
+| `/discipline:review-loop` | The review workflow: review → refute → fix → re-review the fix → ledger. |
 | `discipline:*-reviewer` agents | One generic checklist per lens; usable by hand too ("use discipline:security-auditor on the auth package"). |
-| `discipline:review-reader` | The read-only agent the loop runs reviewers and verifiers in; a hook blocks its writes. |
-| `discipline` | The command line tool: gate checks, tasks, assumptions, decisions and the loop's bookkeeping. |
+| `discipline:review-reader` | The read-only agent the review loop runs reviewers and verifiers in; the hook blocks its writes. |
+| `discipline:builder` | The build loop's builder; the hook keeps its edits inside its task's paths. |
+| `discipline` | The command line tool: the gate's checks, tasks, assumptions, decisions, tracing, and the loops' bookkeeping. |
 
 ## The way of working
 
 You own the product and make product decisions; the main session clarifies, writes proposals and
-specs, builds or delegates, verifies and reports; subagents do bounded work from a self-contained
-brief; reviewers are read-only. Every request goes through the same loop:
+specs, runs or delegates the building, verifies and reports; builders and other subagents do bounded
+work from a self-contained brief; reviewers are read-only. Every request goes through the same loop:
 
 ```mermaid
 flowchart TD
@@ -279,18 +306,18 @@ flowchart TD
 
 Some rules run through all of it:
 
-- **Every failure is ours.** A red gate, a flaky test, a stray error log is investigated to its root
-  cause and fixed with a regression test, whether this change caused it or not. Re-running until green
-  is not a fix.
+- **Every failure is ours.** A red gate, a flaky test, a stray error log, a verifier that gave no
+  verdict is investigated to its root cause and fixed, whether this change caused it or not. Re-running
+  until green is not a fix.
 - **Never commit broken code.** Whoever commits, a commit compiles, lints clean and passes its tests.
   Who commits and pushes (you; agents as you, with you pushing; or agents) is your choice, recorded in
-  `.agents/WORKING.md`.
+  `.agents/WORKING.md`; the plugin installs no commit hook, so agents follow it and CI checks it.
 - **Decisions are written down when they are made**, not at the end, so a crash or a context reset
   loses nothing. Product and technical decisions alike, each in its own file with front matter that
-  says what kind it is and who made it: an agent alone (technical choices only), agents and developers
-  together, or people on their own. Each records the alternatives turned down and the approaches tried
-  and abandoned, with the reasons, and agents check them before designing, so a rejected solution
-  isn't proposed again unless its reason no longer holds:
+  says what kind it is, who made it (an agent alone, for technical choices only; agents and people
+  together; or people), and where it came from. Each records the alternatives turned down and the
+  approaches tried and abandoned, with the reasons, and agents check them before designing, so a
+  rejected solution isn't proposed again unless its reason no longer holds:
 
   ```markdown
   ---
@@ -303,6 +330,7 @@ Some rules run through all of it:
   spec: ["4.1"]
   tests: [tests/test_numbering.py]
   superseded-by:
+  from: invoicing/02           # the proposal, task or assumption it came from
   ---
 
   ## Trigger · ## Decision · ## Alternatives turned down · ## Tried and abandoned
@@ -319,7 +347,7 @@ Some rules run through all of it:
 
 The full text is `/discipline:working`.
 
-## Tasks and the queue
+## Tasks and the build loop
 
 A task is one build step of an accepted proposal, in a file of its own:
 `docs/tasks/<proposal>/<NN>-<slug>.md`. One file each, so branches and sessions never conflict over
@@ -330,29 +358,56 @@ statuses.
 title: Invoice numbers from a sequence
 proposal: docs/proposals/invoicing.md
 status: ready                # draft | ready | building | built | blocked | dropped
-owns: [src/billing/numbering/]
-depends-on: [invoicing/01]
+owns: [src/billing/numbering/, tests/billing/numbering/]
+depends-on: []
+acceptance: [tests/billing/numbering/test_sequence.py]
 spec: ["4.1"]
-acceptance: [tests/test_numbering.py]
 ---
+
+## Brief · ## Tests · ## Built
 ```
 
 - **The queue** is the accepted proposals, oldest first, each one's tasks in order. `discipline tasks
   plan` names what can start: its proposal is accepted, every task it depends on is done, no blocking
-  question holds it, and no other task or branch owns its paths. One at a time by default; `--max N`
-  gives several whose paths don't overlap, and a task marked `exclusive` runs alone.
-- **Done means reviewed.** `discipline tasks start` snapshots the tree; `discipline tasks built`
-  records the units the task changed. The task is done once the review loop has reviewed every lens of
-  those units since, worked out from the ledger, never stored. A task that depends on another waits
-  until that one is done, not just built, so the review's fixes never land under work built on top.
+  question holds it, no other task or branch owns its paths, and no review run is working on its units.
+- **Verified before it counts as built.** `discipline tasks built` refuses a task until its acceptance
+  tests exist and changed with it, code didn't change without a test (a waiver needs a reason, which is
+  recorded), nothing changed outside its paths (`--strict`), and the project's gate passes.
+- **Done means reviewed.** A built task is done once the review loop has reviewed every lens of the
+  units it changed since, worked out from the ledger, never stored. A task that depends on another waits
+  until that one is done, so the review's fixes never land under work built on top.
 - **Builders build; only the review loop's fixer fixes findings.** Each change is either "built for a
   task" or "fixed for a finding".
 
+**The build loop** (`/discipline:build-loop`) runs all of this without you:
+
+```mermaid
+flowchart TD
+    AN["Process answered assumptions<br/>(/discipline:answers)"] --> PL{"discipline build plan:<br/>anything ready?"}
+    PL -- no --> STOP([Stop: report what waits])
+    PL -- yes --> PR["Prepare each task<br/>(in place, or a worktree<br/>per task in parallel)"]
+    PR --> B["Builder per task<br/>(discipline:builder,<br/>guarded to its paths)"]
+    B --> V{"tasks built --strict<br/>tests · paths · gate"}
+    V -- fails --> RP["One repair"] --> V2{"passes?"}
+    V2 -- no --> HALT([Stop: task stays building])
+    V2 -- yes --> AS
+    V -- passes --> AS["List the builders'<br/>assumptions"]
+    AS --> RV["Review loop over<br/>the built units"]
+    RV --> CM["Commit, if agents commit:<br/>gate, then Task: trailers"]
+    CM --> AN
+```
+
+It stops when nothing is ready, when a task still fails verification after one repair, or at the usage
+or task limit, and reports what waits and why. With `build.concurrency` above 1, tasks whose paths
+don't overlap are built in parallel git worktrees and brought back one at a time as patches; the
+builders report their assumptions instead of writing them, so nothing races. The build loop only
+commits when `commits.by` in `.claude/review/project.json` is `agent`, and only through the gate.
+
 ## Assumptions, answered by ticking
 
-When the spec doesn't settle something while a proposal is built, or the review loop finds such a gap,
-the agent builds the option it recommends and lists the question in `docs/assumptions/<proposal>.md`,
-next to the proposal it belongs to:
+When the spec doesn't settle something, the builder, or the review loop's fixer, builds the option it
+recommends and lists the question in `docs/assumptions/<proposal>.md`, next to the proposal it belongs
+to:
 
 ```markdown
 - [ ] **A3. Do credit notes keep the invoice's number?** — built (task invoicing/02 · src/billing/credit.py)
@@ -362,17 +417,58 @@ next to the proposal it belongs to:
   - [ ] Other:
 ```
 
-- **To answer, tick the question.** Keep the ticked option to confirm what was built; tick another to
-  have it changed; or tick "Other:" with a few words, a link to a longer description, or "discuss in
-  chat", and the next session raises it with you. Commit your ticks: git says who answered.
-- **Agents process the answers** (`discipline assumptions` lists them, and every session start says
-  when there are any): the answer becomes a decision, the spec is updated, and a change becomes a task,
-  approved by your answer. The same happens whether the question came from building or from review.
+- **To answer, tick the question.** Leave the built option ticked to confirm it; tick another to have it
+  changed (leaving the agent's tick is fine); or tick "Other:" with a few words, a link to a longer
+  answer in the repository, or "discuss in chat", and the next session raises it with you. Commit your
+  ticks: git says who answered, and unattended runs only take committed answers.
+- **Answers are processed for you.** `/discipline:answers` turns each answer into a decision, updates
+  the spec, and settles the item; a change becomes a task, approved by your answer, or goes to the task
+  a blocking question held back. The build loop does this before every round, and
+  `/loop 30m /discipline:answers` does it on a schedule in a long-running session.
 - **Blocking is a very high bar.** Only a question whose wrong answer would take the product, or a large
   piece of work, in a different direction, or destroy what can't be recovered, gets nothing built and
   holds back its task. Wording, defaults, and anything that can be changed or removed later never do.
 - The spec marks text that rests on an open assumption, `(assumed <date>, not confirmed;
   docs/assumptions/invoicing.md#a3)`, and the gate keeps those markers honest.
+
+## Traceability
+
+Every record points at the ones it came from, and commits name what they cover:
+
+- **Commits** carry `Task: invoicing/02` and `Proposal: invoicing` trailers (`discipline build commit`
+  writes them). Commit per task, or per proposal: a branch per proposal, a commit per task on it,
+  squash-merged with every task's trailers. The choice can change during a project's life; the gate
+  warns about commits since the policy's date that name nothing.
+- **Decisions** say where they came from (`from:` a proposal, a task or an assumption, empty for one
+  that came from nowhere in particular), and the gate fails on a `from:` that names something that
+  doesn't exist; tasks built from an answer say which (`from:`).
+- **`discipline trace`** walks the chain from any end: a proposal, a task, an assumption, or a file.
+
+```
+$ discipline trace src/billing/numbering/sequence.py
+# Trace: src/billing/numbering/sequence.py
+Commits that changed it: `4f2a1c9` (invoicing/02)
+
+## Request (docs/proposals/invoicing.md, built)
+"Number our invoices without gaps; the auditors ask for it." (Ann, 2026-11-03)
+
+## Assumptions
+- invoicing#a3: Do credit notes keep the invoice's number? → Their own sequence (Ann, 2026-11-05) → docs/decisions/…
+
+## Decisions
+- Invoice numbers from a database sequence (technical, together (Ann), from invoicing/02)
+
+## Tasks
+
+### Task invoicing/02: Invoice numbers from a sequence (done)
+- Owns: src/billing/numbering/, tests/billing/numbering/; units: billing
+- Commits: `4f2a1c9` 2026-11-04 Invoice numbers from a sequence (Ann)
+- Review since it was built:
+  - fixed: (tests/medium) No property test for concurrent numbering (src/billing/numbering/sequence.py)
+```
+
+`--json` gives the same for a pull request description or a tool; `discipline review evidence` adds
+the full review record.
 
 ## The review loop
 
@@ -381,18 +477,18 @@ refute every finding; a single fixer works under strict rules; and a bounded fix
 closes the loop. The control flow lives in code, not in the agents, so every run follows the same path
 and leaves evidence.
 
-`/discipline:review-loop` reviews the repository a few units at a time. If you gave agents a standing
-permission during setup (recorded in `CLAUDE.md`, with its limits), they run it on their own at the
-end of each task or phase; otherwise they propose a run and wait for your go-ahead. Each **unit** is a
-feature or package (roughly 10–40 files) with the **lenses** that apply to it. A ledger records the
-content hash each (unit, lens) pair was last reviewed at, so unchanged code is never reviewed twice, and
-a changed unit is reviewed as a diff since its last review.
+`/discipline:review-loop` reviews the repository a few units at a time; the build loop runs it after
+each round, and agents with a standing permission (recorded in `CLAUDE.md`, with its limits) run it at
+the end of each phase. Each **unit** is a feature or package (roughly 10–40 files) with the **lenses**
+that apply to it. A ledger records the content hash each (unit, lens) pair was last reviewed at, so
+unchanged code is never reviewed twice, and a changed unit is reviewed as a diff since its last review.
+While a run works on units, no builder starts on them.
 
 ```mermaid
 flowchart TD
     PL["Plan<br/>pick stale (unit, lens) pairs,<br/>never-reviewed first; snapshot the tree"] --> RV
     subgraph RO["Read-only (discipline:review-reader, guarded by the hook)"]
-        RV["Review<br/>one reviewer per unit applies<br/>every pending lens's checklist"] --> VF["Verify<br/>a skeptic tries to refute<br/>each finding"]
+        RV["Review<br/>one reviewer per unit applies<br/>every pending lens's checklist"] --> VF["Verify<br/>a skeptic tries to refute<br/>each finding (asked again<br/>if it gives no verdict)"]
         VF --> SO{"Refuted, critical/high,<br/>security or supply chain?"}
         SO -- yes --> V2["Second, independent verifier"]
     end
@@ -400,9 +496,9 @@ flowchart TD
     V2 --> TC{"Did the read-only phases<br/>change any file?"}
     TC -- yes --> STOP["Fix and mark nothing;<br/>list the files"]
     TC -- no --> SPLIT{"Kind of finding"}
-    SPLIT -- "confirmed defect" --> FX["Fix<br/>one fixer for all findings;<br/>lint + affected tests"]
-    SPLIT -- "question" --> FX
-    SPLIT -- "blocking question" --> QU["Nothing built;<br/>listed for you"]
+    SPLIT -- "defect nobody refuted" --> FX["Fix<br/>one fixer: fixes defects, builds<br/>recommendations; lint + affected tests"]
+    SPLIT -- "question, not blocking" --> FX
+    SPLIT -- "question, blocking" --> QU["Nothing built;<br/>listed for you"]
     SPLIT -- "refuted" --> RJ["Rejected, with the reason;<br/>never raised again"]
     FX --> DL["Delta review<br/>only the fixer's diff"]
     DL -- "new findings" --> FX
@@ -420,13 +516,15 @@ What keeps it trustworthy and cheap:
   touched` checks afterwards that nothing changed.
 - **No repeats.** Reviewers see every earlier finding in their unit. A rejected finding stays rejected
   unless the code changes so that the reason no longer holds.
+- **Defects get fixed; flakes get investigated.** A defect nobody refuted is fixed, including one no
+  verifier could judge. A verifier that gives no verdict is asked again, and if it stays silent the run
+  reports it as a flake to investigate, like a flaky test.
 - **Questions become assumptions.** Where the spec, the decisions and the proposals don't settle a
   behaviour, the reviewer raises a question with options and a recommendation, and a verifier checks
-  the documents really don't answer it (a question no verifier could judge is verified again next run
-  before anything is built). The fixer builds the recommendation, and the question goes into the
-  assumptions checklist for you, like any other; a blocking one gets nothing built and holds back the
-  tasks in its unit. `discipline assumptions settle` records your answer and also closes the review
-  question.
+  the documents really don't answer it. The fixer builds the recommendation, and the question goes into
+  the assumptions checklist for you, like any other; a blocking one gets nothing built and holds back
+  the tasks in its unit. A question no verifier could judge is verified again next run before anything
+  is built.
 - **Lens context.** A unit can name files outside it that a lens depends on, such as the API contract
   for the contracts lens. Editing the contract re-queues the contract review of every unit that
   implements or consumes it, and nothing else.
@@ -434,7 +532,8 @@ What keeps it trustworthy and cheap:
   exact code snapshot that was reviewed; the ledger records which content each lens reviewed, and when.
   `discipline review evidence [--since <date>]` prints it as Markdown, ready for a pull request
   description or an audit.
-- **Usage guard.** `stopAt` (weekly %) and `stopAt5h` stop a run gracefully near your usage limits.
+- **Usage guard.** `stopAt` (weekly %) and `stopAt5h` stop a run, of either loop, gracefully near your
+  usage limits.
 
 ```mermaid
 flowchart LR
@@ -555,8 +654,8 @@ done. The plugin's hooks keep this from depending on memory alone:
 - **Session start:** every new, resumed or compacted session is shown the continuation point, the
   step left in progress if the last session stopped in the middle of one, the files changed after the
   work file was last written, and the queue: tasks building, waiting for review, next or blocked, and
-  assumptions answered and waiting to be processed or to be discussed. So a crashed session resumes
-  with "continue", and checks a half-done step's files before going on.
+  assumptions answered, to discuss, or open. So a crashed session resumes with "continue", and checks a
+  half-done step's files before going on.
 - **Stop:** when code changed after the work file was last updated, the agent is asked, once, to
   bring it up to date before it stops (`DISCIPLINE_STOP_CHECK=0` turns this off).
 - **The gate and `discipline work`** warn about a work file older than the branch's changes.
@@ -570,7 +669,7 @@ flowchart LR
     RD --> WK["work/&lt;branch&gt;.md<br/>this branch's continuation<br/>point (≤ 80 lines)"]
     RD --> US["USER.md + USER.local.md<br/>the team; you"]
     RD --> HI["HISTORY.md<br/>read the last 3 entries"]
-    RD --> EN["ENVIRONMENT.md · profile.json"]
+    RD --> EN["ENVIRONMENT.md · WORKING.md · profile.json"]
     WK -. "on demand" .-> DE["docs/decisions/<br/>one file each, read by search"]
     WK -. "on demand" .-> SP["docs/SPEC.md<br/>purpose, then by section"]
     WK -. "on demand" .-> TA["docs/tasks/ · docs/assumptions/"]
@@ -581,12 +680,12 @@ flowchart LR
 | `.agents/STATUS.md` | What everyone shares: the roadmap and the shared open questions. A snapshot, rewritten in place. |
 | `.agents/work/<branch>.md` | One per branch (`discipline work`): who works on it, what it owns, its continuation point, the step in progress, and its state. `discipline work --list` shows every branch in flight. Deleted when the branch merges. |
 | `.agents/USER.md`, `USER.local.md` | The team's roles and shared preferences; each person's own, not committed. |
-| `.agents/WORKING.md` | This project's git policy and lessons: who commits and pushes, under the rule that nothing broken is committed. |
+| `.agents/WORKING.md` | This project's git policy and lessons: who commits and pushes, per task or per proposal, under the rule that nothing broken is committed. |
 | `.agents/HISTORY.md` | A few lines per entry, added at the end; older entries move to `docs/history.md`. |
 | `docs/proposals/` | One file per feature: the request verbatim, options, questions and answers, build steps, status. |
-| `docs/tasks/` | One file per build step of an accepted proposal (`discipline tasks new`): what it owns, what it depends on, its status; done is worked out from the review ledger. |
-| `docs/assumptions/` | One checklist per proposal: questions built on the recommended option, answered by ticking (`discipline assumptions`). |
-| `docs/decisions/` | One file per product or technical decision (`discipline decisions new`), with front matter (kind, who decided, area, spec), read by `discipline decisions list` and `search`; `docs/DECISIONS.md` is the generated index. |
+| `docs/tasks/` | One file per build step of an accepted proposal: what it owns, depends on and proves, its status; done is worked out from the review ledger. |
+| `docs/assumptions/` | One checklist per proposal: questions built on the recommended option, answered by ticking. |
+| `docs/decisions/` | One file per product or technical decision, with front matter (kind, who decided, area, spec, where it came from), read by `discipline decisions list` and `search`; `docs/DECISIONS.md` is the generated index. |
 | `CLAUDE.md` | Rules, not explanations. |
 
 `discipline check` warns (never fails) when one of them passes its budget.
@@ -599,25 +698,23 @@ hand:
 ```mermaid
 gitGraph
     commit id: "set up"
-    branch feature/a
-    checkout feature/a
-    commit id: "work/feature--a.md"
-    commit id: "a: review loop"
+    branch proposal/invoicing
+    checkout proposal/invoicing
+    commit id: "Task: invoicing/01"
+    commit id: "Task: invoicing/02"
     checkout main
-    branch feature/b
-    checkout feature/b
-    commit id: "work/feature--b.md"
-    commit id: "b: review loop"
+    branch fix/rounding
+    checkout fix/rounding
+    commit id: "Task: rounding/01"
     checkout main
-    merge feature/a
-    merge feature/b
-    commit id: "fold work files"
+    merge fix/rounding
+    merge proposal/invoicing
 ```
 
 | What | How it stays conflict-free |
 |---|---|
 | Where each branch stands, and who works on it | Its own work file, read across branches by `discipline work --list`; no branch edits a shared list. STATUS.md holds only the roadmap and shared questions. |
-| Tasks | One file each; `discipline tasks plan` never starts a task whose paths another task or branch owns. |
+| Tasks | One file each; `discipline tasks plan` never starts a task whose paths another task, branch or review run owns. |
 | Decisions | One file each; the index is regenerated (`discipline decisions index`), and the gate checks it. |
 | Review state (ledger, history, trees) and HISTORY.md | Append-only, merged by keeping both sides (`merge=union` in `.gitattributes`, set by `discipline init`). |
 | Review coverage | Keyed by content, not branch: what was reviewed on a branch stays reviewed after a clean merge; merged content that neither branch had is due again, as a diff. |
@@ -625,7 +722,7 @@ gitGraph
 | Personal preferences | `USER.local.md`, not committed. |
 
 The convention: review on the branch before its pull request, and let CI run the gate on every pull
-request. Questions go to the people `CLAUDE.md` names, and the standing permission to run the loop can
+request. Questions go to the people `CLAUDE.md` names, and the standing permission to run the loops can
 be given for everyone or per person. With a team tracker, the tracker owns that work exists, its
 priority and who is responsible; the repository owns the spec, the decisions, the tasks and their
 engineering state. No field is owned by both, so nothing has to be synced both ways.
@@ -641,12 +738,16 @@ agree:
 uvx --from "git+https://github.com/chaordic-io/discipline@v0.6.0#subdirectory=plugins/discipline" discipline check
 ```
 
+`discipline tasks built` and `discipline build commit` run the same gate (`gate` in
+`.claude/review/project.json`) before a task counts as built or anything is committed.
+
 `discipline check` fails when a file belongs to no review unit (or to two), when the units disagree with
 the profile, when a spec rule has no test that names it (if `specRules` is on), when a prompt lacks its
-eval set and facets (if the product calls models), and when task files are inconsistent (an unknown
-status, a missing proposal or dependency, a dependency cycle, two building tasks owning the same paths).
-It warns, never fails, about what waits for a person: open and answered assumptions, blocked tasks,
-spec markers that point nowhere, over-budget handover files.
+eval set and facets (if the product calls models), when task files are inconsistent (an unknown status,
+a missing proposal or dependency, a dependency cycle, two building tasks owning the same paths), and when
+a decision's `from:` names a proposal, task or assumption that doesn't exist. It warns, never fails, about what waits for a person or is merely
+untidy: open and answered assumptions, blocked tasks, spec markers that point nowhere, commits without
+trailers, over-budget handover files.
 
 ## The `discipline` command
 
@@ -654,9 +755,11 @@ spec markers that point nowhere, over-budget handover files.
 |---|---|
 | `discipline init [DIR] [--survey]` | Copy the templates into a repository (never overwrites) and enable the plugin; `--survey` copies nothing and lists what already exists. |
 | `discipline check` | The gate checks. |
-| `discipline tasks new · list · plan · start · built · set` | Tasks from accepted proposals: create one; every task with its state (`--json` for a tracker); what can start next; mark one building, then built (records the units the review loop reviews next); block, drop or re-ready one. |
-| `discipline assumptions [list] · add · settle` | The checklists in `docs/assumptions/`: what is open, answered, to discuss or unclear; add a question (built on, or `--blocking`); settle an answer into its decision and, when it asks for a change, a task. |
-| `discipline decisions new · list · confirm · search · index · check · migrate` | A new decision file (`--supersedes` to replace one); the decisions in force, filtered by kind, who decided, area or spec section; people confirming a decision an agent recorded alone; search decisions, proposals, tasks and answered questions before asking or designing; the index; convert pre-0.5 decisions to front matter. |
+| `discipline tasks new · list · plan · start · built · set` | Tasks from accepted proposals: create one; every task with its state (`--json` for a tracker); what can start next; mark one building, then built after its checks (records the units the review loop reviews next); block, drop or re-ready one. |
+| `discipline build plan · prepare · integrate · commit · cleanup` | The build loop's bookkeeping: what to build with the settings; a builder's place (in place or a worktree) and guard; bringing a worktree's work back; committing through the gate with trailers; clearing what a dead run left. |
+| `discipline assumptions [list] · add · settle` | The checklists in `docs/assumptions/`: what is open, answered, to discuss or unclear; add questions (built on, or `--blocking`; `--json` for several); settle an answer into its decision and, when it asks for a change, a task. |
+| `discipline trace <proposal \| task \| assumption \| file>` | How and why something was built: the request, decisions, tasks, commits, review outcomes and answers (`--json` too). |
+| `discipline decisions new · list · confirm · search · index · check · migrate` | A new decision file (`--from` where it came from, `--supersedes` to replace one); the decisions in force, filtered by kind, who decided, area or spec section; people confirming a decision an agent recorded alone; search decisions, proposals, tasks and answered questions before asking or designing; the index; convert pre-0.5 decisions to front matter. |
 | `discipline review plan · show · checklist · diff · touched · record · mark` | The review loop's bookkeeping (the workflow calls these). |
 | `discipline review requeue --lens L --reason R` | Make reviewed (unit, lens) pairs due again in full, e.g. after a checklist changed. |
 | `discipline review status · open · questions · answer` | Coverage per unit and lens; open findings; the review questions still open (each also listed in `docs/assumptions/`). |
@@ -666,7 +769,7 @@ spec markers that point nowhere, over-budget handover files.
 | `discipline lenses new NAME --why R` | Add a lens of the project's own: its checklist, profile entry and review-context section. |
 | `discipline work [--list]` | This branch's work file, created if missing; or every branch in flight, from git. |
 | `discipline spec-rules` · `ai-evals` · `handover` | The individual checks, with details. |
-| `discipline doc engineering · working · stack · bootstrap · upgrade` | The guides, as text. |
+| `discipline doc engineering · working · stack · bootstrap · upgrade · answers` | The guides, as text (for subagents and outside Claude Code). |
 
 It acts on the git repository around the current directory. Inside Claude Code the plugin puts it on
 the PATH; elsewhere, run it with `uvx` as above or `uv tool install` it.
@@ -675,17 +778,18 @@ the PATH; elsewhere, run it with `uvx` as above or `uv tool install` it.
 
 discipline is developed with discipline: this repository is set up with its own method (`CLAUDE.md`,
 `.agents/`, `docs/`, `.claude/review/`), its gate is `make check`, CI runs it, and every change goes
-through the review loop. The plugin is loaded from the checkout, so the reviewers reviewing a change
-are the code being changed: start sessions with `claude --plugin-dir plugins/discipline`.
+through its tasks and its review loop. The plugin is loaded from the checkout, so the agents reviewing
+a change run the code being changed: start sessions with `claude --plugin-dir plugins/discipline`.
+`discipline trace build-workflow` shows how this release's build workflow was built.
 
 ```
 .claude-plugin/marketplace.json     the chaordic marketplace
 plugins/discipline/
   .claude-plugin/plugin.json        the plugin manifest (version)
-  skills/                           bootstrap (with templates/), upgrade, working, engineering, stack
-  workflows/review-loop.js          the review loop
-  agents/                           reviewer checklists and review-reader
-  hooks/                            the read-only guard; resume on session start, work-file check on stop
+  skills/                           bootstrap (with templates/), upgrade, working, answers, engineering, stack
+  workflows/                        build-loop.js, review-loop.js
+  agents/                           reviewer checklists, review-reader, builder
+  hooks/                            the guard; resume on session start, work-file check on stop
   bin/discipline, src/discipline/   the command line tool (pyproject.toml)
   tests/                            the plugin's tests
 Makefile                            the gate: make check

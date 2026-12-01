@@ -17,17 +17,17 @@ this file. Budget: 80 lines. -->
 ## Continuation point (start here)
 
 <!-- The next concrete step, precise enough that a fresh session can start on it without asking. -->
-Building 0.6.0's remaining scope (maintainer, 2026-12-01: "Build 1-2, _that_ is the 0.6.0 release"):
-the tasks of `docs/proposals/build-workflow.md` and `docs/proposals/traceability.md`, in
-`discipline tasks list` order (build-workflow/01 is built). Then the review loop over what they changed,
-`make check`, commit, and a comprehensive README rewrite with a new opening.
+0.6.0 is complete and committed: build workflow and traceability (a0aac97), the README rewrite. Next:
+the maintainer pushes and tags v0.6.0. Then process their answers to docs/assumptions/build-workflow.md
+A1 and traceability.md A3 when ticked (/discipline:answers), and the follow-ups in .agents/STATUS.md
+(the Stop hook nagging during background steps first).
 
 ## In progress
 
 <!-- The step being worked on now and the files it touches: written before the step starts, set back to
 "nothing" when it is done. A session that finds a step here knows the last one stopped in the middle
 of it, and checks those files for half-done edits before going on. -->
-- Commit of the build workflow and traceability (build commit, trailers); then the README.
+- nothing
 
 ## Goal of this branch
 
@@ -47,6 +47,7 @@ for the "meta improvement", 2026-12-01).
   `make check` passes (189 tests, also on Python 3.10); committed (d5faacc). README rewritten
   and reviewed (1 finding, fixed: the gate rule was stated as a guarantee).
 - **Uncommitted:** nothing.
+- **README rewritten** for 0.6.0 (reviewed: run wf_d5160a2a-7dd, 3 findings, 3 fixed).
 - **Finding (dogfooding):** "a dependency must be done (reviewed) before dependents start" forces a
   review between sequential tasks by one builder; dependency links were dropped for this build.
 - **Open for the maintainer:** docs/assumptions/build-workflow.md A1, traceability.md A3 (built on the

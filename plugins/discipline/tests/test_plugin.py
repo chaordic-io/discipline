@@ -2,7 +2,6 @@
 the texts (no names from the project the method came from, paths and links that resolve, principle
 numbering), the workflow's read-only wiring, the manifests and the skills."""
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -14,7 +13,9 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 REPO = PLUGIN.parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discipline import __version__, init, lenses, plugin, tasks  # noqa: E402
+from test_team import clean_env  # noqa: E402
 
 DISCIPLINE = str(PLUGIN / "bin" / "discipline")
 
@@ -33,7 +34,7 @@ def texts(*suffixes: str) -> list[Path]:
 
 
 def git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=clean_env())
 
 
 class InitTest(unittest.TestCase):
@@ -47,7 +48,7 @@ class InitTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def run_cmd(self, *args: str) -> subprocess.CompletedProcess:
-        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+        env = clean_env()
         return subprocess.run([DISCIPLINE, *args], cwd=self.repo, capture_output=True, text=True, env=env)
 
     def test_every_template_has_a_destination(self) -> None:
@@ -85,7 +86,7 @@ class InitTest(unittest.TestCase):
         for line in init.GITIGNORE:
             self.assertEqual(text.count(line), 1, line)
         r = subprocess.run(["git", "check-ignore", ".claude/review/snapshot.index", ".claude/review/ledger.json"],
-                           cwd=self.repo, capture_output=True, text=True)
+                           cwd=self.repo, capture_output=True, text=True, env=clean_env())
         self.assertEqual(r.stdout.split(), [".claude/review/snapshot.index"])  # the ledger is committed
 
     def test_profile_is_stamped_with_the_version(self) -> None:

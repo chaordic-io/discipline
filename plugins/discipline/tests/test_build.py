@@ -2,7 +2,6 @@
 bringing a worktree's work back as a patch, committing with trailers only through the gate, cleaning
 up; and `discipline assumptions add --json`. Real git repositories, through the `discipline` command."""
 import json
-import os
 import subprocess
 import sys
 import unittest
@@ -12,7 +11,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_tasks import TaskRepo  # noqa: E402
-from test_team import DISCIPLINE  # noqa: E402
+from test_team import DISCIPLINE, clean_env  # noqa: E402
 
 
 class BuildTest(unittest.TestCase):
@@ -144,7 +143,7 @@ class BuildTest(unittest.TestCase):
 
 
     def in_worktree(self, where: Path, *args: str) -> subprocess.CompletedProcess:
-        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+        env = clean_env()
         return subprocess.run([DISCIPLINE, *args], cwd=where, capture_output=True, text=True, env=env)
 
     def build_numbers(self) -> None:
