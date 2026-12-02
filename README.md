@@ -3,11 +3,14 @@
 **A light-weight software factory for Claude Code: accepted proposals go in; tested, reviewed, traceable
 commits come out.**
 
-You plug in the two ends, where requests come from and how code reaches production, and your stack's
-gate. In between, agents work unattended for as long as there is work: they build each step of an
-accepted proposal (a product requirements document with its options and build plan), prove it, have it
-reviewed, and commit it, and they write down every question the proposal didn't settle instead of
-stopping to ask.
+discipline runs the middle of the pipeline. You connect three things it can't know about your project:
+where requests come from (a tracker, or just you), how code reaches production (your CI and
+deployment), and your stack's gate (the one command that lints, tests and scans).
+
+Once those are in place, agents work unattended for as long as there is work. For each step of an
+accepted proposal (a product requirements document with its options and build plan), they build it,
+prove it, have it reviewed and commit it. When the proposal leaves a question open, they write it down
+and carry on instead of stopping to ask.
 
 Designed for:
 

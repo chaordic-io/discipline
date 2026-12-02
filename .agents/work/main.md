@@ -18,7 +18,7 @@ this file. Budget: 80 lines. -->
 
 <!-- The next concrete step, precise enough that a fresh session can start on it without asking. -->
 0.6.0 is complete and committed, including the README opening as a light software factory with design
-goals (approved by the maintainer 2026-12-02). Next: the maintainer pushes main and tags v0.6.0 on HEAD. Then process their answers to docs/assumptions/build-workflow.md
+goals (approved by the maintainer 2026-12-02; the paragraph under the headline clarified after). Next: the maintainer pushes main and tags v0.6.0 on HEAD. Then process their answers to docs/assumptions/build-workflow.md
 A1 and traceability.md A3 when ticked (/discipline:answers), and the follow-ups in .agents/STATUS.md
 (the Stop hook nagging during background steps first).
 
