@@ -1,6 +1,6 @@
 # discipline
 
-**A light software factory for Claude Code: accepted proposals go in; tested, reviewed, traceable
+**A light-weight software factory for Claude Code: accepted proposals go in; tested, reviewed, traceable
 commits come out.**
 
 You plug in the two ends, where requests come from and how code reaches production, and your stack's
