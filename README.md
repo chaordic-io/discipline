@@ -1,21 +1,29 @@
 # discipline
 
-**Queue up the work and let coding agents build it for days. Come back to tested, reviewed code, and a
-short checklist of the calls they made for you.**
+**A light software factory for Claude Code: accepted proposals go in; tested, reviewed, traceable
+commits come out.**
 
-discipline is a Claude Code plugin for people who let agents work unattended. You write a proposal and
-accept it. The agents then:
+You plug in the two ends, where requests come from and how code reaches production, and your stack's
+gate. In between, agents work unattended for as long as there is work: they build each step of an
+accepted proposal (a product requirements document with its options and build plan), prove it, have it
+reviewed, and commit it, and they write down every question the proposal didn't settle instead of
+stopping to ask.
 
-- **build** each step inside the paths it owns, with its tests, and nothing counts as built until the
-  gate passes;
-- **review** what they built with independent agents who try to prove each other wrong, and fix what
-  survives;
-- **keep going** where the spec is silent: they build the option they recommend and write the question
-  down, for you to answer by ticking a box, whenever suits you;
-- **leave a trail**: `discipline trace <file>` leads from any code to its commit, its task, the
-  decisions behind it and your original request.
+Designed for:
 
-It is opinionated about how the work is done, and neutral about your stack.
+- **Nothing unverified.** Work is done only when it is tested, passes one gate, and survives an
+  independent review by agents who try to prove each other wrong.
+- **Engineering principles you write,** enforced by the gate and the reviewers.
+- **Agent autonomy within bounds.** Accepting a proposal is the approval to build all of it; each
+  builder stays inside the paths its task owns.
+- **Ambiguity surfaced, not guessed.** Where the spec is silent, agents build the option they recommend
+  and list the question; you correct it by ticking a box, whenever suits you, without stopping the work.
+- **Resumable from the repository.** A crashed session, or one on another machine, picks up where the
+  last one stopped.
+- **Traceable.** The what, why and how of every line: `discipline trace <file>` leads from the code to
+  its commit, its task, the decisions behind it, its review, and your original request.
+- **Neutral about your stack, and cheap to keep running.** Review is incremental: unchanged code is
+  never reviewed twice.
 
 **Built with discipline.** This repository runs on its own method: its proposals, tasks, questions,
 decisions and review history are all here. Its review of this release found 28 issues: 23 fixed, 3
@@ -121,21 +129,21 @@ The result: agents you can leave working, whose output you can trust and trace b
 ## Where it fits: a light software factory
 
 An AI software factory turns requests into shipped software, with agents doing the building and checks
-that don't take their word for it. discipline provides most of that factory; each project plugs in what
-is specific to its stack and its organisation. It is *light* on purpose: people still approve what gets
-built and answer the questions that matter, just without the agents waiting for them.
+that don't take their word for it. discipline is the middle of that factory. It is *light* on purpose:
+people still approve what gets built and answer the questions that matter, just without the agents
+waiting for them. Each step, and what your project brings to it:
 
 | Step | discipline provides | You plug in |
 |---|---|---|
-| **Intake** | Proposals; accepting one approves the work | Your tracker, if you use one (`tracker:` links a task to it) |
+| **Intake** | Proposals; accepting one approves the work | **Where requests come from:** your tracker, if you use one (`tracker:` links a task to it) |
 | **Specification** | `docs/SPEC.md`, one file per decision, spec rules pinned to tests | Your product's rules |
 | **Planning** | Tasks with owned paths and dependencies; `discipline tasks plan` | How big tasks are; how many build at once |
 | **Building** | The build loop; builders confined to their task's paths | Your stack (`/discipline:stack` helps choose) |
-| **Verification** | `discipline tasks built`; one gate as the definition of done | The gate command, and CI to run it |
+| **Verification** | `discipline tasks built`; one gate as the definition of done | **The gate:** lint, tests, scans for your stack, and CI to run it |
 | **Review** | The review loop, with reviewers chosen for your product | How the code splits into units; lenses of your own |
 | **Your judgement** | Assumption checklists, answered by ticking | Who answers which questions |
 | **Traceability** | `Task:`/`Proposal:` commit trailers; `discipline trace` | Commit per task or per proposal |
-| **Delivery** | Nothing that fails the gate is committed | Deployment and releases |
+| **Delivery** | Nothing that fails the gate is committed | **How code reaches production:** your deployment pipeline |
 
 Not included: hosting or scheduling agents outside Claude Code, choosing your stack, replacing your
 tracker or deployment pipeline, or syncing with a tracker by itself.
