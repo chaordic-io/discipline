@@ -166,6 +166,14 @@ discipline trades some speed for trust, and it's worth being plain about the tra
   minutes. Incremental review keeps this down, but it isn't free. It is likely cheaper over the life of a
   feature: a bug caught in review costs one fix, while one found later costs a fix, the regression it
   causes, and the fix after that, each with the context rebuilt from scratch.
+- **Tokens go into verified work, not volume.** Usage follows the context agents read and the text
+  they write, not how long they run, and discipline keeps both small. Code is never reviewed twice
+  unchanged; changed code is reviewed as a diff. One reviewer applies every lens to a unit, instead of
+  one agent per lens. Reviewers see one unit, not the repository. Handover files have line budgets, and
+  decisions are found by search, not loaded whole. Agents left running around the clock spend much of
+  that time on tests and the gate, which cost no tokens. More tokens per hour is only worth it if it
+  means more verified work per hour. When there is more to build, `build.concurrency` and `maxUnits`
+  trade tokens for speed, and `stopAt` stops a run before it reaches your limits.
 - **You review assumptions after the fact.** Because work doesn't wait, some of what is built rests on a
   recommendation you may overturn, and then that part is rebuilt. The checklist keeps this visible and
   cheap to act on; a question that would be expensive to get wrong waits for you instead.
