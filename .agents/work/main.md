@@ -17,8 +17,9 @@ this file. Budget: 80 lines. -->
 ## Continuation point (start here)
 
 <!-- The next concrete step, precise enough that a fresh session can start on it without asking. -->
-0.6.0 is complete and committed: build workflow and traceability (a0aac97), the README rewrite. Next:
-the maintainer pushes and tags v0.6.0. Then process their answers to docs/assumptions/build-workflow.md
+0.6.0 is committed (HEAD 5dbf7e5). README.md has an uncommitted rewrite of the opening hook and the
+"Where it fits: a light software factory" section (gate passes), awaiting the maintainer's read; commit
+it when they approve. Next: the maintainer pushes and tags v0.6.0 (on the new commit). Then process their answers to docs/assumptions/build-workflow.md
 A1 and traceability.md A3 when ticked (/discipline:answers), and the follow-ups in .agents/STATUS.md
 (the Stop hook nagging during background steps first).
 
@@ -46,7 +47,7 @@ for the "meta improvement", 2026-12-01).
   (wf_32cde5ac-576): 28 findings, 23 fixed, 3 rejected with reasons, 2 built as assumptions;
   `make check` passes (189 tests, also on Python 3.10); committed (d5faacc). README rewritten
   and reviewed (1 finding, fixed: the gate rule was stated as a guarantee).
-- **Uncommitted:** nothing.
+- **Uncommitted:** README.md, new opening hook and simpler factory section (2026-12-02).
 - **README rewritten** for 0.6.0 (reviewed: run wf_d5160a2a-7dd, 3 findings, 3 fixed).
 - **Finding (dogfooding):** "a dependency must be done (reviewed) before dependents start" forces a
   review between sequential tasks by one builder; dependency links were dropped for this build.
