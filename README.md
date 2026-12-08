@@ -125,7 +125,7 @@ discipline packages that discipline, so you install it once and apply it to any 
   keeps being refuted, a kind of finding that keeps coming back, a spec area whose assumptions keep
   being changed, what each run costs. `discipline report` draws them; `/discipline:retro` turns them
   into a proposal of changes to the project's own review context, lenses, gate and
-  [overlays](#the-feedback-loop), which you accept or not.
+  [overlays](#project-overlays), which you accept or not.
 - **Sessions resume without a briefing.** Status, the continuation point, the queue and the review state
   are small files the plugin's hooks hand to every new session. A crash, a new machine or a new
   teammate picks up where things stopped.
@@ -634,16 +634,18 @@ to `.agents/review-context.md`. Then `discipline lenses apply` and add it to the
 From there it runs like any other lens: its own status column, verifiers, fixes and evidence.
 `--second-opinion` gives its refuted critical/high findings a second verifier, as security and supply
 chain have. A lens can't be named `builder` or after one of the plugin's skills (`working`, `retro`,
-...): its [overlay](#the-feedback-loop) would add to those too. Editing a checklist doesn't re-queue earlier reviews; when its rules really change,
+...): its [overlay](#project-overlays) would add to those too. Editing a checklist doesn't re-queue earlier reviews; when its rules really change,
 `discipline review requeue --lens gdpr --reason "..."` makes the lens due again on every unit, in full.
 
 ## The feedback loop
 
-The repository already records how the method works for it: every finding with its outcome and its
-`kind` (a short slug such as `missing-test`), every run of either loop in `.claude/review/runs.jsonl`
-(agents spawned, minutes, repairs, flakes), tasks, assumptions and their answers, decisions and
-commits. Three parts read those records back, so the method can change where the project shows it
-should:
+Every project teaches the method something: a lens that keeps raising things nobody agrees with, a
+kind of bug the reviewers keep catching that a lint rule could catch for free, a spec area where the
+agents' guesses keep being overturned. The repository already records all of it: every finding with
+its outcome and its `kind` (a short slug such as `missing-test`), every run of either loop in
+`.claude/review/runs.jsonl` (agents spawned, minutes, repairs, flakes), tasks, assumptions and their
+answers, decisions and commits. The feedback loop reads those records back, so the method changes
+where the project shows it should, and only with your approval.
 
 ```mermaid
 flowchart LR
@@ -655,29 +657,63 @@ flowchart LR
     TK --> REC
 ```
 
-- **`discipline retro [--since DATE] [--json]`** computes the signals, deterministically and without a
-  model: the findings funnel per lens (raised, fixed, refuted, rejected) and the lenses that never find
-  anything; kinds of finding that repeat; assumptions confirmed or changed per spec area, and how long
-  answers take; tasks failing verification and repair attempts; verifier flakes; rework (lines that a
-  commit without a `Task:` trailer changed within 14 days of the task's commit that wrote them,
-  `retro.reworkDays` in `.claude/review/project.json`); flow from accepted to built to reviewed; review
-  coverage and its age; and cost per run, per fixed finding and per built task. A signal without
-  enough data says so instead of showing a misleading number.
-- **`discipline report [--since DATE] [--out PATH]`** writes the same as one HTML file,
-  `.claude/report.html` by default (`discipline init` adds it to `.gitignore`): trends over weeks drawn
-  in inline SVG, a coverage grid of units and lenses, and for each signal what it is computed from and
-  the action it points at. No JavaScript and nothing fetched, so it reads offline and can be attached to
-  a pull request.
-- **`/discipline:retro`**, at the end of a proposal or on a schedule with `/loop`, reads the signals,
-  looks at the records behind those worth acting on, and writes a proposal,
-  `docs/proposals/retro-<YYYY-MM-DD>.md`: changes to the project's own files (review-context notes, an
-  overlay, a project lens added or removed, a check moved into the gate, a principle, a lesson, a
-  template), each citing its signal. Accepting it approves the changes, which are then built as its
-  tasks; nothing rewrites a prompt by itself. It never loosens the fixed rules (the gate, tests for
-  everything, the bar for blocking questions). A lesson that would hold in any project is drafted as an
-  issue text for you to send upstream, or not.
+### Retro: what the records say
 
-**Project overlays.** `.agents/overlays/<name>.md` adds the project's own text to the plugin's without
+`discipline retro [--since DATE] [--json]` computes the method's signals from the records. No model is
+involved, so it costs no tokens and gives the same answer every time. Each signal says what it is
+computed from and what it points at:
+
+| Signal | The question it answers | When it says act |
+|---|---|---|
+| **Findings funnel per lens** | Which reviewers earn their keep? | Many findings refuted: a noisy lens. Nothing found in a long time: one you may not need. |
+| **Repeated kinds of finding** | What do reviewers keep catching? | The same kind again and again: move the check into the gate, where it is cheaper and never misses. |
+| **Assumptions confirmed vs changed** | Where are the agents' guesses wrong, and how long do answers take? | An area whose answers are often changed: the spec has a gap there. |
+| **Tasks failing verification** | Do tasks pass `tasks built` first time? | Many repairs: tasks too big, or acceptance unclear. |
+| **Verifier and step flakes** | Do agents return nothing? | Repeated flakes on one lens: its prompt confuses the model. |
+| **Rework of agents' lines** | What did people change soon after an agent's commit? | Lines a commit without a `Task:` trailer changed within 14 days (`retro.reworkDays`): what the whole process missed. |
+| **Flow** | How long from accepted to built to reviewed? | Review lagging behind building. |
+| **Review coverage** | Which units and lenses are stale, and for how long? | Where the risk is now. |
+| **Cost** | Agents and minutes per run, per fixed finding, per built task. | What a change costs, and whether it is getting cheaper. |
+
+A signal without enough data says so instead of showing a misleading number. `--since` narrows it to
+a period (since the last retro, say), and `--json` is what the report and `/discipline:retro` read.
+
+### The report: the same signals, drawn
+
+`discipline report [--since DATE] [--out PATH]` writes the signals as one HTML file,
+`.claude/report.html` by default (`discipline init` adds it to `.gitignore`): trends over weeks, the
+findings funnel, a grid of units and lenses coloured by how current their review is, and the cost per
+run and per change. Each section names what it is computed from and the action it points at, so a
+chart is never just decoration.
+
+It is a single file with inline SVG: no JavaScript, nothing fetched, nothing leaves your machine. Open
+it in a browser, attach it to a pull request or a release, or have CI publish it as a build artifact.
+It suits a weekly look at how the method is doing, or a conversation with your team about whether the
+review is worth what it costs.
+
+### `/discipline:retro`: changes you accept
+
+`/discipline:retro` turns the signals into a proposal. Run it at the end of a proposal, when you want
+to know how the method is working for the project, or on a schedule with `/loop`. It reads `discipline
+retro --json` (since the last retro), looks at the records behind the signals worth acting on, checks
+what earlier decisions turned down, and writes `docs/proposals/retro-<YYYY-MM-DD>.md`. Each change cites
+the signal behind it, for example:
+
+- the tests lens raised `missing-test` nine times: a coverage threshold in the gate instead;
+- the architecture lens's findings were refuted half the time, all over one intentional pattern: a
+  note in the review context, so reviewers stop raising it;
+- answers in the billing area were changed four times out of five: a spec section to write;
+- builders needed a repair on most tasks: a builder overlay asking for smaller steps.
+
+Accepting the proposal approves the changes, and they are built as its tasks like any other work.
+Nothing rewrites a prompt by itself, and the retro never loosens the fixed rules (the gate, tests for
+everything, the bar for blocking questions). It changes only the project's own files: review context,
+overlays, project lenses, the gate, `.agents/ENGINEERING.md`, `.agents/WORKING.md`, templates. A lesson
+that would hold in any project is drafted as an issue text for you to send upstream, or not.
+
+### Project overlays
+
+`.agents/overlays/<name>.md` adds the project's own text to the plugin's without
 forking it. Named after a lens, it follows that lens's checklist (`discipline review checklist <lens>`
 prints it under "This project", which is how reviewers read it); named `builder`, it follows the brief
 every builder gets; named after a skill (`working`, `answers`, ...), the skill reads it at its end.
