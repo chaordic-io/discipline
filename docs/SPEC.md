@@ -56,6 +56,21 @@ the rule; the gate fails on a rule no test names. -->
 
 The gate, the slow suites and the review loop (see CLAUDE.md and /discipline:working).
 
+### 6.1 The feedback loop
+
+The method reads its own records back, so it can change where a project shows it should
+(docs/proposals/feedback-loop.md; decision
+docs/decisions/2026-12-08-feedback-loop-overlays-in-this-release-evals-separate.md). Four parts, each
+below: the loops **record** a finding's kind and each run; **`discipline retro`** computes the signals
+from the records; **`discipline report`** draws them; the **retro skill**
+([`skills/retro/SKILL.md`](../plugins/discipline/skills/retro/SKILL.md), `/discipline:retro`) turns them
+into a proposal of changes to the project's own files, among them **overlays**, the project's own text
+on top of the plugin's checklists, builder brief and skills. Eval sets built from the review history
+are not part of it (a later proposal). `discipline init` adds `.claude/report.html` to `.gitignore`;
+the method's guides point to the retro at the end of a proposal
+([`skills/working/SKILL.md`](../plugins/discipline/skills/working/SKILL.md), "Tasks and the queue") and
+keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline/skills/upgrade/SKILL.md)).
+
 **What the loops record** (docs/proposals/feedback-loop.md §3, "Recording"):
 - Every review finding has a `kind`: a short kebab-case slug the reviewer chooses (at most 40
   characters), with suggestions in each lens checklist, so repeats can be counted. Whether it is a defect
@@ -107,6 +122,56 @@ one with too little data says that above its charts. It prints, follows the read
 setting (`prefers-color-scheme`), and every chart is an image named by its SVG title, with the values
 written next to the bars or in a table. Record text (lens names, kinds, task ids) is escaped, never
 markup. `--since` is as for `retro`; a date that isn't one exits 2, an output it can't write exits 1.
+`discipline init` adds `.claude/report.html` to `.gitignore` (it is regenerated from the committed
+records), under the heading of the block it already writes, so a repository set up with 0.6.0 gets only
+the new line.
+
+**The retro skill: `/discipline:retro`** (docs/proposals/feedback-loop.md §3 and §Q-a 2, 4;
+[`skills/retro/SKILL.md`](../plugins/discipline/skills/retro/SKILL.md), also `discipline doc retro`):
+run at the end of a proposal (/discipline:working says so) or on a schedule with `/loop`. It reads
+`discipline retro --json`, looks at the records behind each signal worth acting on, and writes
+`docs/proposals/retro-<YYYY-MM-DD>.md`, a proposal whose every change cites its signal; accepting it
+approves the changes, which are built as its tasks. It writes nothing else. A change may touch only the
+project's own files (review context, overlays, project lenses and the profile's `overrides`, the gate,
+`.agents/ENGINEERING.md`, `.agents/WORKING.md`, templates in `docs/`), never the plugin's, and never
+loosens the fixed rules: the gate rule, tests for everything, the bar for blocking questions. A lesson
+that would hold in any project is drafted in the proposal as an issue text for the maintainers; the
+skill never sends it. Conventions built
+(assumed 2026-12-08, not confirmed; docs/assumptions/feedback-loop.md#a22; docs/assumptions/feedback-loop.md#a23; docs/assumptions/feedback-loop.md#a24; docs/assumptions/feedback-loop.md#a25; docs/assumptions/feedback-loop.md#a26; docs/assumptions/feedback-loop.md#a27):
+no signal worth acting on means no proposal; an unanswered earlier retro proposal is updated rather
+than a second one written; the period is since the last retro proposal's date; signals with too little
+data drive no change; the model may invoke the skill; what is worth acting on is judged from the
+skill's table of typical triggers, not fixed thresholds.
+
+**Project overlays: `.agents/overlays/<name>.md`** (docs/proposals/feedback-loop.md §3 and §Q-a 1;
+`plugins/discipline/src/discipline/overlays.py`; decision
+docs/decisions/2026-12-08-the-builder-overlay-rides-in-the-plan-s-brief.md): a project's own text on top
+of the plugin's, without forking it. `<name>` is a lens (built-in, or one of the profile's
+`customLenses`, whether the profile turns it on or not), `builder`, or one of the plugin's skills
+(a folder of `skills/` with a `SKILL.md`).
+- A lens overlay: `discipline review checklist <lens>` prints the checklist, then the overlay under
+  "## This project", which is how reviewers read it.
+- `builder`: `discipline build plan` adds it to each task's `brief` (what the build workflow hands the
+  builder, the repair builder too), and `discipline build prepare` returns the same brief.
+- A skill: every skill's last line tells the agent to read `.agents/overlays/<skill>.md` if it exists
+  and apply it on top.
+- Overlays only add; they never remove or replace the plugin's text. Under "## This project" comes one
+  line naming the file and saying the fixed rules (the gate, tests for everything, the bar for blocking
+  questions) win over it, then its text without front matter; an empty overlay adds nothing.
+- `discipline overlays [--json]` lists them with what each adds to. `discipline check` fails on an
+  overlay named after no lens, `builder` or skill, or that isn't UTF-8 text, and warns on one over 60
+  lines. Only `*.md` files count; other files in the folder are ignored.
+- A custom lens may not be named `builder` or after a plugin skill (its overlay would add to both):
+  the profile fails validation, and so `discipline check`, with the reserved names listed. Such names
+  were valid in 0.6.0; `CHANGELOG.md` (0.7.0) says how to rename one.
+- They are the project's: `/discipline:upgrade` never edits, moves or deletes them, and
+  `/discipline:retro` proposes them like any other change. A project's own lessons and principles go in
+  `.agents/WORKING.md` and `.agents/ENGINEERING.md`; an overlay of the `working` or `engineering` skill
+  only adds to that skill's procedure.
+Conventions built
+(assumed 2026-12-08, not confirmed; docs/assumptions/feedback-loop.md#a28; docs/assumptions/feedback-loop.md#a29; docs/assumptions/feedback-loop.md#a30; docs/assumptions/feedback-loop.md#a31):
+where the builder overlay enters the brief, the line under the heading, which names are valid and which
+files count, and how overlays and `.agents/WORKING.md` divide the work.
 
 ## 7. Phases
 

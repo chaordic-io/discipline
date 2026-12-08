@@ -121,6 +121,11 @@ discipline packages that discipline, so you install it once and apply it to any 
   decided), tasks, assumptions and answers, review findings with their scenario and verdict, and commits
   with their trailers live in the repository and point at each other. `discipline trace` and
   `discipline review evidence` turn them into a report for a pull request or an audit.
+- **A method that adapts to the project.** The same records are read back as signals: a lens that
+  keeps being refuted, a kind of finding that keeps coming back, a spec area whose assumptions keep
+  being changed, what each run costs. `discipline report` draws them; `/discipline:retro` turns them
+  into a proposal of changes to the project's own review context, lenses, gate and
+  [overlays](#the-feedback-loop), which you accept or not.
 - **Sessions resume without a briefing.** Status, the continuation point, the queue and the review state
   are small files the plugin's hooks hand to every new session. A crash, a new machine or a new
   teammate picks up where things stopped.
@@ -146,6 +151,7 @@ waiting for them. Each step, and what your project brings to it:
 | **Review** | The review loop, with reviewers chosen for your product | How the code splits into units; lenses of your own |
 | **Your judgement** | Assumption checklists, answered by ticking | Who answers which questions |
 | **Traceability** | `Task:`/`Proposal:` commit trailers; `discipline trace` | Commit per task or per proposal |
+| **Improvement** | Signals from the records (`discipline retro`, `discipline report`); `/discipline:retro` proposes changes to the method | Which changes to accept; overlays with your own checklist, brief and skill text |
 | **Delivery** | Nothing that fails the gate is committed | **How code reaches production:** your deployment pipeline |
 
 Not included: hosting or scheduling agents outside Claude Code, choosing your stack, replacing your
@@ -163,7 +169,9 @@ discipline trades some speed for trust, and it's worth being plain about the tra
   re-reviewers; the build loop adds a builder per task and runs the review after each round. As an
   illustration (this repository, not a benchmark): reviewing a release's changes across six units took
   17 agent calls and about 18 minutes; a later run over one changed unit took 7 calls and under three
-  minutes. Incremental review keeps this down, but it isn't free. It is likely cheaper over the life of a
+  minutes. Incremental review keeps this down, but it isn't free. Each run of either loop logs the
+  agents it spawned and its minutes, and `discipline report` shows them per run, per fixed finding and
+  per built task. It is likely cheaper over the life of a
   feature: a bug caught in review costs one fix, while one found later costs a fix, the regression it
   causes, and the fix after that, each with the context rebuilt from scratch.
 - **Tokens go into verified work, not volume.** Usage follows the context agents read and the text
@@ -189,7 +197,7 @@ process than the work needs.
 [The way of working](#the-way-of-working) · [Tasks and the build loop](#tasks-and-the-build-loop) ·
 [Assumptions](#assumptions-answered-by-ticking) · [Traceability](#traceability) ·
 [The review loop](#the-review-loop) · [Reviewers](#reviewers-chosen-by-the-product) ·
-[Principles](#engineering-principles-and-stack-criteria) · [Handover files](#handover-files) ·
+[The feedback loop](#the-feedback-loop) · [Principles](#engineering-principles-and-stack-criteria) · [Handover files](#handover-files) ·
 [Working as a team](#working-as-a-team) · [The gate](#the-gate) ·
 [The `discipline` command](#the-discipline-command) · [This repository](#this-repository)
 
@@ -260,7 +268,7 @@ involved.
 flowchart LR
     subgraph P["discipline plugin (versioned)"]
         direction TB
-        SK["Skills<br/>bootstrap · upgrade · working<br/>answers · engineering · stack"]
+        SK["Skills<br/>bootstrap · upgrade · working<br/>answers · engineering · stack · retro"]
         WF["Workflows<br/>build-loop · review-loop"]
         AG["Agents<br/>11 lens checklists ·<br/>review-reader · builder"]
         HK["Hooks<br/>guard · session start · stop"]
@@ -269,9 +277,9 @@ flowchart LR
     subgraph R["Your repository (project-owned)"]
         direction TB
         CM["CLAUDE.md<br/>binding rules"]
-        AGS[".agents/<br/>profile · STATUS · work files<br/>USER · WORKING · review-context"]
+        AGS[".agents/<br/>profile · STATUS · work files<br/>USER · WORKING · review-context<br/>overlays"]
         DOC["docs/<br/>SPEC · decisions · proposals<br/>tasks · assumptions"]
-        RV[".claude/review/<br/>units · project · ledger"]
+        RV[".claude/review/<br/>units · project · ledger<br/>history · runs"]
     end
     subgraph C["CI (no Claude)"]
         G["gate: lint, tests, …<br/>+ discipline check"]
@@ -291,6 +299,7 @@ flowchart LR
 | `/discipline:upgrade` | Move a repository to a newer plugin version. |
 | `/discipline:working` | The way of working (below), including tasks, the build loop and assumptions. |
 | `/discipline:answers` | Process the assumptions people answered: decisions, spec, tasks. |
+| `/discipline:retro` | Read the method's signals and propose changes to the project's own files, each citing its signal. |
 | `/discipline:engineering` | The engineering principles E1–E10. |
 | `/discipline:stack` | Choosing a stack: criteria S1–S7, shapes by product kind, capability checklist, examples. |
 | `/discipline:build-loop` | The build workflow: plan → build → verify → assumptions → review → commit, until nothing is ready. |
@@ -298,7 +307,7 @@ flowchart LR
 | `discipline:*-reviewer` agents | One generic checklist per lens; usable by hand too ("use discipline:security-auditor on the auth package"). |
 | `discipline:review-reader` | The read-only agent the review loop runs reviewers and verifiers in; the hook blocks its writes. |
 | `discipline:builder` | The build loop's builder; the hook keeps its edits inside its task's paths. |
-| `discipline` | The command line tool: the gate's checks, tasks, assumptions, decisions, tracing, and the loops' bookkeeping. |
+| `discipline` | The command line tool: the gate's checks, tasks, assumptions, decisions, tracing, the signals and the report, and the loops' bookkeeping. |
 
 ## The way of working
 
@@ -624,8 +633,59 @@ it also works by hand as an agent), declares the lens in the profile's `customLe
 to `.agents/review-context.md`. Then `discipline lenses apply` and add it to the units where it applies.
 From there it runs like any other lens: its own status column, verifiers, fixes and evidence.
 `--second-opinion` gives its refuted critical/high findings a second verifier, as security and supply
-chain have. Editing a checklist doesn't re-queue earlier reviews; when its rules really change,
+chain have. A lens can't be named `builder` or after one of the plugin's skills (`working`, `retro`,
+...): its [overlay](#the-feedback-loop) would add to those too. Editing a checklist doesn't re-queue earlier reviews; when its rules really change,
 `discipline review requeue --lens gdpr --reason "..."` makes the lens due again on every unit, in full.
+
+## The feedback loop
+
+The repository already records how the method works for it: every finding with its outcome and its
+`kind` (a short slug such as `missing-test`), every run of either loop in `.claude/review/runs.jsonl`
+(agents spawned, minutes, repairs, flakes), tasks, assumptions and their answers, decisions and
+commits. Three parts read those records back, so the method can change where the project shows it
+should:
+
+```mermaid
+flowchart LR
+    REC["Records<br/>history · ledger · runs<br/>tasks · assumptions · git"] --> RT["discipline retro<br/>signals, no model"]
+    RT --> RP["discipline report<br/>.claude/report.html"]
+    RT --> SK["/discipline:retro<br/>a proposal of changes"]
+    SK --> YOU{"You accept?"}
+    YOU -- yes --> TK["Tasks: review context, lenses,<br/>gate, overlays, lessons"]
+    TK --> REC
+```
+
+- **`discipline retro [--since DATE] [--json]`** computes the signals, deterministically and without a
+  model: the findings funnel per lens (raised, fixed, refuted, rejected) and the lenses that never find
+  anything; kinds of finding that repeat; assumptions confirmed or changed per spec area, and how long
+  answers take; tasks failing verification and repair attempts; verifier flakes; rework (lines that a
+  commit without a `Task:` trailer changed within 14 days of the task's commit that wrote them,
+  `retro.reworkDays` in `.claude/review/project.json`); flow from accepted to built to reviewed; review
+  coverage and its age; and cost per run, per fixed finding and per built task. A signal without
+  enough data says so instead of showing a misleading number.
+- **`discipline report [--since DATE] [--out PATH]`** writes the same as one HTML file,
+  `.claude/report.html` by default (`discipline init` adds it to `.gitignore`): trends over weeks drawn
+  in inline SVG, a coverage grid of units and lenses, and for each signal what it is computed from and
+  the action it points at. No JavaScript and nothing fetched, so it reads offline and can be attached to
+  a pull request.
+- **`/discipline:retro`**, at the end of a proposal or on a schedule with `/loop`, reads the signals,
+  looks at the records behind those worth acting on, and writes a proposal,
+  `docs/proposals/retro-<YYYY-MM-DD>.md`: changes to the project's own files (review-context notes, an
+  overlay, a project lens added or removed, a check moved into the gate, a principle, a lesson, a
+  template), each citing its signal. Accepting it approves the changes, which are then built as its
+  tasks; nothing rewrites a prompt by itself. It never loosens the fixed rules (the gate, tests for
+  everything, the bar for blocking questions). A lesson that would hold in any project is drafted as an
+  issue text for you to send upstream, or not.
+
+**Project overlays.** `.agents/overlays/<name>.md` adds the project's own text to the plugin's without
+forking it. Named after a lens, it follows that lens's checklist (`discipline review checklist <lens>`
+prints it under "This project", which is how reviewers read it); named `builder`, it follows the brief
+every builder gets; named after a skill (`working`, `answers`, ...), the skill reads it at its end.
+Overlays only add: where one contradicts a fixed rule, the fixed rule wins. `discipline overlays`
+lists them; the gate fails on one named after no lens, `builder` or skill, and warns on one over 60
+lines. They are the project's: `/discipline:upgrade` leaves them alone. A project's own lessons and
+principles still go in `.agents/WORKING.md` and `.agents/ENGINEERING.md`; an overlay of a skill adds to
+its procedure.
 
 ## Engineering principles and stack criteria
 
@@ -702,6 +762,7 @@ flowchart LR
 | `.agents/USER.md`, `USER.local.md` | The team's roles and shared preferences; each person's own, not committed. |
 | `.agents/WORKING.md` | This project's git policy and lessons: who commits and pushes, per task or per proposal, under the rule that nothing broken is committed. |
 | `.agents/HISTORY.md` | A few lines per entry, added at the end; older entries move to `docs/history.md`. |
+| `.agents/overlays/` | The project's own text added to a lens checklist, the builder's brief or a skill (`discipline overlays`). |
 | `docs/proposals/` | One file per feature: the request in brief, options, questions and answers, build steps, status. |
 | `docs/tasks/` | One file per build step of an accepted proposal: what it owns, depends on and proves, its status; done is worked out from the review ledger. |
 | `docs/assumptions/` | One checklist per proposal: questions built on the recommended option, answered by ticking. |
@@ -736,7 +797,7 @@ gitGraph
 | Where each branch stands, and who works on it | Its own work file, read across branches by `discipline work --list`; no branch edits a shared list. STATUS.md holds only the roadmap and shared questions. |
 | Tasks | One file each; `discipline tasks plan` never starts a task whose paths another task, branch or review run owns. |
 | Decisions | One file each; the index is regenerated (`discipline decisions index`), and the gate checks it. |
-| Review state (ledger, history, trees) and HISTORY.md | Append-only, merged by keeping both sides (`merge=union` in `.gitattributes`, set by `discipline init`). |
+| Review state (ledger, history, trees, runs log) and HISTORY.md | Append-only, merged by keeping both sides (`merge=union` in `.gitattributes`, set by `discipline init`). |
 | Review coverage | Keyed by content, not branch: what was reviewed on a branch stays reviewed after a clean merge; merged content that neither branch had is due again, as a diff. |
 | Spec rule IDs | Two branches can both take "the next" ID; the gate fails on the duplicate, and the second branch renumbers. |
 | Personal preferences | `USER.local.md`, not committed. |
@@ -763,7 +824,8 @@ uvx --from "git+https://github.com/chaordic-io/discipline@v0.6.0#subdirectory=pl
 
 `discipline check` fails when a file belongs to no review unit (or to two), when the units disagree with
 the profile, when a spec rule has no test that names it (if `specRules` is on), when a prompt lacks its
-eval set and facets (if the product calls models), when task files are inconsistent (an unknown status,
+eval set and facets (if the product calls models), when an overlay is named after no lens, `builder` or
+skill, when task files are inconsistent (an unknown status,
 a missing proposal or dependency, a dependency cycle, two building tasks owning the same paths), and when
 a decision's `from:` names a proposal, task or assumption that doesn't exist. It warns, never fails, about what waits for a person or is merely
 untidy: open and answered assumptions, blocked tasks, spec markers that point nowhere, commits without
@@ -776,20 +838,23 @@ trailers, over-budget handover files.
 | `discipline init [DIR] [--survey]` | Copy the templates into a repository (never overwrites) and enable the plugin; `--survey` copies nothing and lists what already exists. |
 | `discipline check` | The gate checks. |
 | `discipline tasks new · list · plan · start · built · set` | Tasks from accepted proposals: create one; every task with its state (`--json` for a tracker); what can start next; mark one building, then built after its checks (records the units the review loop reviews next); block, drop or re-ready one. |
-| `discipline build plan · prepare · integrate · commit · cleanup` | The build loop's bookkeeping: what to build with the settings; a builder's place (in place or a worktree) and guard; bringing a worktree's work back; committing through the gate with trailers; clearing what a dead run left. |
+| `discipline build plan · prepare · integrate · commit · cleanup · record` | The build loop's bookkeeping: what to build with the settings, and each builder's brief (with the `builder` overlay); a builder's place (in place or a worktree) and guard; bringing a worktree's work back; committing through the gate with trailers; clearing what a dead run left; logging the run to `.claude/review/runs.jsonl`. |
 | `discipline assumptions [list] · add · settle` | The checklists in `docs/assumptions/`: what is open, answered, to discuss or unclear; add questions (built on, or `--blocking`; `--json` for several); settle an answer into its decision and, when it asks for a change, a task. |
 | `discipline trace <proposal \| task \| assumption \| file>` | How and why something was built: the request, decisions, tasks, commits, review outcomes and answers (`--json` too). |
 | `discipline decisions new · list · confirm · search · index · check · migrate` | A new decision file (`--from` where it came from, `--supersedes` to replace one); the decisions in force, filtered by kind, who decided, area or spec section; people confirming a decision an agent recorded alone; search decisions, proposals, tasks and answered questions before asking or designing; the index; convert pre-0.5 decisions to front matter. |
-| `discipline review plan · show · checklist · diff · touched · record · mark` | The review loop's bookkeeping (the workflow calls these). |
+| `discipline review plan · show · checklist · diff · touched · record · mark · quota` | The review loop's bookkeeping (the workflow calls these): `checklist` adds the lens's overlay, `record` also logs the run, `quota` reads usage for the guard. |
 | `discipline review requeue --lens L --reason R` | Make reviewed (unit, lens) pairs due again in full, e.g. after a checklist changed. |
 | `discipline review status · open · questions · answer` | Coverage per unit and lens; open findings; the review questions still open (each also listed in `docs/assumptions/`). |
 | `discipline review baseline --reason R` | Accept existing code without reviewing it; from then on only changes are reviewed. |
 | `discipline review evidence [--since DATE]` | The review's evidence as Markdown: coverage with dates, and every finding with its scenario, fix and verifier's reasoning. |
+| `discipline retro [--since DATE] [--json]` | The method's signals from the records: findings per lens, kinds, assumptions, failing tasks, flakes, rework, flow, coverage, cost. |
+| `discipline report [--since DATE] [--out PATH]` | The same signals as one self-contained HTML file with charts (default `.claude/report.html`); no scripts, nothing fetched. |
+| `discipline overlays [--json]` | The project's overlays and what each adds to. |
 | `discipline lenses show · apply · check` | The lenses the profile selects, and why. |
 | `discipline lenses new NAME --why R` | Add a lens of the project's own: its checklist, profile entry and review-context section. |
 | `discipline work [--list]` | This branch's work file, created if missing; or every branch in flight, from git. |
 | `discipline spec-rules` · `ai-evals` · `handover` | The individual checks, with details. |
-| `discipline doc engineering · working · stack · bootstrap · upgrade · answers` | The guides, as text (for subagents and outside Claude Code). |
+| `discipline doc engineering · working · stack · bootstrap · upgrade · answers · retro` | The guides, as text (for subagents and outside Claude Code). |
 
 It acts on the git repository around the current directory. Inside Claude Code the plugin puts it on
 the PATH; elsewhere, run it with `uvx` as above or `uv tool install` it.
@@ -806,7 +871,7 @@ a change run the code being changed: start sessions with `claude --plugin-dir pl
 .claude-plugin/marketplace.json     the chaordic marketplace
 plugins/discipline/
   .claude-plugin/plugin.json        the plugin manifest (version)
-  skills/                           bootstrap (with templates/), upgrade, working, answers, engineering, stack
+  skills/                           bootstrap (with templates/), upgrade, working, answers, engineering, stack, retro
   workflows/                        build-loop.js, review-loop.js
   agents/                           reviewer checklists, review-reader, builder
   hooks/                            the guard; resume on session start, work-file check on stop

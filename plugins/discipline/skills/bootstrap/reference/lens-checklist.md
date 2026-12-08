@@ -16,3 +16,5 @@ Check for:
 2. ADAPT: the next one.
 
 Every finding needs a concrete failure scenario (what happens, to whom, with which input) and a fix. Where the spec, `docs/decisions/` and the proposals don't settle what the code should do, raise a question with options and a recommendation instead of guessing. Severity: ADAPT (what makes a finding critical, high, medium or low through this lens). Cite the engineering principle (E1–E10) or the decision a finding rests on in its title where one applies.
+
+**Kinds:** give each finding a `kind`, a short kebab-case slug for what sort of problem it is, so repeats can be counted. Reuse one of these, or one an earlier finding in the unit uses, wherever it fits: ADAPT: three to eight slugs for the problems this lens finds most, such as `missing-consent`, `undocumented-retention`, `unlogged-access`.

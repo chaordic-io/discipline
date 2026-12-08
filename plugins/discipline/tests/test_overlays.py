@@ -243,10 +243,6 @@ class SkillsTest(unittest.TestCase):
         self.assertTrue(re.search(r"`\.agents/overlays/\{skill\}\.md`", line))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ReservedLensNameTest(unittest.TestCase):
     """A custom lens may not be named `builder` or after a plugin skill: its overlay would also reach the
     builder's brief or the skill."""
@@ -275,3 +271,7 @@ class ReservedLensNameTest(unittest.TestCase):
     def test_skills_and_reserved_names_are_the_overlay_targets_outside_lenses(self):
         self.assertEqual(set(overlays.skills()), lenses.plugin_skills())
         self.assertIn(overlays.BUILDER, lenses.RESERVED)
+
+
+if __name__ == "__main__":
+    unittest.main()

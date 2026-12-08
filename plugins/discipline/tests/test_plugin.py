@@ -14,7 +14,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 REPO = PLUGIN.parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from discipline import __version__, init, lenses, plugin, tasks  # noqa: E402
+from discipline import __version__, init, lenses, overlays, plugin, tasks  # noqa: E402
 from test_team import clean_env  # noqa: E402
 
 DISCIPLINE = str(PLUGIN / "bin" / "discipline")
@@ -25,7 +25,8 @@ SOURCE_NAMES = re.compile(r"Hourmark|hourmark|gethourmark|api/internal|web/src/i
 # Paths in backticks that point into a set-up repository.
 INSTALLED_PATH = re.compile(r"`((?:\.agents|\.claude|docs)/[\w./-]+\.[a-z]+)`")
 # Paths in a set-up repository that the texts mention but that are created later, not by `discipline init`.
-CREATED_LATER = {"docs/history.md", ".claude/settings.json"}
+CREATED_LATER = {"docs/history.md", ".claude/settings.json",
+                 ".claude/report.html"}  # written by `discipline report`, ignored by init
 
 
 def texts(*suffixes: str) -> list[Path]:
@@ -88,6 +89,70 @@ class InitTest(unittest.TestCase):
         r = subprocess.run(["git", "check-ignore", ".claude/review/snapshot.index", ".claude/review/ledger.json"],
                            cwd=self.repo, capture_output=True, text=True, env=clean_env())
         self.assertEqual(r.stdout.split(), [".claude/review/snapshot.index"])  # the ledger is committed
+
+    def test_an_upgraded_gitignore_gets_only_the_report_line(self) -> None:
+        # A repository set up with 0.6.0 has the block without `.claude/report.html` (CHANGELOG 0.7.0,
+        # Migration): init adds that one line and doesn't repeat the heading.
+        old = [line for line in init.GITIGNORE if line != ".claude/report.html"]
+        (self.repo / ".gitignore").write_text("node_modules/\n\n" + "\n".join(old) + "\n")
+        self.assertEqual(init.install(self.repo)["gitignore"], [".claude/report.html"])
+        text = (self.repo / ".gitignore").read_text()
+        self.assertEqual(text.count(init.GITIGNORE[0]), 1)
+        self.assertTrue(text.endswith("\n.claude/report.html\n"))
+
+    def test_the_report_written_by_default_is_ignored_by_git(self) -> None:
+        init.install(self.repo)
+        (self.repo / "README.md").write_text("x\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "set up")
+        r = self.run_cmd("report")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((self.repo / ".claude/report.html").is_file())
+        status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=self.repo,
+                                capture_output=True, text=True, env=clean_env()).stdout
+        self.assertEqual(status, "")  # nothing to commit: the report is regenerated, not shared
+
+    def test_a_custom_lens_named_after_a_skill_fails_until_renamed_as_the_changelog_says(self) -> None:
+        # Names valid in 0.6.0 that 0.7.0 reserves for overlays; the CHANGELOG's migration steps fix it.
+        init.install(self.repo)
+        (self.repo / "src").mkdir()
+        (self.repo / "src/main.txt").write_text("hello\n")
+        profile = json.loads((self.repo / ".agents/profile.json").read_text())
+        profile.update({"product": "A static marketing site", "kinds": ["static-site"], "languages": ["en"],
+                        "interfaces": [], "performance": "minor", "data": "none"})
+        (self.repo / ".agents/profile.json").write_text(json.dumps(profile))
+        self.assertEqual(self.run_cmd("lenses", "apply").returncode, 0)
+        r = self.run_cmd("lenses", "new", "team-working", "--why", "how this team works")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        units_path = self.repo / ".claude/review/units.json"
+        units = json.loads(units_path.read_text())
+        units["lenses"].append("team-working")
+        units["units"][0]["lenses"].append("team-working")
+        units_path.write_text(json.dumps(units))
+        self.assertEqual(self.run_cmd("check").returncode, 0, self.run_cmd("check").stdout)
+        # The same lens as a 0.6.0 profile could have named it: `working`, a skill of the plugin.
+        old = json.loads((self.repo / ".agents/profile.json").read_text())
+        old["customLenses"] = {"working": {**old["customLenses"].pop("team-working"),
+                                           "checklist": ".claude/agents/working-reviewer.md"}}
+        (self.repo / ".agents/profile.json").write_text(json.dumps(old))
+        (self.repo / ".claude/agents/team-working-reviewer.md").rename(self.repo / ".claude/agents/working-reviewer.md")
+        failing = self.run_cmd("check")
+        self.assertNotEqual(failing.returncode, 0)
+        out = failing.stdout + failing.stderr
+        self.assertIn("'working'", out)
+        for name in sorted(set(lenses.RESERVED) | lenses.plugin_skills()):
+            self.assertIn(name, out.split("reserved ones:", 1)[1], name)
+        # The migration: rename the key and the checklist, `discipline lenses apply`, put it back on its units.
+        (self.repo / ".agents/profile.json").write_text(json.dumps(profile | {"customLenses": {
+            "team-working": {**old["customLenses"]["working"], "checklist": ".claude/agents/team-working-reviewer.md"}}}))
+        (self.repo / ".claude/agents/working-reviewer.md").rename(self.repo / ".claude/agents/team-working-reviewer.md")
+        self.assertEqual(self.run_cmd("lenses", "apply").returncode, 0)
+        units = json.loads(units_path.read_text())
+        self.assertIn("team-working", units["lenses"])
+        units["units"][0]["lenses"].append("team-working")
+        units_path.write_text(json.dumps(units))
+        passing = self.run_cmd("check")
+        self.assertEqual(passing.returncode, 0, passing.stdout + passing.stderr)
 
     def test_profile_is_stamped_with_the_version(self) -> None:
         init.install(self.repo)
@@ -299,39 +364,43 @@ class AnswersSkillTest(unittest.TestCase):
         self.assertNotIn("`git diff -- docs/assumptions/`", rule)
 
 
+def cli_subcommands(usage_help: str) -> set[str] | None:
+    """The subcommand choices a command's usage lists (`{plan,show,...}`), or None when it has none."""
+    usage = usage_help.split("\n\n", 1)[0].split()
+    for before, token in zip(["", *usage], usage):
+        choices = re.fullmatch(r"\{([a-z][a-z,-]*)\}", token)
+        if choices and not before.startswith("-"):  # a required `--kind {a,b}` is a flag's choices
+            return set(choices.group(1).split(","))
+    return None
+
+
+def command_span_error(span: str) -> str | None:
+    """Why a `discipline ...` span names a command or flag that doesn't exist, or None when it all does."""
+    words = span.split()
+    command = [w for w in words[1:3] if re.fullmatch(r"[a-z][a-z-]*", w)]
+    top = subprocess.run([DISCIPLINE, *command[:1], "--help"], capture_output=True, text=True)
+    if top.returncode != 0:
+        return f"{span}: no command {command[:1]}: {top.stderr}"
+    choices = cli_subcommands(top.stdout)
+    out = top
+    if len(command) == 2 and choices is not None:  # the second word must be one of its subcommands
+        if command[1] not in choices:
+            return f"{span}: {command[1]!r} is not a subcommand of {command[0]!r} ({sorted(choices)})"
+        out = subprocess.run([DISCIPLINE, *command, "--help"], capture_output=True, text=True)
+        if out.returncode != 0:
+            return f"{span}: {out.stderr}"
+    missing = [flag for flag in re.findall(r"--[a-z][a-z-]*", span) if flag not in out.stdout]
+    return f"{span}: unknown flags {missing}" if missing else None
+
+
 class RetroSkillTest(unittest.TestCase):
     """The retro skill (docs/proposals/feedback-loop.md §3, build step 4): it names only commands and flags
     that exist (prompts are code: E10), and it keeps to what the proposal allows it."""
 
     TEXT = (PLUGIN / "skills" / "retro" / "SKILL.md").read_text()
 
-    @staticmethod
-    def subcommands(usage_help: str) -> set[str] | None:
-        """The subcommand choices a command's usage lists (`{plan,show,...}`), or None when it has none."""
-        usage = usage_help.split("\n\n", 1)[0].split()
-        for before, token in zip(["", *usage], usage):
-            choices = re.fullmatch(r"\{([a-z][a-z,-]*)\}", token)
-            if choices and not before.startswith("-"):  # a required `--kind {a,b}` is a flag's choices
-                return set(choices.group(1).split(","))
-        return None
-
     def span_error(self, span: str) -> str | None:
-        """Why a `discipline ...` span names a command or flag that doesn't exist, or None when it all does."""
-        words = span.split()
-        command = [w for w in words[1:3] if re.fullmatch(r"[a-z][a-z-]*", w)]
-        top = subprocess.run([DISCIPLINE, *command[:1], "--help"], capture_output=True, text=True)
-        if top.returncode != 0:
-            return f"{span}: no command {command[:1]}: {top.stderr}"
-        choices = self.subcommands(top.stdout)
-        out = top
-        if len(command) == 2 and choices is not None:  # the second word must be one of its subcommands
-            if command[1] not in choices:
-                return f"{span}: {command[1]!r} is not a subcommand of {command[0]!r} ({sorted(choices)})"
-            out = subprocess.run([DISCIPLINE, *command, "--help"], capture_output=True, text=True)
-            if out.returncode != 0:
-                return f"{span}: {out.stderr}"
-        missing = [flag for flag in re.findall(r"--[a-z][a-z-]*", span) if flag not in out.stdout]
-        return f"{span}: unknown flags {missing}" if missing else None
+        return command_span_error(span)
 
     def test_every_command_and_flag_it_names_exists(self) -> None:
         spans = re.findall(r"`(discipline [^`]+)`", self.TEXT)
@@ -379,6 +448,113 @@ class RetroSkillTest(unittest.TestCase):
         self.assertIn("The skill never sends it", text)
 
 
+class FeedbackLoopDocsTest(unittest.TestCase):
+    """The docs of the feedback loop (docs/proposals/feedback-loop.md, build step 6) claim only what is
+    built: the README's command table names every command and subcommand, every `discipline ...` it and
+    the 0.7.0 changelog name exists, and the guides point to the retro and leave overlays to the project."""
+
+    README = (REPO / "README.md").read_text()
+    CHANGELOG = (REPO / "CHANGELOG.md").read_text()
+
+    def section(self, text: str, heading: str) -> str:
+        start = text.index(f"\n{heading}\n")
+        end = text.find("\n## ", start + len(heading) + 2)
+        return text[start:end if end != -1 else len(text)]
+
+    def release(self) -> str:
+        """The 0.7.0 release notes, found by version so the heading's status or date can change."""
+        headings = re.findall(r"^## 0\.7\.0\b.*$", self.CHANGELOG, re.MULTILINE)
+        self.assertEqual(len(headings), 1, "the CHANGELOG has one 0.7.0 heading")
+        return self.section(self.CHANGELOG, headings[0])
+
+    def test_the_command_table_names_every_command_and_subcommand(self) -> None:
+        from discipline import cli  # noqa: PLC0415
+        table = self.section(self.README, "## The `discipline` command")
+        firsts = [row.split(" | ", 1)[0] for row in table.splitlines() if row.startswith("| `discipline")]
+        for name in cli.COMMANDS:
+            rows = " ".join(f for f in firsts if re.search(rf"`discipline {re.escape(name)}\b", f)
+                            or re.search(rf"`{re.escape(name)}`", f))
+            self.assertTrue(rows, f"the README's command table has no row for `discipline {name}`")
+            usage = subprocess.run([DISCIPLINE, name, "--help"], capture_output=True, text=True).stdout
+            for sub in sorted(cli_subcommands(usage) or ()):
+                self.assertRegex(rows, rf"(?<![\w-]){re.escape(sub)}(?![\w-])", f"`discipline {name} {sub}`")
+
+    def test_every_skill_is_in_the_parts_table_and_the_layout(self) -> None:
+        layout = next(l for l in self.README.splitlines() if l.strip().startswith("skills/"))
+        for skill in sorted(lenses.plugin_skills()):
+            self.assertIn(f"| `/discipline:{skill}` |", self.README, skill)
+            self.assertIn(skill, layout, skill)
+
+    def test_every_command_and_flag_the_readme_and_the_release_name_exists(self) -> None:
+        spans = re.findall(r"`(discipline [^`]+)`", self.README + self.release())
+        self.assertGreater(len(spans), 40)
+        for span in sorted(set(spans)):
+            self.assertIsNone(command_span_error(span))
+
+    def test_the_feedback_loop_is_described_where_it_belongs(self) -> None:
+        loop = " ".join(self.section(self.README, "## The feedback loop").split())
+        for claim in ("`discipline retro [--since DATE] [--json]`", "`discipline report [--since DATE] [--out PATH]`",
+                      "`/discipline:retro`", "`.agents/overlays/<name>.md`", "`discipline overlays`",
+                      "`/discipline:upgrade` leaves them alone", "`.claude/report.html`"):
+            self.assertIn(claim, loop)
+        self.assertIn("| **Improvement** |", self.README)  # the software factory table
+        self.assertIn(f"{overlays.MAX_LINES} lines", loop)
+        self.assertIn("docs/proposals/retro-<YYYY-MM-DD>.md", loop)
+        self.assertIn("docs/proposals/retro-<YYYY-MM-DD>.md", (PLUGIN / "skills/retro/SKILL.md").read_text())
+
+    def test_the_release_notes_migrate_what_changed(self) -> None:
+        notes = " ".join(self.release().split())
+        migration = notes.split("### Migration", 1)[1]
+        for needed in ("`kind`", "`type`", "`.claude/report.html`", "`.gitignore`",
+                       "`.claude/review/runs.jsonl merge=union`", "`.agents/overlays/<name>.md`"):
+            self.assertIn(needed, notes, needed)
+        # The reserved lens names: every one listed, and how to rename a lens that has one.
+        reserved = migration.split("Reserved lens names", 1)[1]
+        for name in sorted(set(lenses.RESERVED) | lenses.plugin_skills()):
+            self.assertIn(f"`{name}`", reserved, name)
+        for step in ("`.agents/profile.json`", "`overrides.add`", "`.claude/review/units.json`",
+                     "`discipline lenses apply`", "reviewed afresh"):
+            self.assertIn(step, reserved, step)
+
+    def test_the_guides_point_to_the_retro_and_leave_overlays_to_the_project(self) -> None:
+        working = " ".join((PLUGIN / "skills/working/SKILL.md").read_text().split())
+        end_of_proposal = working.split("set the proposal's status to `built`", 1)[1][:400]
+        self.assertIn("`/discipline:retro`", end_of_proposal)
+        self.assertIn("`discipline doc retro`", end_of_proposal)
+        upgrade = " ".join((PLUGIN / "skills/upgrade/SKILL.md").read_text().split())
+        self.assertIn("never edit, move or delete anything in `.agents/overlays/`", upgrade)
+        self.assertIn(".claude/report.html", init.GITIGNORE)
+
+    def test_the_union_merged_review_state_names_the_runs_log_everywhere(self) -> None:
+        self.assertIn(".claude/review/runs.jsonl merge=union", init.GITATTRIBUTES)
+        template = (PLUGIN / "skills/bootstrap/templates/CLAUDE.template.md").read_text()
+        self.assertIn("The ledger, history, trees and runs log in `.claude/review/` are committed", template)
+        working = " ".join((PLUGIN / "skills/working/SKILL.md").read_text().split())
+        self.assertIn("ledger, history, trees and runs log, `.agents/HISTORY.md`) are merged by keeping", working)
+        self.assertIn("runs log", self.section(self.CHANGELOG, "### Migration").split("CLAUDE.md", 1)[1][:300])
+
+    def test_the_versioning_header_allows_the_breaking_notes_of_a_0x_minor_release(self) -> None:
+        header = " ".join(self.CHANGELOG.split("\n## ", 1)[0].split())
+        self.assertIn("before 1.0, a minor release may need migration steps", header)
+        self.assertNotIn("a minor release adds without breaking, a major one", header)
+
+    def test_the_kinds_note_does_not_claim_custom_lenses_need_it_to_be_counted(self) -> None:
+        notes = " ".join(self.release().split())
+        self.assertNotIn("to have their findings counted by kind", notes)
+        self.assertIn("their findings get a kind too", notes)
+        workflow = (PLUGIN / "workflows/review-loop.js").read_text()
+        self.assertRegex(workflow, r"required:\s*\[[^\]]*['\"]kind['\"]")
+
+    def test_the_custom_lens_template_suggests_kinds_like_the_built_in_checklists(self) -> None:
+        text = (PLUGIN / "skills" / "bootstrap" / "reference" / "lens-checklist.md").read_text()
+        lines = [l for l in text.splitlines() if l.startswith("**Kinds:**")]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("wherever it fits:", lines[0])
+        self.assertIn("ADAPT", lines[0].split("wherever it fits:", 1)[1])
+        for k in re.findall(r"`([^`]+)`", lines[0].split("wherever it fits:", 1)[1]):
+            self.assertRegex(k, r"^[a-z0-9]+(-[a-z0-9]+)*$", k)
+
+
 class CliTest(unittest.TestCase):
     """The dispatcher: every command it names exists, and its help text names every command and subcommand."""
 
@@ -400,11 +576,11 @@ class CliTest(unittest.TestCase):
         from discipline import cli  # noqa: PLC0415
         for name in cli.COMMANDS:
             out = subprocess.run([DISCIPLINE, name, "--help"], capture_output=True, text=True).stdout
-            m = re.search(r"\{([\w,-]+)\}", out)
-            if not m:
+            subs = cli_subcommands(out)
+            if subs is None:
                 continue
             block = self.help_block(name)
-            for sub in m.group(1).split(","):
+            for sub in sorted(subs):
                 self.assertRegex(block, rf"\b{re.escape(sub)}\b", f"`discipline --help` doesn't name `discipline {name} {sub}`")
 
     def test_dispatch_and_version(self):

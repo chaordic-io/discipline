@@ -164,7 +164,10 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
   a task, run the review loop over what it changed (it picks those units up by itself, as changed),
   then plan the next. A task that depends on another waits until that one is done, not only built, so
   the review loop's fixes never land under work built on top. When every task of a proposal is done,
-  set the proposal's status to `built`.
+  set the proposal's status to `built`, and run the retro (`/discipline:retro`, or
+  `discipline doc retro` outside Claude Code): it reads the method's signals (`discipline retro`) and, where they show
+  something worth changing, writes a proposal of changes to the project's own files for the user to
+  accept or not. It changes nothing else.
 - **Only the review loop fixes findings.** Builders build; the loop's fixer fixes what reviewers found.
   Each change is then either "built for task X" or "fixed for finding Y".
 - **The build loop** (`/discipline:build-loop`) runs all of this unattended: it plans, builds each task
@@ -261,7 +264,7 @@ checkout (separate terminals or panes, e.g. a terminal multiplexer for agents).
   directories into the work file's "Owns", and check `discipline work --list` before starting.
 - **Files that merge by themselves:** decisions are one file each (`docs/decisions/`; regenerate the
   index with `discipline decisions index` after a merge), and the append-only files (the review
-  ledger, history and trees, `.agents/HISTORY.md`) are merged by keeping both sides
+  ledger, history, trees and runs log, `.agents/HISTORY.md`) are merged by keeping both sides
   (`.gitattributes`). Spec rule IDs are the exception: two branches can both take "the next" ID, and
   the gate fails on the duplicate; renumber one on the second branch.
 - **Shared files** (`CLAUDE.md`, the Makefile, CI config, `units.json`, `.agents/STATUS.md`,
@@ -347,7 +350,8 @@ stand. So:
 - Short: what changed, test results with numbers, decisions the user still has to make, next steps.
 - At the end of a proposal: its tasks (`discipline tasks list --proposal <name>`) and its checklist,
   `docs/assumptions/<proposal>.md`, with how many questions are open, so the user can answer them there
-  when it suits them.
+  when it suits them; and the retro's proposal, if it wrote one. `discipline report` draws the same
+  signals as an HTML file (`.claude/report.html`) for the user to read.
 - Asked for status and an estimate: one status line plus a step-by-step table with realistic
   estimates, updated as you go (unless the team's preferences in `.agents/USER.md` say otherwise).
 - State failures and skipped steps plainly. When something is done and verified, say so without hedging.

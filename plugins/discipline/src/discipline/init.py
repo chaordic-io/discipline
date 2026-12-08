@@ -4,9 +4,9 @@ Copies the bootstrap templates into TARGET (default: the current directory): CLA
 .claude/review/ and docs/. Existing files are never overwritten: they are listed as "kept", so you can
 merge by hand. It also enables the discipline plugin for everyone working in the repository, in
 .claude/settings.json (adding keys, never changing ones that are there), adds the review loop's
-per-run scratch files and each person's own .agents/USER.local.md to .gitignore, marks the
-append-only files for git's union merge in .gitattributes (so branches never conflict on them), and
-stamps the version into a new .agents/profile.json. --statusline also installs the usage status line into ~/.claude/ (see the
+per-run scratch files, `discipline report`'s default output and each person's own .agents/USER.local.md
+to .gitignore, marks the append-only files for git's union merge in .gitattributes (so branches never
+conflict on them), and stamps the version into a new .agents/profile.json. --statusline also installs the usage status line into ~/.claude/ (see the
 usage guard in /discipline:bootstrap). At the end it lists every file that still has ADAPT markers or
 <PROJECT> placeholders to fill in.
 
@@ -42,8 +42,10 @@ HOME_FILES = {"home/statusline-usage.sh": ".claude/statusline-usage.sh"}
 EMPTY_DIRS = [".claude/review"]
 MARKERS = ("ADAPT", "<PROJECT>")
 
-# Per-run files of the review loop: the ledger, history and trees are committed (shared review state);
-# these are scratch files of a single run and are never committed.
+# Per-run files of the review loop: the ledger, history, trees and runs log are committed (shared review state);
+# these are scratch files of a single run and are never committed. Nor is `discipline report`'s default
+# output, which is regenerated from the committed records. The heading stays as it was in 0.6.0, so
+# running init again in an upgraded repository adds only the new line, not a second heading.
 GITIGNORE = [
     "# discipline: per-run review-loop files (ledger, history and trees are committed); personal preferences",
     ".claude/review/run.json",
@@ -51,6 +53,7 @@ GITIGNORE = [
     ".claude/review/outcomes.tmp.json",
     ".claude/build/",
     ".agents/USER.local.md",
+    ".claude/report.html",
 ]
 # Append-only files that branches add to: git's built-in union merge keeps both sides' lines, so
 # merging two branches never conflicts on them. The decision index is regenerated after a merge.

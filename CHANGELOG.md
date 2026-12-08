@@ -2,10 +2,47 @@
 
 Each release lists what changed and, under **Migration**, what a repository set up with the previous
 version has to do (`/discipline:upgrade` walks through it). Versions follow semantic versioning:
-a minor release adds without breaking, a major one needs migration steps.
+before 1.0, a minor release may need migration steps, listed under **Migration**; from 1.0 on, a minor
+release adds without breaking and only a major one needs migration steps.
 
-## Unreleased
+## 0.7.0 (unreleased)
 
+The release that closes the feedback loop: what the repository already records about the method is
+read back as signals, drawn in a report, and turned into a proposal of changes to the project's own
+review context, lenses, gate and overlays (docs/proposals/feedback-loop.md).
+
+- **Findings carry a `kind`**, a short kebab-case slug the reviewer chooses (`missing-test`,
+  `unvalidated-input`, ...), so repeats can be counted; each lens checklist suggests a few, and so does
+  the template `discipline lenses new` writes. Whether a finding is a defect or a question moves from
+  `kind` to a new field, `type`. `discipline review show` prints the kind after the lens.
+- **A runs log, `.claude/review/runs.jsonl`.** Each run of either loop appends one line: when it ran,
+  the agents it spawned, its units or tasks, repairs and flakes. `discipline review record` writes the
+  review loop's; the new `discipline build record FILE` writes the build loop's, as the build workflow's
+  last step.
+- **`discipline retro [--since DATE] [--json]`**: the method's signals, computed from the history,
+  ledger, runs log, tasks, assumption checklists, proposals and git, never by a model: the findings
+  funnel per lens, repeated kinds, assumptions confirmed or changed per area, tasks failing
+  verification, verifier flakes, rework, flow, review coverage and cost. A signal with too little data
+  says so. Rework counts lines a commit without a `Task:` trailer changed within `retro.reworkDays`
+  (`.claude/review/project.json`, default 14) of the task's commit that wrote them.
+- **`discipline report [--since DATE] [--out PATH]`**: the same signals as one self-contained HTML file,
+  `.claude/report.html` by default, with charts in inline SVG, no JavaScript and nothing fetched, so it
+  reads offline and can be attached to a pull request.
+- **`/discipline:retro`** (also `discipline doc retro`): reads the signals and writes
+  `docs/proposals/retro-<YYYY-MM-DD>.md`, a proposal of changes to the project's own files, each citing
+  its signal; accepting it approves them. It never loosens the fixed rules, and drafts lessons that hold
+  in any project as an issue text it never sends. `/discipline:working` suggests it at the end of a
+  proposal.
+- **Project overlays, `.agents/overlays/<name>.md`**: the project's own text on top of a built-in lens
+  checklist (`discipline review checklist` prints it under "This project"), the builder's brief
+  (`builder`: `discipline build plan` and `prepare` add it) or a skill (every skill now ends by reading
+  its overlay). Overlays only add; the fixed rules win over them. `discipline overlays [--json]` lists
+  them; `discipline check` fails on one named after no lens, `builder` or skill, and warns on one over
+  60 lines.
+- **Reserved lens names.** A custom lens can't be named `builder` or after a plugin skill, since its
+  overlay would add to both: `discipline check` fails on such a profile.
+- **`discipline init`** adds `.claude/report.html` to `.gitignore` and marks `.claude/review/runs.jsonl`
+  for git's union merge in `.gitattributes`.
 - **Proposals summarise the request** instead of quoting it whole. The template's "Request (verbatim)"
   becomes "Request": what was asked and why, who asked and when, quoting the user only where their
   words settle the scope or a choice; accepting the proposal confirms that reading. `discipline trace`
@@ -22,10 +59,44 @@ a minor release adds without breaking, a major one needs migration steps.
 
 ### Migration
 
-Nothing has to change: existing proposals keep their "Request (verbatim)" sections. To use the new
-section in new proposals, replace it in your `docs/proposals/TEMPLATE.md` with the template's.
-Tasks built before this release have no `built-tree:`; their commit keeps only new files under their
-paths and the records above, so commit a new `docs/` file such a task wrote yourself.
+- **Run `discipline init` once** (it never overwrites): it adds `.claude/report.html` to `.gitignore`
+  (under the existing discipline block's heading, which is not repeated) and
+  `.claude/review/runs.jsonl merge=union` to `.gitattributes`, so two branches' runs logs merge by
+  keeping both sides, like the history. Commit both files. Merge the changed `CLAUDE.md` template
+  line by hand: the review loop's committed state, merged by keeping both sides, now names the runs
+  log too ("The ledger, history, trees and runs log in `.claude/review/` ...").
+- **Finding kinds: nothing has to change.** History rows written before this release have no `kind`
+  and are counted as `unknown`; an open question recorded as `kind: "question"` without a `type` is
+  still read as a question of unknown kind. Your own lens
+  checklists (`customLenses`) keep working, and their findings get a kind too; to have reviewers reuse
+  the same slugs, so repeats are counted together, add a line like the built-in ones: `**Kinds:** give each finding a kind, ... wherever it fits:` followed by a few slugs
+  in backticks (see the plugin's `skills/bootstrap/reference/lens-checklist.md`).
+- **The runs log starts empty.** Cost and flake signals count only runs from this release on; earlier
+  fixed findings and built tasks are not divided by runs that weren't logged.
+- **Overlays are optional and the project's.** Nothing is created; add `.agents/overlays/<name>.md`
+  when the project needs its own text on a checklist, the builder's brief or a skill (a retro may
+  propose one). `/discipline:upgrade` never edits, moves or deletes them. A project's lessons and
+  principles stay in `.agents/WORKING.md` and `.agents/ENGINEERING.md`.
+- **Reserved lens names (breaking for some profiles).** `discipline check` now fails a profile whose
+  `customLenses` has a lens named `builder` or after a plugin skill: `answers`, `bootstrap`,
+  `engineering`, `retro`, `stack`, `upgrade`, `working` (the error lists them all). These names were
+  valid in 0.6.0. To rename such a lens, say `working` to `team-working`:
+  1. in `.agents/profile.json`, rename its key in `customLenses` and, if it is there, in
+     `overrides.add` or `overrides.remove`;
+  2. if its checklist file is named after it (`.claude/agents/working-reviewer.md`), rename the file,
+     its `name:` front matter, and the `checklist` path in the profile entry; rename its section in
+     `.agents/review-context.md` (`## working` to `## team-working`);
+  3. note which units in `.claude/review/units.json` use the old name, then run `discipline lenses
+     apply`: it takes the old name out of every unit (and its `context`) and lists the new lens as used
+     by no unit; add the new name to the `lenses` (and any `context`) of those units;
+  4. run `discipline check`.
+  The ledger's entries for the old name no longer match any lens, so the renamed lens is reviewed afresh
+  on every unit at its next run; its earlier findings stay in the history under the old name.
+- **Proposals:** existing proposals keep their "Request (verbatim)" sections. To use the new section in
+  new proposals, replace it in your `docs/proposals/TEMPLATE.md` with the template's.
+- **Build commits:** tasks built before this release have no `built-tree:`; their commit keeps only new
+  files under their paths and the records above, so commit a new `docs/` file such a task wrote
+  yourself.
 
 ## 0.6.0 (2026-12-01)
 

@@ -117,7 +117,7 @@ sweep. It is incremental and cheap when little has changed:
   usage stop. Given by the user on 2026-12-01.
 - **Who answers review questions and assumptions:** the maintainer (`.agents/USER.md`).
 - **Branches:** review on the branch before its pull request; CI runs the gate on every pull request.
-  The ledger, history and trees in `.claude/review/` are committed and merge by keeping both sides.
+  The ledger, history, trees and runs log in `.claude/review/` are committed and merge by keeping both sides.
 - **Units and lenses:** `.claude/review/units.json` splits the repo into units, each with the lenses
   that apply to it. Which lenses exist at all follows from `.agents/profile.json`
   (`discipline lenses show`); after changing the profile, run `discipline lenses apply` and add

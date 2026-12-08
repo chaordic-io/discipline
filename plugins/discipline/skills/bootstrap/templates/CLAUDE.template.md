@@ -127,7 +127,7 @@ sweep. It is incremental and cheap when little has changed:
 - **Who answers review questions:** <!-- ADAPT: from batch 3, question 4: e.g. "Ann (product owner)",
   or "the owner of the area, per STATUS.md". -->
 - **Branches:** review on the branch before its pull request; CI runs the gate on every pull request.
-  The ledger, history and trees in `.claude/review/` are committed and merge by keeping both sides.
+  The ledger, history, trees and runs log in `.claude/review/` are committed and merge by keeping both sides.
 - **Units and lenses:** `.claude/review/units.json` splits the repo into units, each with the lenses
   that apply to it. Which lenses exist at all follows from `.agents/profile.json`
   (`discipline lenses show`); after changing the profile, run `discipline lenses apply` and add

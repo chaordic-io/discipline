@@ -16,6 +16,10 @@ disable-model-invocation: true
    `discipline init` to add them (it never overwrites). For each existing file that a migration note
    says changed in the templates, compare it with the plugin's
    `skills/bootstrap/templates/` version and merge the change by hand, keeping the project's own text.
+   **Overlays are the project's:** never edit, move or delete anything in `.agents/overlays/`; they add
+   to the plugin's checklists, the builder's brief and the skills, and the new version's text is the
+   base they add to. Where a migration note changes a lens, the builder's brief or a skill that has an
+   overlay (`discipline overlays` lists them), tell the user, so they can check it still fits.
 4. **Apply the migration notes** in order, one release at a time. Show the user any note that needs a
    decision (a new lens, a new profile question) as one batch, with a recommendation each.
 5. **Profile and lenses:** answer any new profile fields, then `discipline lenses apply`; add newly

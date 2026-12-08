@@ -207,4 +207,29 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Other:
   <!-- review: {"file": "plugins/discipline/skills/working/SKILL.md", "lens": "duplication", "title": "Two places for a project's own working and engineering additions: the `working`/`engineering` overlays and `.agents/WORKING.md`/`.agents/ENGINEERING.md`", "unit": "method"} -->
 
+- [ ] **A32. Does the `.gitignore` block that `discipline init` writes keep its 0.6.0 heading now that it also covers the report file?** — built (task feedback-loop/06 · plugins/discipline/src/discipline/init.py GITIGNORE)
+  `add_lines` adds the heading only when that exact text is missing, so rewording it would repeat the block's heading in every upgraded repository.
+  - [x] Keep the heading as it was, so running init in an upgraded repository adds only the `.claude/report.html` line _(recommended, built)_
+  - [ ] Reword the heading to mention the report, so upgraded repositories get a second heading above the new line
+  - [ ] Other:
+
+- [ ] **A33. What is the release heading in CHANGELOG.md, given that versions are not bumped?** — built (task feedback-loop/06 · CHANGELOG.md:7)
+  The brief says to fold Unreleased into 0.7.0 without bumping. `__version__` stays 0.6.0, and the test that the changelog has this version still finds 0.6.0.
+  - [x] "## 0.7.0 (unreleased)", which the maintainer dates when releasing _(recommended, built)_
+  - [ ] "## 0.7.0" with no marker
+  - [ ] Keep "## Unreleased" and add 0.7.0 at release time
+  - [ ] Other:
+
+- [ ] **A34. Should the custom-lens checklist template (what `discipline lenses new` writes) suggest finding kinds like the built-in checklists do?** — built (task feedback-loop/06 · plugins/discipline/skills/bootstrap/reference/lens-checklist.md)
+  Task 01 left the custom-lens template to step 6. Without suggestions, findings from a project's own lens tend to have no kind and count as `unknown`.
+  - [x] Yes: an ADAPT Kinds line with example slugs, the same format as the built-in ones _(recommended, built)_
+  - [ ] No: leave custom lenses without kind suggestions
+  - [ ] Other:
+
+- [ ] **A35. Should the `.agents/README.md` template mention `overlays/`?** — built (task feedback-loop/06 · plugins/discipline/skills/bootstrap/templates/agents-folder/README.md)
+  New sessions read this file first. A folder of project text that changes agent behaviour should be findable there.
+  - [x] Yes: one short paragraph saying what overlays are and that they are read where they apply, not at session start _(recommended, built)_
+  - [ ] No: leave overlays to the README and the skills
+  - [ ] Other:
+
 ## Settled
