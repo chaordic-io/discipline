@@ -26,7 +26,8 @@ the proposal is the approval: only tasks of proposals that are `accepted` or `bu
     depends-on:  task ids that must be done first
     exclusive:   yes when it must run alone (a rename across the code, a dependency upgrade)
     spec, acceptance, tracker
-    started, base, built, units, blocked-by: written by the commands
+    started, base, built, built-tree, units, blocked-by: written by the commands (built-tree: the
+                 working tree `tasks built` verified, so `build commit` knows which new files are the task's)
 
 Done is not a status: a built task is done when every lens of every unit it changed has been reviewed
 since it was built (`.claude/review/ledger.jsonl`). A dependency must be done, not only built, before
@@ -113,6 +114,7 @@ class Task:
     units: list[str] = field(default_factory=list)
     blocked_by: str = ""
     source: str = ""     # `from:` the answered assumption the task builds
+    built_tree: str = ""  # the snapshot tree `built` verified: new files in it (and not in `base`) are the task's
     error: str = ""
 
     @property
@@ -144,7 +146,7 @@ def load(path: Path) -> Task:
     return Task(tid, path, _one(meta, "title"), _one(meta, "proposal"), _one(meta, "status"), lst("owns"),
                 lst("depends-on"), _one(meta, "exclusive").lower() in ("yes", "true"), lst("spec"), lst("acceptance"),
                 _one(meta, "tracker"), _one(meta, "started"), _one(meta, "base"), _one(meta, "built"), lst("units"),
-                _one(meta, "blocked-by"), _one(meta, "from"))
+                _one(meta, "blocked-by"), _one(meta, "from"), built_tree=_one(meta, "built-tree"))
 
 
 def all_tasks(directory: Path | None = None) -> list[Task]:
@@ -556,7 +558,7 @@ def start(tid: str) -> Task:
         raise TaskError(f"{tid} can't start: {reason}")
     base = review.snapshot_tree()
     review.pin_trees({base})
-    write(t, status="building", started=now_stamp(), base=base, built="", units=[], **{"blocked-by": ""})
+    write(t, status="building", started=now_stamp(), base=base, built="", **{"built-tree": ""}, units=[], **{"blocked-by": ""})
     # The proposal is being built now: change only its status line, keeping its comments.
     prop = review.ROOT / t.proposal
     text = prop.read_text(encoding="utf-8")
@@ -567,8 +569,9 @@ def start(tid: str) -> Task:
     return find(tid)
 
 
-def changed_since(base: str) -> list[str]:
-    now = review.snapshot_tree()
+def changed_since(base: str, now: str = "") -> list[str]:
+    """The files that differ between `base` and `now` (default: the working tree as it is)."""
+    now = now or review.snapshot_tree()
     out = review._git("diff", "--name-only", "-z", "--no-renames", base, now).decode()
     return sorted(p for p in out.split("\0") if p)
 
@@ -662,6 +665,12 @@ def check_built(t: Task, changed: list[str], strict: bool, no_tests: str, base: 
 # files people's sessions keep current while it runs. Everything else under .agents/ (the handover files
 # every session reads) and under .claude/review/ (the review loop's state) is outside any task.
 BUILD_RECORDS = ("docs/", ".agents/work/")
+# What `discipline build commit` stages besides the tasks' paths and the new files their verification saw
+# (`built-tree`): new files under these records. Narrower than RECORDS and BUILD_RECORDS on docs/: a new
+# file elsewhere under docs/ that no task's verification saw is someone else's (a person's notes, another
+# tool's templates) and stays out of the task's commit.
+COMMIT_RECORDS = ("docs/tasks/", "docs/assumptions/", "docs/decisions/", "docs/proposals/", "docs/DECISIONS.md",
+                  "docs/SPEC.md", ".claude/review/", ".agents/")
 # Review state other runs append to: the history freely; the ledger and the diff bases only for units
 # the task doesn't touch (a row for one of its own units would decide its own review).
 REVIEW_APPENDED = {".claude/review/history.jsonl": None, ".claude/review/ledger.jsonl": "unit",
@@ -723,8 +732,10 @@ def built(tid: str, strict: bool = False, no_tests: str = "", gate: bool = True)
     t = find_valid(tid)
     if t.status != "building":
         raise TaskError(f"{tid} is {t.status}, not building (`discipline tasks start` it first)")
+    now = ""
     if t.base and review.tree_exists(t.base):
-        changed = changed_since(t.base)
+        now = review.snapshot_tree()
+        changed = changed_since(t.base, now)
         units = sorted({u for f in changed if (u := review.unit_of(f))})
         outside = [f for f in changed if not owned(f, t.owns) and not f.startswith(RECORDS)]
     else:
@@ -736,7 +747,9 @@ def built(tid: str, strict: bool = False, no_tests: str = "", gate: bool = True)
         passed, tail = run_gate()
         if not passed:
             raise TaskError(f"{tid} isn't built yet: the gate (`{gate_command()}`) fails:\n{tail}")
-    fields = {"status": "built", "built": now_stamp(), "units": units}
+    fields = {"status": "built", "built": now_stamp(), "built-tree": now, "units": units}
+    if now:
+        review.pin_trees({now})
     if no_tests.strip():
         fields["tests-waived"] = no_tests.strip()
     write(t, **fields)

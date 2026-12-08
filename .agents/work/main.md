@@ -17,12 +17,13 @@ this file. Budget: 80 lines. -->
 ## Continuation point (start here)
 
 <!-- The next concrete step, precise enough that a fresh session can start on it without asking. -->
-Building feedback-loop (accepted 2026-12-08; tasks docs/tasks/feedback-loop/01-06) with
-/discipline:build-loop, which the maintainer allowed for this run ("Run the build loop as well, it is
-allowed."). Check progress with `discipline tasks list`; resume a stopped run by starting the build loop
-again. Next after it: move the evals proposal draft (scratchpad evals.md; rewrite it if lost) to docs/proposals/evals.md (the maintainer: "I think we do another Eval
-proposal?"). Untracked docs/.allmend, docs/AGENTS.md, docs/Inbox.md, docs/templates/, docs/views/ are
-not ours: leave them. Also: /discipline:answers when A1/A3 are ticked.
+feedback-loop/01 is committed (3a6f8ca, by hand: `build commit` failed, no git identity; now set
+locally to the maintainer). Uncommitted: fix for `build commit` staging untracked files that aren't the
+task's (build.py, test_build.py, CHANGELOG Unreleased); review run wf_e1d7b9c8-519 is reviewing it.
+Next: when it is clean, gate, commit it (trailer `Proposal: feedback-loop`), then start the build loop
+again for feedback-loop/02-06. After that: move the evals proposal draft (scratchpad evals.md; rewrite
+it if lost) to docs/proposals/evals.md. Untracked docs/.allmend, docs/AGENTS.md, docs/Inbox.md,
+docs/templates/, docs/views/ are not ours: never stage them. Also: /discipline:answers when ticked.
 
 ## In progress
 

@@ -282,7 +282,12 @@ for (let round = 1; ; round++) {
   } else if (agentsCommit && verified.length && (reviewed || !doReview)) {
     phase('Commit')
     const c = await run('commit:' + round, 'Commit', `${RP} build commit ${verified.map((t) => t.id).join(' ')}${doReview ? ' --reviewed' : ''}`)
-    if (c && c.ok) results.committed.push(...verified.map((t) => t.id))
+    if (c && c.ok) {
+      results.committed.push(...verified.map((t) => t.id))
+      // New files the commit left out (someone else's) are named on this line: keep it in the run's log.
+      const left = (c.output || '').split('\n').find((l) => l.startsWith('left out, '))
+      if (left) { log(left.trim()); results.leftOut = (results.leftOut || []).concat(left.trim()) }
+    }
     else { results.failures.push({ id: verified.map((t) => t.id).join(','), why: `not committed: ${c ? c.output.slice(-400) : 'the step failed'}` }); stopped = 'commit failed' }
   }
   if (halt && !stopped) stopped = halt

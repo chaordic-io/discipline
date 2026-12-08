@@ -136,11 +136,61 @@ class BuildTest(unittest.TestCase):
         self.assertIn("nothing committed: the gate", r.run("build", "commit", "invoicing/01").stderr)
         project["gate"] = "true"
         r.write(".claude/review/project.json", json.dumps(project))
-        r.ok("build", "commit", "invoicing/01")
+        r.write("notes/inbox.md", "a person's notes\n")  # another tool's untracked file: not the task's
+        r.write("docs/templates/weekly.md", "x\n")
+        out = r.ok("build", "commit", "invoicing/01")
+        self.assertIn("left out, new files outside the tasks' paths and the records: docs/templates/weekly.md, notes/inbox.md", out)
+        self.assertEqual(r.git("ls-files", "notes", "docs/templates").strip(), "")
+        self.assertIn("tests/billing/test_numbers.py", r.git("show", "--name-only", "--format=", "HEAD"))
         log = r.git("log", "-1", "--format=%s%n%(trailers:key=Task,valueonly)%(trailers:key=Proposal,valueonly)")
         self.assertEqual(log.split(), ["Numbers", "invoicing/01", "invoicing"])
-        self.assertEqual(r.git("status", "--porcelain").strip(), "")
+        self.assertEqual(sorted(r.git("status", "--porcelain").split()), ["??", "??", "docs/templates/", "notes/"])
 
+
+    def test_commit_holds_the_new_docs_its_verification_saw_and_not_later_ones(self):
+        # A task may write any file under docs/ (tasks.BUILD_RECORDS): a guide it added and verified goes
+        # into its commit; one that appears after `tasks built` is someone else's and stays out.
+        r = self.repo
+        r.git("config", "user.name", "Builder Test")
+        r.write("docs/guides/old.md", "a person's draft, there before the task started\n")
+        self.json("build", "prepare", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("tests/billing/test_numbers.py", "def test(): pass\n")
+        r.write("docs/guides/invoicing.md", "how numbering works\n")
+        self.json("build", "integrate", "invoicing/01")
+        r.ok("tasks", "built", "invoicing/01", "--strict")
+        self.assertTrue(r.meta("docs/tasks/invoicing/01-numbers.md")["built-tree"])
+        r.write("docs/guides/later.md", "written after the verification\n")
+        out = r.ok("build", "commit", "invoicing/01")
+        self.assertIn("left out, new files outside the tasks' paths and the records: docs/guides/later.md, docs/guides/old.md", out)
+        self.assertEqual(r.git("ls-files", "docs/guides").split(), ["docs/guides/invoicing.md"])
+
+    def test_commit_refuses_when_new_code_it_would_leave_out_could_pass_the_gate(self):
+        # The gate runs on the working tree: a new module outside the tasks' paths would be there for it
+        # and missing from the commit, so the committed tree could fail the gate that passed.
+        r = self.repo
+        r.git("config", "user.name", "Builder Test")
+        self.build_numbers()
+        r.write("src/shared/helper.py", "def help(): pass\n")
+        r.write("notes/inbox.md", "a person's notes\n")
+        head = r.git("rev-parse", "HEAD")
+        err = r.run("build", "commit", "invoicing/01").stderr
+        self.assertIn("nothing committed: new code outside the tasks' paths would be left out", err)
+        self.assertIn("src/shared/helper.py", err)
+        self.assertNotIn("notes/inbox.md", err)
+        self.assertEqual(r.git("rev-parse", "HEAD"), head)
+        self.assertEqual(r.git("diff", "--cached", "--name-only").strip(), "")  # nothing staged either
+        (r.root / "src/shared/helper.py").unlink()
+        self.assertIn("left out, new files outside the tasks' paths and the records: notes/inbox.md",
+                      r.ok("build", "commit", "invoicing/01"))
+
+    def test_the_changelog_names_every_record_the_commit_keeps(self):
+        from discipline import tasks  # noqa: PLC0415
+        text = (PLUGIN.parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
+        entry = text[text.index("`discipline build commit` no longer commits"):]
+        entry = entry[:entry.index("\n- ")]
+        for record in tasks.COMMIT_RECORDS:
+            self.assertIn(f"`{record}`", entry)
 
     def in_worktree(self, where: Path, *args: str) -> subprocess.CompletedProcess:
         env = clean_env()

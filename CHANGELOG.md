@@ -10,11 +10,22 @@ a minor release adds without breaking, a major one needs migration steps.
   becomes "Request": what was asked and why, who asked and when, quoting the user only where their
   words settle the scope or a choice; accepting the proposal confirms that reading. `discipline trace`
   reads either heading.
+- **Fix: `discipline build commit` no longer commits other people's new files.** It staged everything
+  (`git add -A`), so untracked files the task didn't make (a person's notes, another tool's files) went
+  into the task's commit. It now stages changes to tracked files, and new files only under the tasks'
+  paths, under the records (`docs/tasks/`, `docs/assumptions/`, `docs/decisions/`, `docs/proposals/`,
+  `docs/DECISIONS.md`, `docs/SPEC.md`, `.claude/review/`, `.agents/`), or under `docs/` where the task's
+  verification saw them (`discipline tasks built` records the tree it verified as `built-tree:` in the
+  task file). It names the new files it left out, and the build workflow logs that line. It refuses to
+  commit when a left-out new file is code, since the gate, which runs on the working tree, would pass on a
+  tree that isn't the one committed.
 
 ### Migration
 
 Nothing has to change: existing proposals keep their "Request (verbatim)" sections. To use the new
 section in new proposals, replace it in your `docs/proposals/TEMPLATE.md` with the template's.
+Tasks built before this release have no `built-tree:`; their commit keeps only new files under their
+paths and the records above, so commit a new `docs/` file such a task wrote yourself.
 
 ## 0.6.0 (2026-12-01)
 

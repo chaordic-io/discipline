@@ -12,9 +12,12 @@
                           bring a worktree's changes into the repository as a patch, then remove the
                           worktree; without a worktree, just clear the task file
     discipline build commit ID ... [--message M] [--reviewed]
-                          run the gate, then commit everything with `Task:` and `Proposal:` trailers;
-                          refused while another task's unverified changes are in the tree, and with
-                          --reviewed while a named task's units await review
+                          run the gate, then commit with `Task:` and `Proposal:` trailers: changes to
+                          tracked files, and new files only under the tasks' paths, the records, or
+                          seen by the tasks' verification; other new files are left out and named, and
+                          a left-out code file refuses the commit (the gate would pass on a tree that
+                          isn't committed); refused too while another task's unverified changes are in
+                          the tree, and with --reviewed while a named task's units await review
     discipline build cleanup
                           remove leftover worktrees and task files of builds that died
     discipline build record FILE.json
@@ -196,7 +199,27 @@ def message(ts: list[tasks.Task], text: str = "") -> str:
     return "\n".join(lines) + "\n"
 
 
-def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = False) -> str:
+def verified_new(t: tasks.Task) -> set[str]:
+    """The files the task's verification (`tasks built`) saw changed since it started that a build may
+    change: its paths and the records under docs/ (`tasks.BUILD_RECORDS`). Empty for a task built before
+    `built-tree` was recorded, or whose trees are gone."""
+    if not (t.base and t.built_tree and review.tree_exists(t.base) and review.tree_exists(t.built_tree)):
+        return set()
+    return {f for f in tasks.changed_since(t.base, t.built_tree) if tasks.owned(f, t.owns) or f.startswith(tasks.BUILD_RECORDS)}
+
+
+def new_files_for(ts: list[tasks.Task]) -> tuple[list[str], list[str]]:
+    """The untracked files, split into those the tasks' commit holds (under their paths, under the
+    records `tasks.COMMIT_RECORDS`, or new files their verification saw) and those it leaves out: someone
+    else's (a person's notes, another tool's files)."""
+    owns = [o for t in ts for o in t.owns]
+    seen = set().union(*(verified_new(t) for t in ts)) if ts else set()
+    new = [f for f in git("ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0") if f]
+    keep = [f for f in new if tasks.owned(f, owns) or f.startswith(tasks.COMMIT_RECORDS) or f in seen]
+    return keep, [f for f in new if f not in keep]
+
+
+def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = False) -> tuple[str, list[str]]:
     ts = [tasks.find_valid(tid) for tid in tids]
     unfinished = [t.id for t in ts if t.status != "built"]
     if unfinished:
@@ -214,18 +237,28 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
         if pending:
             raise BuildError(f"nothing committed: not reviewed since they were built: {'; '.join(pending)} "
                              "(run the review loop over their units first)")
+    keep, left = new_files_for(ts)
+    # The gate runs on the working tree, left-out files included: a left-out code file could make it pass
+    # on a tree that isn't the one committed. Notes and other Markdown can't, so they just stay out.
+    code = [f for f in left if tasks.is_code(f)]
+    if code:
+        raise BuildError(f"nothing committed: new code outside the tasks' paths would be left out, so the gate would "
+                         f"not run on what is committed: {', '.join(code)} (add it to a task's owns, commit it "
+                         "separately, or move it out of the tree)")
     if gate:
         passed, tail = tasks.run_gate()
         if not passed:
             raise BuildError(f"nothing committed: the gate (`{tasks.gate_command()}`) fails:\n{tail}")
-    git("add", "-A")
+    git("add", "-u")
+    if keep:
+        git("add", "--", *keep)
     if not git("diff", "--cached", "--name-only").stdout.strip():
         raise BuildError("nothing to commit")
     r = subprocess.run(["git", "commit", "-q", "-F", "-"], cwd=review.ROOT, input=message(ts, text),
                        capture_output=True, text=True)
     if r.returncode != 0:
         raise BuildError(f"git commit failed (is a git identity configured?): {(r.stderr or r.stdout).strip()[:400]}")
-    return git("rev-parse", "--short", "HEAD").stdout.strip()
+    return git("rev-parse", "--short", "HEAD").stdout.strip(), left
 
 
 def untraced_commits(limit: int = 200) -> list[str]:
@@ -290,7 +323,10 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "integrate":
             print(json.dumps(integrate(a.id)))
         elif a.cmd == "commit":
-            print(f"committed {commit(a.ids, a.message, reviewed=a.reviewed)}: {', '.join(a.ids)}")
+            sha, left = commit(a.ids, a.message, reviewed=a.reviewed)
+            print(f"committed {sha}: {', '.join(a.ids)}")
+            if left:
+                print(f"left out, new files outside the tasks' paths and the records: {', '.join(left)}")  # the build loop logs this line
         elif a.cmd == "cleanup":
             removed = cleanup()
             print(f"removed {len(removed)} worktrees" + (f": {', '.join(removed)}" if removed else ""))

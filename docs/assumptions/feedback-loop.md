@@ -60,4 +60,20 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Every fixer pass
   - [ ] Other:
 
+- [ ] **A9. `build commit` leaves out new docs/ files that `tasks built --strict` accepted as the task's work, and the build loop never reports it** — built (plugins/discipline/src/discipline/build.py:200)
+  Review (behaviour): Which new docs/ files a task's commit should hold. Verification lets a task create any file under docs/, but a new file in docs/ can also be a person's own file. The existing test expects a docs/templates file written after `tasks built` to stay out of the commit.
+  - [x] `tasks built` records the tree it verified as `built-tree:` in the task file, and `build commit` also keeps new docs/ (or owned) files that were in that tree but not in the task's base _(recommended, built)_
+  - [ ] Keep every new docs/ file that appeared since the task's base, including a person's files created during the build
+  - [ ] Keep only tasks.COMMIT_RECORDS and name the other files as left out, the behaviour before this fix
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/src/discipline/build.py", "lens": "behaviour", "title": "`build commit` leaves out new docs/ files that `tasks built --strict` accepted as the task's work, and the build loop never reports it", "unit": "records"} -->
+
+- [ ] **A10. The gate runs on the working tree, but the commit now excludes untracked files, so a commit can be broken although the gate passed** — built (plugins/discipline/src/discipline/build.py:239)
+  Review (behaviour): What `build commit` should do when a new file it would leave out could change whether the gate passes
+  - [x] Refuse the commit before running the gate when a left-out new file is code (tasks.is_code), and name the files; Markdown and notes stay out as before _(recommended, built)_
+  - [ ] Stash the left-out files while the gate runs
+  - [ ] Refuse whenever any new file would be left out
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/src/discipline/build.py", "lens": "behaviour", "title": "The gate runs on the working tree, but the commit now excludes untracked files, so a commit can be broken although the gate passed", "unit": "records"} -->
+
 ## Settled

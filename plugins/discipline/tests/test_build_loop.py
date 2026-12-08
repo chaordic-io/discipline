@@ -62,6 +62,14 @@ class BuildLoopTest(unittest.TestCase):
         self.assertEqual(out["calls"], [{"name": "discipline:review-loop", "args": {"units": ["billing"]}}])
         self.assertIn("build commit invoicing/01", out["prompts"]["commit:1"])
 
+    def test_new_files_the_commit_left_out_are_logged_and_in_the_results(self):
+        line = "left out, new files outside the tasks' paths and the records: notes/inbox.md"
+        out = self.run_loop(self.happy(**{"commit:1": {"ok": True, "output": f"committed abc123: invoicing/01\n{line}\n"}}))
+        self.assertEqual(out["result"]["committed"], ["invoicing/01"])
+        self.assertEqual(out["result"]["leftOut"], [line])
+        self.assertIn(line, out["logs"])
+        self.assertNotIn("leftOut", self.run_loop(self.happy())["result"])  # nothing left out: nothing said
+
     def test_every_run_ends_by_logging_itself_with_build_record(self):
         fail = {"ok": False, "output": "code changed without a test"}
         responses = self.happy(**{"plan:1": {**plan([task("invoicing/01")]), "now": 1765211000123},
