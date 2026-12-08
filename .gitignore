@@ -13,3 +13,4 @@ build/
 .claude/review/outcomes.tmp.json
 .agents/USER.local.md
 .claude/build/
+.claude/report.html

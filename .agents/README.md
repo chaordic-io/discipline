@@ -26,6 +26,10 @@ Read in this order:
 8. [`profile.json`](profile.json): what kind of product this is; it decides which review lenses run
    (`discipline lenses show`).
 
+`overlays/` (if there is one) holds this project's own text added to a review lens's checklist, the
+builder's brief or one of the plugin's skills, one file each, named after what it adds to
+(`discipline overlays` lists them). They are read where they apply, not at the start of a session.
+
 The documents these files point to instead of repeating:
 
 - `CLAUDE.md`: the repo rules, commands and review-loop description (always loaded).

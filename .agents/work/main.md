@@ -17,10 +17,13 @@ this file. Budget: 80 lines. -->
 ## Continuation point (start here)
 
 <!-- The next concrete step, precise enough that a fresh session can start on it without asking. -->
-feedback-loop/01-04 committed (3a6f8ca, 31f0ff7, d45f862, 0df0f52). Build run wf_3711ced2-802 builds
-05-06; if it stops, fix, review the built task by hand, `build commit <id> --reviewed`, restart. Then move the evals proposal draft (scratchpad evals.md;
-rewrite it if lost) to docs/proposals/evals.md. Untracked docs/.allmend, docs/AGENTS.md, docs/Inbox.md,
-docs/templates/, docs/views/ are not ours (build commit leaves them out). Git identity set locally.
+feedback-loop is built: all six tasks done, reviewed and committed (3a6f8ca .. 8801eeb); it is 0.7.0's
+content, unreleased (the maintainer bumps versions and tags). docs/proposals/evals.md is written and
+waits for the maintainer's answers to its §Q and acceptance. Open for the maintainer: the assumptions
+in docs/assumptions/feedback-loop.md (process ticks with /discipline:answers) and build-workflow A1,
+traceability A3. Next candidates: the dogfooding follow-ups in STATUS (the build loop reviewing tasks
+already built; tasks that add files owning units.json) before 0.7.0 ships. Untracked docs/.allmend,
+docs/AGENTS.md, docs/Inbox.md, docs/templates/, docs/views/ are not ours. Git identity set locally.
 
 ## In progress
 
