@@ -26,12 +26,13 @@ proposal and decisions, and the user's words that ordered it, with the date. -->
 4. **Tracker sync** — later: the rule and `tasks list --json` exist; inbound and outbound sync through
    a connector, and tracker priority ordering the queue, don't.
 5. **Delivery adapter** — later: a per-project delivery step after integration, behind the gate.
-6. **Feedback loop: signals, a visual report, a retro** — next: proposal written, waiting for the
-   maintainer's answers to its §Q and acceptance (`docs/proposals/feedback-loop.md`; maintainer,
+6. **Feedback loop: signals, a visual report, a retro, overlays** — building (0.7.0): accepted
+   2026-12-08, tasks in docs/tasks/feedback-loop/ (`docs/proposals/feedback-loop.md`; maintainer,
    2026-12-08: "how could we make the plugin more adaptable and self-improving?", "I think we can have
    it."). Takes in the former "Metrics" item.
 7. **Holdout acceptance scenarios** — later: scenarios builders can't see, checked after the build.
-8. **Eval sets for the prompts** — later (the ai lens is on without them).
+8. **Eval sets for the prompts** — next: its own proposal (maintainer, 2026-12-08: "I think we do
+   another Eval proposal?"); labels harvested from the review history, run outside the gate.
 
 ## Branches in flight
 

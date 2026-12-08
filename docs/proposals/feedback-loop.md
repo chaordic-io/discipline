@@ -1,9 +1,9 @@
 ---
 title: A feedback loop - signals, a visual report, and a retro that adapts the method
-status: proposal             # proposal | accepted | building | built | dropped
+status: accepted             # proposal | accepted | building | built | dropped
 date: 2026-12-08
 area: [method, records]
-decisions: []                # the docs/decisions/ files this proposal led to
+decisions: [2026-12-08-feedback-loop-overlays-in-this-release-evals-separate.md]                # the docs/decisions/ files this proposal led to
 ---
 
 > Points marked *(convention)* are settled here without asking. The questions in §Q are the user's

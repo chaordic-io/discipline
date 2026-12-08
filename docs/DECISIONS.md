@@ -9,6 +9,7 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
 | 2026-12-08 | [Proposals summarise the request instead of quoting it verbatim](decisions/2026-12-08-proposals-summarise-the-request-instead-of-quoting-it-verbat.md) | product | together (maintainer) | method |  |
+| 2026-12-08 | [Feedback loop: overlays in this release, evals separate](decisions/2026-12-08-feedback-loop-overlays-in-this-release-evals-separate.md) | product | people (maintainer) | method, records |  |
 | 2026-12-01 | [Working method set up with discipline 0.6.0](decisions/2026-12-01-working-method-set-up-with-discipline-0-6-0.md) | technical | together (maintainer) | method |  |
 | 2026-12-01 | [This repository commits per task, on main](decisions/2026-12-01-this-repository-commits-per-task-on-main.md) | technical | people (maintainer) | method |  |
 | 2026-12-01 | [Defects nobody refuted are fixed; a verifier without a verdict is a flake to investigate](decisions/2026-12-01-defects-nobody-refuted-are-fixed-a-verifier-without-a-verdic.md) | product | together (maintainer) | review |  |
