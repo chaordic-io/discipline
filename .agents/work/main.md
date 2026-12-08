@@ -17,11 +17,12 @@ this file. Budget: 80 lines. -->
 ## Continuation point (start here)
 
 <!-- The next concrete step, precise enough that a fresh session can start on it without asking. -->
-Proposal docs/proposals/feedback-loop.md (signals, `discipline retro`, `discipline report`, the
-/discipline:retro skill; release 0.7.0) is written and waits for the maintainer: answers to its §Q,
-then acceptance. Once accepted: `discipline tasks new` for its five build steps, then the build loop
-(no standing permission: propose the run). Meanwhile: process ticked answers to
-docs/assumptions/build-workflow.md A1 and traceability.md A3 (/discipline:answers); STATUS follow-ups.
+docs/proposals/feedback-loop.md: §Q answered (Q1 (b): project overlays in scope; others as
+recommended), six build steps, release 0.7.0; waiting for the maintainer to accept it and to choose:
+evals as their own proposal next (recommended) or lens-reviewer evals folded in. Once accepted:
+`discipline tasks new` per build step, then propose a build run. Unreleased for 0.7.0 (CHANGELOG):
+proposals summarise the request (cd256e8). Untracked docs/.allmend, docs/AGENTS.md, docs/Inbox.md,
+docs/templates/, docs/views/ are not ours: leave them. Also: /discipline:answers when A1/A3 are ticked.
 
 ## In progress
 
@@ -53,6 +54,8 @@ for the "meta improvement", 2026-12-01).
   review between sequential tasks by one builder; dependency links were dropped for this build.
 - **Open for the maintainer:** docs/assumptions/build-workflow.md A1, traceability.md A3 (built on the
   recommendation by the review run).
+- **Follow-up found:** the Stop hook counts untracked files another tool created (docs/templates/...)
+  as changes after the work file.
 - **Follow-up found:** the Stop hook asks for a work-file update on every turn while a background
   step (the review run's fixer) edits files that "In progress" already names; it could skip those.
 
