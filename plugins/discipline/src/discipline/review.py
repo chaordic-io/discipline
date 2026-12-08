@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Bookkeeping for the incremental review loop: `discipline review <command>`.
 
-State lives in .claude/review/. The first three are committed and append-only (one JSON object per
+State lives in .claude/review/. The first four are committed and append-only (one JSON object per
 line, merged with git's union driver, so branches combine their reviews without conflicts):
   ledger.jsonl   {unit, lens, hash, at}: the (unit, lens) pair was reviewed at that content
                  ({unit, lens, requeue, at}: reviews of the pair before that row no longer count)
-  history.jsonl  one line per finding outcome (fixed, rejected, open, question, assumed, answered), with "at"
+  history.jsonl  one line per finding outcome (fixed, rejected, open, question, assumed, answered), with "at",
+                 its `type` (defect | question) and its `kind` (a kebab-case slug the reviewer chose, such
+                 as missing-test; rows without one read as `unknown`)
   trees.jsonl    {unit, tree, at}: the tree a fully current unit was marked at (the next diff base)
+  runs.jsonl     one line per loop run: {run, loop (review | build), started, finished, agents, units or
+                 tasks, repairs, flakes}; written by `record` here and by `discipline build record`
   run.json       per-run snapshot taken by `plan` (unit hashes + git tree) for `diff`/`mark`; ignored
 
 Commands (all print to stdout; `show`, `diff`, `status` are read-only):
@@ -19,7 +23,9 @@ Commands (all print to stdout; `show`, `diff`, `status` are read-only):
                        to units: proves that read-only reviewers wrote nothing
   diff [--unit U] [--since TREE]
                        unified diff since the `plan` snapshot (or TREE), optionally limited to a unit
-  record FILE.json     append finding outcomes [{unit,lens,file,line,title,status,reason}]
+  record FILE.json     append finding outcomes [{unit,lens,file,line,title,status,reason,type,kind}],
+                       or {"outcomes": [...], "run": {agents, repairs, flakes, units}}; also appends the
+                       run planned by `plan` to runs.jsonl (once per run)
   baseline --reason R [--unit ID ...]
                        accept the current content of every pair not yet current, without
                        reviewing it (adopting discipline on existing code: from now on only
@@ -90,6 +96,7 @@ HISTORY = STATE / "history.jsonl"
 RUN = STATE / "run.json"
 INDEX = STATE / "snapshot.index"
 TREES = STATE / "trees.jsonl"    # {"unit", "tree", "at"}: the tree a fully current unit was marked at
+RUNS = STATE / "runs.jsonl"      # one line per loop run (review or build): what it cost and what it covered
 
 
 @lru_cache(maxsize=None)
@@ -305,9 +312,11 @@ def cmd_plan(a) -> None:
             entry["changed"] = changed_files(entry["since"], tree, units[entry["unit"]])
     usage = quota(a.stop_at, getattr(a, "stop_at_5h", None))
     run = {"tree": tree, "hashes": hashes, "selected": selected, "started": now_ms()}
-    if not usage["ok"] or not UNITS["lenses"]:
-        # The workflow stops right here (usage limit, or no lenses) and never reaches `mark`: the run
-        # holds no units, so builders aren't kept off them (`active_units`).
+    open_rows = carried()
+    if not usage["ok"] or not UNITS["lenses"] or not (selected or open_rows):
+        # The workflow stops right here (usage limit, no lenses, nothing to review) and never reaches
+        # `record` or `mark`: the run holds no units, so builders aren't kept off them (`active_units`),
+        # and a later `record` doesn't log it (SPEC §6).
         run["finished"] = run["started"]
     save(RUN, run)
     project = load(PROJECT_FILE, {})
@@ -317,7 +326,7 @@ def cmd_plan(a) -> None:
         "secondOpinion": lens_rules.second_opinion(lens_rules.project_profile()),
         "project": {k: v for k, v in project.items() if not k.startswith("_")},
         "quota": usage,
-        "open": carried(),
+        "open": open_rows,
         "selected": selected,
         "remainingUnits": len(pending) - len(selected),
         "uncovered": uncovered(files)[:30],
@@ -348,22 +357,62 @@ def latest_open() -> list[dict]:
 CARRY_KEYS = ("unit", "lens", "severity", "file", "line", "title", "scenario", "fix", "confirmed")
 
 
-QUESTION_KEYS = ("kind", "options", "blocking")
+QUESTION_KEYS = ("options", "blocking")
+
+# A finding's kind: a short kebab-case slug the reviewer chose (missing-test, unvalidated-input), so
+# repeats can be counted. Whether it is a defect or a question is its `type`
+# (docs/decisions/2026-12-08-a-finding-s-kind-is-a-slug-defect-or-question-moves-to-type.md).
+KIND_MAX = 40
+UNKNOWN_KIND = "unknown"
+
+
+def slug(value) -> str | None:
+    """A reviewer's kind as a kebab-case slug of at most KIND_MAX characters, or None when nothing is left."""
+    if not isinstance(value, str):
+        return None
+    out = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")[:KIND_MAX].rstrip("-")
+    return out or None
+
+
+def _legacy_question(row: dict) -> bool:
+    """A row from before `type` existed, when `kind: "question"` marked an open question."""
+    return row.get("type") is None and row.get("kind") == "question"
+
+
+def is_question(row: dict) -> bool:
+    return row.get("type") == "question" or _legacy_question(row)
+
+
+def finding_kind(row: dict) -> str:
+    """The kind of a history row; `unknown` for rows recorded without one (old history stays valid)."""
+    if _legacy_question(row):
+        return UNKNOWN_KIND
+    return slug(row.get("kind")) or UNKNOWN_KIND
 
 
 def carried() -> list[dict]:
     """Open findings detailed enough to act on. `confirmed` is true only for findings a verifier
     confirmed whose fix was deferred; the workflow re-verifies the others before fixing them. An open
-    question (its build put off for a passing reason, or no verifier judged it) keeps its kind, options
-    and blocking flag, so the next run builds it on its recommendation like any question."""
-    return [{**{k: h.get(k) for k in CARRY_KEYS}, "confirmed": h.get("confirmed") is True,
-             **({k: h.get(k) for k in QUESTION_KEYS} if h.get("kind") == "question" else {})}
-            for h in latest_open() if h.get("scenario")]
+    question (its build put off for a passing reason, or no verifier judged it) keeps its type, options
+    and blocking flag, so the next run builds it on its recommendation like any question. Each keeps its
+    kind, when it has one."""
+    out = []
+    for h in latest_open():
+        if not h.get("scenario"):
+            continue
+        row = {**{k: h.get(k) for k in CARRY_KEYS}, "confirmed": h.get("confirmed") is True}
+        if finding_kind(h) != UNKNOWN_KIND:
+            row["kind"] = finding_kind(h)
+        if is_question(h):
+            row.update({"type": "question", **{k: h.get(k) for k in QUESTION_KEYS}})
+        out.append(row)
+    return out
 
 
 STATUSES = {"fixed", "rejected", "open", "question", "answered", "assumed"}
+TYPES = {"defect", "question"}
 ROW_KEYS = ("unit", "lens", "severity", "file", "line", "title", "status", "reason", "scenario", "fix",
-            "verdict", "options", "confirmed", "blocking", "run")
+            "verdict", "options", "confirmed", "blocking", "run", "type", "kind")
 
 
 def open_questions() -> list[dict]:
@@ -527,7 +576,9 @@ def cmd_show(a) -> None:
         print(f"({dropped} older fixed findings not listed)")
     for h in shown:
         reason = (h.get("reason") or "").replace("\n", " ")[:200]
-        print(f"- [{h['status']}] ({h.get('lens')}) {h.get('file')}:{h.get('line', '')} {h['title']}" + (f" — {reason}" if reason else ""))
+        kind = finding_kind(h)
+        lens = f"{h.get('lens')}/{kind}" if kind != UNKNOWN_KIND else h.get("lens")
+        print(f"- [{h['status']}] ({lens}) {h.get('file')}:{h.get('line', '')} {h['title']}" + (f" — {reason}" if reason else ""))
 
 
 def tree_exists(tree: str) -> bool:
@@ -672,22 +723,98 @@ def cmd_touched(a) -> None:
     print(json.dumps(sorted(files)))
 
 
+def outcome_row(r: dict) -> dict:
+    """A finding outcome as the history keeps it: its `type` (an open question keeps it, so the next run
+    builds it) and its `kind` as a slug. A row from before `type` existed (`kind: "question"`) is kept
+    as a question of unknown kind."""
+    if r.get("status") not in STATUSES:
+        sys.exit(f"bad status in {r}")
+    legacy = _legacy_question(r)
+    typ = "question" if legacy else (r.get("type") or ("question" if r["status"] == "question" else "defect"))
+    if typ not in TYPES:
+        sys.exit(f"bad type in {r} (defect or question)")
+    if not r.get("unit"):
+        r["unit"] = unit_of(r.get("file") or "")
+    return {**{k: r.get(k) for k in ROW_KEYS}, "type": typ, "kind": None if legacy else slug(r.get("kind"))}
+
+
+def run_id(loop: str, started: int) -> str:
+    """A run's id: its loop and its start, to the millisecond (UTC)."""
+    return f"{loop}-{time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(started // 1000))}.{started % 1000:03d}Z"
+
+
+def _count(value, what: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{what} must be a whole number of at least 0, not {value!r}")
+    return value
+
+
+def _names(value, what: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ValueError(f"{what} must be a list of names, not {value!r}")
+    return value
+
+
+def _flakes(value) -> list[dict]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(v, (dict, str)) for v in value):
+        raise ValueError(f"flakes must be a list, not {value!r}")
+    return [v if isinstance(v, dict) else {"step": v} for v in value]
+
+
+def run_row(loop: str, started, info: dict, items_key: str, items: list[str] | None = None) -> dict:
+    """One line of runs.jsonl: `run` (the loop and its start), `started` and `finished` (ms), `agents`
+    (spawned by the loop itself, not by a loop it called) and `repairs` (null when not counted),
+    `units` or `tasks` (what it worked on: `items` unless `info` names them) and `flakes` (what flaked:
+    verifiers without a verdict, steps without a result). Raises ValueError on a malformed `info`."""
+    finished = now_ms()
+    if isinstance(started, bool) or not isinstance(started, int) or not 0 < started <= finished:
+        started = finished
+    named = info.get(items_key)
+    return {"run": run_id(loop, started), "loop": loop, "started": started, "finished": finished,
+            "agents": _count(info.get("agents"), "agents"),
+            items_key: _names(named, items_key) if named is not None else list(items or []),
+            "repairs": _count(info.get("repairs"), "repairs"), "flakes": _flakes(info.get("flakes"))}
+
+
+def runs() -> list[dict]:
+    """The runs log, oldest first by start (the file order after a union merge is not the time order)."""
+    return sorted(read_jsonl(RUNS), key=lambda r: r.get("started") or 0)
+
+
+def append_run(row: dict) -> bool:
+    """Append a run to runs.jsonl unless it is there already (recording again is safe). True if appended."""
+    if any(r.get("run") == row["run"] for r in read_jsonl(RUNS)):
+        return False
+    append_jsonl(RUNS, [row])
+    return True
+
+
 def cmd_record(a) -> None:
-    rows = json.loads(Path(a.file).read_text())
+    data = json.loads(Path(a.file).read_text())
+    rows, info = (data.get("outcomes"), data.get("run") or {}) if isinstance(data, dict) else (data, {})
+    if not isinstance(rows, list) or not isinstance(info, dict):
+        sys.exit('record takes a list of outcomes, or {"outcomes": [...], "run": {...}}')
     STATE.mkdir(parents=True, exist_ok=True)
     at = next_at(HISTORY)
-    snapshot = (load(RUN, None) or {}).get("tree")  # the code this run reviewed (git tree id)
+    planned = load(RUN, None) or {}
+    snapshot = planned.get("tree")  # the code this run reviewed (git tree id)
     out = []
     for i, r in enumerate(rows):
         r.setdefault("run", snapshot)
-        if r.get("status") not in STATUSES:
-            sys.exit(f"bad status in {r}")
-        if not r.get("unit"):
-            r["unit"] = unit_of(r.get("file") or "")
-        row = {k: r.get(k) for k in ROW_KEYS}
-        if r.get("kind") == "question":  # an open question keeps its kind, so the next run builds it
-            row["kind"] = "question"
-        out.append({**row, "at": at + i})  # keeps the run's order
+        out.append({**outcome_row(r), "at": at + i})  # keeps the run's order
+    run = None
+    # The run `plan` started goes into the runs log, once; a run that already ended (stopped at the
+    # plan, or marked) is not logged by a later `record` (SPEC §6).
+    if planned.get("started") and not planned.get("finished"):
+        try:
+            run = run_row("review", planned["started"], info, "units",
+                          [s["unit"] for s in planned.get("selected", []) if s.get("unit")])
+        except ValueError as e:
+            sys.exit(f"bad run in {a.file}: {e}")
     # Questions and assumptions go to the checklist people read and answer (docs/assumptions/), before the
     # history is written: if listing fails, nothing is recorded, and running record again is safe (an
     # item already listed is never listed twice).
@@ -695,6 +822,8 @@ def cmd_record(a) -> None:
     items = assumptions.from_review(out)
     append_jsonl(HISTORY, out)
     print(f"recorded {len(rows)}")
+    if run and append_run(run):
+        print(f"logged run {run['run']} in {RUNS.name}")
     if items:
         print(f"listed {len(items)} for people in docs/assumptions/: {', '.join(i.ref for i in items)}")
 

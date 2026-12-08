@@ -59,6 +59,7 @@ GITATTRIBUTES = [
     ".claude/review/ledger.jsonl merge=union",
     ".claude/review/history.jsonl merge=union",
     ".claude/review/trees.jsonl merge=union",
+    ".claude/review/runs.jsonl merge=union",
     ".agents/HISTORY.md merge=union",
     "docs/DECISIONS.md merge=union",
 ]

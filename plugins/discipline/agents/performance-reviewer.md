@@ -20,3 +20,5 @@ Check for:
 8. **Measurement:** hot paths with a budget in the spec but no benchmark or load test that would catch a regression (see the review context).
 
 Report only issues with a concrete scenario at the expected sizes ("an organisation with 10,000 invoices makes GET /invoices run 10,000 queries"), each with file, line, the cost in rough numbers, why it matters and a concrete fix. No micro-optimisations without a measured or clearly large effect. Severity: high (user-visible slowness or an outage at expected sizes, unbounded resource growth), medium (degrades badly within a year of expected growth), low (worthwhile but small).
+
+**Kinds:** give each finding a `kind`, a short kebab-case slug for what sort of problem it is, so repeats can be counted. Reuse one of these, or one an earlier finding in the unit uses, wherever it fits: `n-plus-one`, `missing-index`, `unbounded-work`, `quadratic-loop`, `blocking-io`, `missing-timeout`, `resource-leak`, `cache-without-invalidation`, `missing-benchmark`.

@@ -8,6 +8,7 @@ export const meta = {
     { title: 'Verify', detail: 'bring the work back, then `discipline tasks built --strict`: acceptance tests, tests with code, the gate; one repair attempt' },
     { title: 'Review', detail: 'the review loop over the units the round built' },
     { title: 'Commit', detail: 'when agents commit: the gate, then one commit with Task and Proposal trailers' },
+    { title: 'Record', detail: 'log the run in .claude/review/runs.jsonl (`discipline build record`)' },
   ],
 }
 
@@ -29,6 +30,9 @@ export const meta = {
 // - A builder that reports it didn't finish gets the repair attempt with its own problems as the brief.
 // - A failure stops the loop rather than being worked around: a task that can't be verified after one
 //   repair stays `building`, for a person or the next session, and the result says why.
+// - Every run ends by logging itself in .claude/review/runs.jsonl (`discipline build record`): when it
+//   started, the agents it spawned (the review loop it calls logs its own run), the tasks it started,
+//   the repair attempts, and the steps whose agent returned nothing (flakes).
 
 const A = args || {}
 const RP = 'discipline'
@@ -37,6 +41,16 @@ const stopAt = A.stopAt || null
 const stopAt5h = A.stopAt5h || null
 const quotaArgs = [stopAt ? `--stop-at ${stopAt}` : '', stopAt5h ? `--stop-at-5h ${stopAt5h}` : ''].filter(Boolean).join(' ')
 const doReview = A.review !== false
+// What the runs log records: every agent spawned, and the steps whose agent returned nothing.
+let spawned = 0
+const flakes = []
+const spawn = (prompt, opts) => {
+  spawned += 1
+  return Promise.resolve(agent(prompt, opts)).then((r) => {
+    if (r === null || r === undefined) flakes.push({ step: opts.label })
+    return r
+  })
+}
 
 const TASK = {
   type: 'object',
@@ -58,6 +72,7 @@ const PLAN = {
     assumptions: { type: 'object', description: 'counts: open, blocking, answered, discuss, unclear' },
     settings: { type: 'object', description: 'build {concurrency, maxTasks}, commits {by, granularity}, gate, fixGate, targetedChecks' },
     quota: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+    now: { type: 'number', description: 'the time of the plan (ms); the first round\'s is when the run started' },
   },
   required: ['selected', 'waiting', 'settings', 'quota'],
 }
@@ -93,7 +108,7 @@ const STEP = {
   required: ['ok', 'output'],
 }
 
-const run = (label, phase, command, extra = '') => agent(
+const run = (label, phase, command, extra = '') => spawn(
   `From the repository root, run exactly \`${command}\` and nothing else. ${extra}Return ok=true only if it exited 0, and its output verbatim (the last 40 lines) as \`output\`.`,
   { label, phase, schema: STEP, effort: 'low' },
 )
@@ -122,16 +137,20 @@ let stopped = null
 const maxTasks = A.maxTasks || null
 let started = 0
 let answersTried = -1 // the answered count last processed: never retried while it stays the same
+let runStarted = null // the first plan's `now`: when this run started
+const tasksStarted = []
+let repairs = 0
 
 for (let round = 1; ; round++) {
   // ---------------------------------------------------------------- Plan
   phase('Plan')
   const want = A.concurrency ? `--max ${A.concurrency}` : ''
-  const plan = await agent(
+  const plan = await spawn(
     `Run exactly \`${RP} build plan ${want} ${quotaArgs}\` from the repository root and return its JSON output as the structured result, unchanged. Do nothing else.`,
     { label: `plan:${round}`, phase: 'Plan', schema: PLAN, effort: 'low' },
   )
   if (!plan) { stopped = 'the plan step failed'; break }
+  if (runStarted === null && typeof plan.now === 'number') runStarted = plan.now
   results.rounds = round
   const settings = plan.settings || {}
   const limit = maxTasks || (settings.build && settings.build.maxTasks) || 8
@@ -140,7 +159,7 @@ for (let round = 1; ; round++) {
   if (answered && answered !== answersTried) {
     answersTried = answered
     // Answers first: a change becomes a task, and an answered blocking question releases its task.
-    const done = await agent(
+    const done = await spawn(
       `People answered ${answered} assumption(s) in docs/assumptions/. Process them as \`discipline doc answers\` describes (run it and follow it), from the repository root. Return ok=true when each answered item is settled, and a short summary as \`output\`.`,
       { label: `answers:${round}`, phase: 'Plan', schema: STEP },
     )
@@ -155,6 +174,7 @@ for (let round = 1; ; round++) {
     break
   }
   started += batch.length
+  tasksStarted.push(...batch.map((t) => t.id))
   const parallel = batch.length > 1
   log(`round ${round}: building ${batch.map((t) => t.id).join(', ')}${parallel ? ' in parallel worktrees' : ''}`)
 
@@ -162,13 +182,13 @@ for (let round = 1; ; round++) {
   phase('Build')
   const built = await pipeline(
     batch,
-    (task) => agent(
+    (task) => spawn(
       `From the repository root run exactly \`${RP} build prepare ${task.id}${parallel ? ' --worktree' : ''}\`. Return ok=true if it exited 0, its JSON's \`path\` as \`path\`, and otherwise its error as \`error\`. Do nothing else.`,
       { label: `prepare:${task.id}`, phase: 'Build', schema: PREPARED, effort: 'low' },
     ),
     (prep, task) => {
       if (!prep || !prep.ok) return { task, failed: `could not prepare: ${prep ? prep.error : 'the step failed'}` }
-      return agent(builderPrompt(task, settings, parallel ? prep.path : null, null),
+      return spawn(builderPrompt(task, settings, parallel ? prep.path : null, null),
         { label: `build:${task.id}`, phase: 'Build', schema: BUILT, agentType: BUILDER })
         .then((b) => ({ task, prep, b }))
     },
@@ -189,7 +209,7 @@ for (let round = 1; ; round++) {
     const items = (r.b.assumptions || []).map((x) => ({ ...x, proposal: task.proposal, task: task.id }))
     if (r.b.blocking) items.push({ ...r.b.blocking, proposal: task.proposal, task: task.id, blocking: true })
     if (items.length) {
-      const listed = await agent(
+      const listed = await spawn(
         `From the repository root: write this JSON verbatim to .claude/build/assumptions.json (a quoted heredoc, so nothing is interpolated), run \`${RP} assumptions add --json .claude/build/assumptions.json && rm .claude/build/assumptions.json\`, and return ok=true if it exited 0 with its output.\n${JSON.stringify(items)}`,
         { label: `assumptions:${task.id}`, phase: 'Verify', schema: STEP, effort: 'low' },
       )
@@ -216,8 +236,9 @@ for (let round = 1; ; round++) {
     if (check && !check.ok) {
       // One repair, in the repository itself (the work is integrated by now), confined to the task again.
       const resumed = await run(`resume:${task.id}`, 'Verify', `${RP} build prepare ${task.id} --resume`)
+      if (resumed && resumed.ok) repairs += 1
       const repair = resumed && resumed.ok
-        ? await agent(builderPrompt(task, settings, null, check.output), { label: `repair:${task.id}`, phase: 'Verify', schema: BUILT, agentType: BUILDER })
+        ? await spawn(builderPrompt(task, settings, null, check.output), { label: `repair:${task.id}`, phase: 'Verify', schema: BUILT, agentType: BUILDER })
         : null
       if (repair && repair.finished !== false) check = await run(`built-again:${task.id}`, 'Verify', `${RP} build integrate ${task.id} && ${RP} tasks built ${task.id} --strict --json`)
       else if (repair) check = { ok: false, output: `the repair did not finish either: ${(repair.problems || []).join('; ')}` }
@@ -268,4 +289,14 @@ for (let round = 1; ; round++) {
   if (stopped) break
 }
 
-return { stopped, ...results }
+// ---------------------------------------------------------------- Record
+// The run for the runs log; `agents` counts this record step too.
+phase('Record')
+const runInfo = { started: runStarted, agents: spawned + 1, tasks: tasksStarted, repairs, flakes: flakes.slice() }
+const logged = await spawn(
+  `From the repository root: write this JSON verbatim to .claude/build/run.json (a quoted heredoc, so nothing is interpolated), run \`${RP} build record .claude/build/run.json && rm .claude/build/run.json\`, and return ok=true if it exited 0 with its output.\n${JSON.stringify(runInfo)}`,
+  { label: 'record', phase: 'Record', schema: STEP, effort: 'low' },
+)
+if (!logged || !logged.ok) log('could not log this run in .claude/review/runs.jsonl')
+
+return { stopped, ...results, run: runInfo }

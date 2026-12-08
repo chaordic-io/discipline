@@ -21,3 +21,5 @@ Look for:
 9. Tests of spec rules that don't name the rule's ID, when the spec uses rule IDs (`specRules` in `.agents/profile.json`). Whether the expected values match the spec is the behaviour lens's job.
 
 Report only concrete, actionable gaps, each with the file, the line of the untested code, which behaviour is untested, and a sketch of the missing test. Severity: high (a business rule or security behaviour is untested), medium (an error path is untested), low (nice to have).
+
+**Kinds:** give each finding a `kind`, a short kebab-case slug for what sort of problem it is, so repeats can be counted. Reuse one of these, or one an earlier finding in the unit uses, wherever it fits: `missing-test`, `untested-error-path`, `assertion-cannot-fail`, `missing-property-test`, `fake-instead-of-real-service`, `flaky-test`, `test-written-to-pass`, `regression-test-passes-without-fix`.

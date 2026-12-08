@@ -26,3 +26,5 @@ Check for:
 Leave these to their own lenses when the unit has them: query cost and indexes (performance), API and contract consistency (contracts), dependencies (supply-chain).
 
 Report only substantive issues, each with file, line, the problem, why it matters and a concrete recommendation. Severity: high/medium/low.
+
+**Kinds:** give each finding a `kind`, a short kebab-case slug for what sort of problem it is, so repeats can be counted. Reuse one of these, or one an earlier finding in the unit uses, wherever it fits: `layer-violation`, `logic-in-handler`, `violated-invariant`, `concept-defined-twice`, `hard-coded-variant`, `write-outside-transaction`, `missing-constraint`, `mutated-history`, `reversed-decision`, `missing-trace`, `error-logged-as-expected`.

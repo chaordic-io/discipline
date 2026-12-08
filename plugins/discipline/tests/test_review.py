@@ -83,7 +83,7 @@ class UnitTest(unittest.TestCase):
 
 
 class StateTest(unittest.TestCase):
-    PATHS = ("STATE", "HISTORY", "USAGE", "LEDGER", "RUN", "INDEX", "TREES")
+    PATHS = ("STATE", "HISTORY", "USAGE", "LEDGER", "RUN", "INDEX", "TREES", "RUNS")
 
     def setUp(self):
         import tempfile
@@ -92,7 +92,7 @@ class StateTest(unittest.TestCase):
         review.STATE = self.tmp
         review.HISTORY, review.USAGE = self.tmp / "history.jsonl", self.tmp / "statusline.json"
         review.LEDGER, review.RUN, review.INDEX = self.tmp / "ledger.jsonl", self.tmp / "run.json", self.tmp / "snapshot.index"
-        review.TREES = self.tmp / "trees.jsonl"
+        review.TREES, review.RUNS = self.tmp / "trees.jsonl", self.tmp / "runs.jsonl"
         self.units = mock.patch.object(review, "UNITS", SAMPLE)
         self.units.start()
         # `record` lists questions in docs/assumptions/: keep those in the temporary folder too.
@@ -146,20 +146,45 @@ class StateTest(unittest.TestCase):
         self.assertIn("**Page size?**", report)
 
     def test_an_open_question_is_carried_with_what_is_needed_to_build_it(self):
+        # Defect or question is a finding's `type`, its `kind` the reviewer's slug
+        # (docs/decisions/2026-12-08-a-finding-s-kind-is-a-slug-defect-or-question-moves-to-type.md).
         import json
-        src = self.tmp / "outcomes.json"
         q = {"unit": "u", "lens": "behaviour", "severity": "low", "file": "f", "line": 2, "title": "Page size?", "status": "open",
              "reason": "not built yet: fixer failed", "scenario": "spec silent", "fix": "50", "options": ["50", "100"],
-             "kind": "question", "blocking": False, "confirmed": True}
-        src.write_text(json.dumps([q, {**q, "title": "A defect", "kind": None, "options": None}]))
+             "type": "question", "kind": "unwritten-default", "blocking": False, "confirmed": True}
+        src = self.tmp / "outcomes.json"
+        src.write_text(json.dumps([q, {**q, "title": "A defect", "type": "defect", "kind": "Missing Test", "options": None}]))
         with redirect_stdout(io.StringIO()) as out:
             review.cmd_record(argparse.Namespace(file=str(src)))
         self.assertNotIn("listed", out.getvalue())  # nothing built yet, nothing to confirm yet
         rows = {r["title"]: r for r in review.carried()}
-        self.assertEqual({k: rows["Page size?"][k] for k in ("kind", "options", "blocking", "confirmed", "fix")},
-                         {"kind": "question", "options": ["50", "100"], "blocking": False, "confirmed": True, "fix": "50"})
-        self.assertNotIn("kind", rows["A defect"])
+        self.assertEqual({k: rows["Page size?"][k] for k in ("type", "kind", "options", "blocking", "confirmed", "fix")},
+                         {"type": "question", "kind": "unwritten-default", "options": ["50", "100"], "blocking": False,
+                          "confirmed": True, "fix": "50"})
+        self.assertNotIn("type", rows["A defect"])
+        self.assertEqual(rows["A defect"]["kind"], "missing-test")  # a defect keeps its kind, as a slug
         self.assertEqual(review.open_questions(), [])  # not a question waiting for people
+
+    def test_an_open_question_recorded_before_type_existed_is_still_carried_as_one(self):
+        """Old history marked an open question with `kind: "question"`; it stays a question, of unknown kind."""
+        import json
+        q = {"unit": "u", "lens": "behaviour", "severity": "low", "file": "f", "line": 2, "title": "Page size?", "status": "open",
+             "reason": "not built yet: fixer failed", "scenario": "spec silent", "fix": "50", "options": ["50", "100"],
+             "kind": "question", "blocking": False, "confirmed": True, "at": 1}
+        self.write_history(q, {**q, "title": "A defect", "kind": None, "options": None, "at": 2})
+        rows = {r["title"]: r for r in review.carried()}
+        self.assertEqual({k: rows["Page size?"][k] for k in ("type", "options", "blocking", "confirmed", "fix")},
+                         {"type": "question", "options": ["50", "100"], "blocking": False, "confirmed": True, "fix": "50"})
+        self.assertNotIn("kind", rows["Page size?"])
+        self.assertEqual(set(rows["A defect"]) & {"type", "kind"}, set())
+        self.assertEqual([review.finding_kind(h) for h in review.history()], ["unknown", "unknown"])
+        # Recorded again (an old outcomes file), the old marker becomes the new form.
+        src = self.tmp / "old.json"
+        src.write_text(json.dumps([{**q, "title": "Again"}]))
+        with redirect_stdout(io.StringIO()):
+            review.cmd_record(argparse.Namespace(file=str(src)))
+        again = next(h for h in review.history() if h["title"] == "Again")
+        self.assertEqual((again["type"], again["kind"]), ("question", None))
 
     def test_record_lists_for_people_before_writing_the_history(self):
         import json
@@ -425,6 +450,139 @@ class StateTest(unittest.TestCase):
         earlier = {"unit": "u", "file": "f", "title": "T", "status": "open", "at": 100}
         review.HISTORY.write_text(json.dumps(later) + "\n" + json.dumps(earlier) + "\n")  # union merge order
         self.assertEqual(review.latest_outcomes()[("u", "f", "T")]["status"], "fixed")
+
+    def test_a_kind_is_always_a_short_kebab_case_slug_or_nothing(self):
+        slug = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+        tricky = ["missing-test", "Missing Test", "  n+1 query  ", "UNVALIDATED_input", "--x--", "a--b", "ü-umlaut",
+                  "", "   ", "---", "日本語", "x" * 100, "a-" * 30, "tab\tand\nnewline", "SQL-injection!", "e9: logged as error"]
+        rng = __import__("random").Random(7)
+        alphabet = "aZ09 -_.:/!\t\nüß+"
+        tricky += ["".join(rng.choice(alphabet) for _ in range(rng.randint(0, 60))) for _ in range(500)]
+        for value in tricky:
+            out = review.slug(value)
+            if out is None:
+                continue
+            self.assertRegex(out, slug, repr(value))
+            self.assertLessEqual(len(out), review.KIND_MAX, repr(value))
+            self.assertEqual(review.slug(out), out, repr(value))  # idempotent: a slug read back is the same slug
+        self.assertEqual(review.slug("Missing Test"), "missing-test")
+        self.assertEqual(review.slug("a-" * 30), ("a-" * 20).rstrip("-"))  # cut, never ending in a hyphen
+        for nothing in ("", "---", "日本語", None, 3, ["x"]):
+            self.assertIsNone(review.slug(nothing), repr(nothing))
+
+    def test_kinds_round_trip_through_the_history_and_rows_without_one_read_as_unknown(self):
+        import json
+        base = {"unit": "core", "lens": "tests", "file": "src/core/a.py", "status": "fixed"}
+        src = self.tmp / "o.json"
+        src.write_text(json.dumps([{**base, "title": "A", "kind": "missing-test"}, {**base, "title": "B", "kind": "N+1 Query"},
+                                   {**base, "title": "C"}, {**base, "title": "D", "kind": "!!"}]))
+        with redirect_stdout(io.StringIO()):
+            review.cmd_record(argparse.Namespace(file=str(src)))
+        written = [json.loads(line) for line in review.HISTORY.read_text().splitlines()]
+        self.assertEqual([(r["kind"], r["type"]) for r in written],
+                         [("missing-test", "defect"), ("n-1-query", "defect"), (None, "defect"), (None, "defect")])
+        self.assertEqual([review.finding_kind(h) for h in review.history()], ["missing-test", "n-1-query", "unknown", "unknown"])
+        # Old history, recorded before kinds existed, stays readable: every row of unknown kind.
+        self.write_history({**base, "title": "Old", "at": 1}, {**base, "title": "Older", "status": "open", "at": 2})
+        self.assertEqual([review.finding_kind(h) for h in review.history()], ["unknown", "unknown"])
+        with self.assertRaises(SystemExit):
+            src.write_text(json.dumps([{**base, "title": "E", "type": "nit"}]))
+            review.cmd_record(argparse.Namespace(file=str(src)))
+
+    def test_show_names_each_earlier_finding_s_kind_so_reviewers_reuse_it(self):
+        self.write_history({"unit": "core", "lens": "tests", "file": "src/core/a.py", "line": 3, "title": "No test for refunds",
+                            "status": "fixed", "kind": "missing-test", "at": 1},
+                           {"unit": "core", "lens": "security", "file": "src/core/b.py", "title": "Old finding", "status": "rejected", "at": 2})
+        with mock.patch.object(review, "repo_files", return_value=[]), redirect_stdout(io.StringIO()) as out:
+            review.cmd_show(argparse.Namespace(unit="core"))
+        self.assertIn("- [fixed] (tests/missing-test) src/core/a.py:3 No test for refunds", out.getvalue())
+        self.assertIn("- [rejected] (security) src/core/b.py: Old finding", out.getvalue())
+
+    def plan_run(self, started: int, units=("core", "web")) -> None:
+        review.save(review.RUN, {"tree": "t", "hashes": {}, "started": started,
+                                 "selected": [{"unit": u, "lenses": ["tests"], "reason": "changed"} for u in units]})
+
+    def test_record_logs_the_planned_run_once(self):
+        import json
+        started = review.now_ms() - 60_000
+        self.plan_run(started)
+        src = self.tmp / "o.json"
+        flake = {"lens": "tests", "unit": "core", "file": "src/core/a.py", "title": "T"}
+        src.write_text(json.dumps({"outcomes": [{"unit": "core", "file": "src/core/a.py", "title": "T", "status": "fixed",
+                                                 "kind": "missing-test"}],
+                                   "run": {"agents": 9, "repairs": 1, "flakes": [flake]}}))
+        with redirect_stdout(io.StringIO()) as out:
+            review.cmd_record(argparse.Namespace(file=str(src)))
+        self.assertIn("recorded 1", out.getvalue())
+        [run] = review.runs()
+        self.assertEqual({k: run[k] for k in ("loop", "started", "agents", "units", "repairs", "flakes")},
+                         {"loop": "review", "started": started, "agents": 9, "units": ["core", "web"], "repairs": 1, "flakes": [flake]})
+        self.assertTrue(run["run"].startswith("review-") and run["run"].endswith("Z"), run["run"])
+        self.assertGreaterEqual(run["finished"], started)
+        self.assertEqual(review.history()[0]["kind"], "missing-test")
+        # Recording again (a retried record step) adds the outcomes again but never the run.
+        with redirect_stdout(io.StringIO()):
+            review.cmd_record(argparse.Namespace(file=str(src)))
+        self.assertEqual(len(review.RUNS.read_text().splitlines()), 1)
+        # A list of outcomes (the format before run info existed) still logs a run, with nothing counted.
+        self.plan_run(started + 1000, units=("web",))
+        src.write_text(json.dumps([{"unit": "web", "file": "src/web/x", "title": "U", "status": "open"}]))
+        with redirect_stdout(io.StringIO()):
+            review.cmd_record(argparse.Namespace(file=str(src)))
+        later = review.runs()[-1]
+        self.assertEqual((later["units"], later["agents"], later["repairs"], later["flakes"]), (["web"], None, None, []))
+
+    def test_record_after_a_run_that_ended_at_the_plan_logs_no_run(self):
+        # SPEC §6: a review run that ends before its Record step is not logged, even by a later hand-run
+        # `record`.
+        import json
+        import time
+        src = self.tmp / "o.json"
+        src.write_text(json.dumps([{"unit": "core", "file": "f", "title": "T", "status": "fixed"}]))
+        review.USAGE.write_text(json.dumps({"captured_at": int(time.time()),
+                                            "rate_limits": {"seven_day": {"used_percentage": 90}}}))
+        with mock.patch.object(review, "snapshot_tree", return_value="tree"), redirect_stdout(io.StringIO()):
+            review.cmd_plan(argparse.Namespace(unit=None, lens=None, max_units=4, stop_at=80))  # usage guard
+            review.cmd_record(argparse.Namespace(file=str(src)))
+        self.assertFalse(review.RUNS.exists())
+        # Nothing to review (no unit selected, no open finding): the workflow returns before Record.
+        review.USAGE.unlink()
+        with mock.patch.object(review, "snapshot_tree", return_value="tree"), \
+                mock.patch.object(review, "all_hashes", return_value={}), \
+                mock.patch.object(review, "repo_files", return_value=[]), redirect_stdout(io.StringIO()):
+            review.cmd_plan(argparse.Namespace(unit=["none-such"], lens=None, max_units=4, stop_at=101))
+            self.assertEqual(json.loads(review.RUN.read_text())["selected"], [])
+            review.cmd_record(argparse.Namespace(file=str(src)))
+        self.assertFalse(review.RUNS.exists())
+        # A run that already reached `mark` is not logged again by a later `record` either.
+        self.plan_run(review.now_ms())
+        review.finish_run(review.load(review.RUN, None))
+        with redirect_stdout(io.StringIO()):
+            review.cmd_record(argparse.Namespace(file=str(src)))
+        self.assertFalse(review.RUNS.exists())
+
+    def test_record_without_a_planned_run_logs_no_run_and_a_bad_run_records_nothing(self):
+        import json
+        src = self.tmp / "o.json"
+        src.write_text(json.dumps({"outcomes": [{"unit": "core", "file": "f", "title": "T", "status": "fixed"}], "run": {"agents": 3}}))
+        with redirect_stdout(io.StringIO()):
+            review.cmd_record(argparse.Namespace(file=str(src)))
+        self.assertFalse(review.RUNS.exists())  # outcomes recorded by hand, no loop run
+        self.plan_run(review.now_ms())
+        before = review.HISTORY.read_text()
+        for bad in ({"agents": -1}, {"agents": "nine"}, {"repairs": True}, {"flakes": "x"}, {"units": "core"}):
+            src.write_text(json.dumps({"outcomes": [{"unit": "core", "file": "f", "title": "U", "status": "fixed"}], "run": bad}))
+            with self.assertRaises(SystemExit, msg=repr(bad)), redirect_stdout(io.StringIO()):
+                review.cmd_record(argparse.Namespace(file=str(src)))
+        self.assertEqual(review.HISTORY.read_text(), before)
+        self.assertFalse(review.RUNS.exists())
+
+    def test_runs_read_in_start_order_whatever_the_file_order(self):
+        import json
+        rows = [{"run": "review-b", "loop": "review", "started": 200}, {"run": "build-a", "loop": "build", "started": 100}]
+        review.RUNS.write_text("".join(json.dumps(r) + "\n" for r in rows))  # as a union merge may leave them
+        self.assertEqual([r["run"] for r in review.runs()], ["build-a", "review-b"])
+        self.assertEqual(review.run_id("review", 1765211000123), "review-2025-12-08T16:23:20.123Z")
 
     def test_record_stamps_rows_in_order(self):
         import json
@@ -840,8 +998,11 @@ class WorkflowBookkeepingTest(unittest.TestCase):
 
     PLAN = {"lenses": ["behaviour", "tests"], "quota": {"ok": True, "known": False}, "open": [],
             "selected": [{"unit": "core", "lenses": ["behaviour"], "reason": "never reviewed"}], "remainingUnits": 0, "uncovered": []}
-    DEFECT = {"lens": "behaviour", "severity": "medium", "file": "src/a.py", "title": "D1", "kind": "defect", "scenario": "s", "fix": "f"}
-    QUESTION = {"lens": "behaviour", "severity": "low", "file": "src/a.py", "title": "Q1", "kind": "question",
+    # Defect or question is a finding's `type`; its `kind` is the reviewer's slug
+    # (docs/decisions/2026-12-08-a-finding-s-kind-is-a-slug-defect-or-question-moves-to-type.md).
+    DEFECT = {"lens": "behaviour", "severity": "medium", "file": "src/a.py", "title": "D1", "type": "defect", "kind": "off-by-one",
+              "scenario": "s", "fix": "f"}
+    QUESTION = {"lens": "behaviour", "severity": "low", "file": "src/a.py", "title": "Q1", "type": "question", "kind": "unwritten-default",
                 "scenario": "unclear", "fix": "50", "options": ["50", "100"], "blocking": False}
 
     def run_loop(self, fix, findings=None, verdicts=None, plan=None, args=None, extra=None):
@@ -861,14 +1022,52 @@ class WorkflowBookkeepingTest(unittest.TestCase):
         return prompt.split("Questions to build on their recommended option", 1)[1].split("\nFix each one.", 1)[0] \
             if "Questions to build on their recommended option" in prompt else ""
 
+    def test_findings_keep_their_kind_and_type_and_the_run_is_passed_to_record(self):
+        import json
+        fix = {"fixed": ["core#1"], "rejected": [], "assumed": [{"id": "core#2"}], "gatePassing": True, "gateFailures": []}
+        outcomes, prompts, result = self.run_loop(fix=fix)
+        self.assertEqual({t: (o["kind"], o["type"]) for t, o in outcomes.items()},
+                         {"D1": ("off-by-one", "defect"), "Q1": ("unwritten-default", "question"), "Q2": ("unwritten-default", "question")})
+        self.assertIn("Give each finding a `kind`", prompts["review:core"])
+        self.assertIn('report type="question"', prompts["review:core"])
+        # The record step writes the outcomes and the run in one file for `review record`.
+        written = json.loads(prompts["record"].split("is interpolated):\n", 1)[1].split("\n2. Run", 1)[0])
+        self.assertEqual([o["title"] for o in written["outcomes"]], [o["title"] for o in result["outcomes"]])
+        self.assertEqual(written["run"], result["run"])
+        self.assertIn("discipline review record .claude/review/outcomes.tmp.json", prompts["record"])
+        # Every agent the run spawned is counted, the record step included; Q2 got no verdict from two verifiers.
+        self.assertEqual(result["run"], {"agents": len(prompts), "repairs": 0,
+                                         "flakes": [{"lens": "behaviour", "unit": "core", "file": "src/a.py", "title": "Q2"}]})
+        self.assertIn("verify-again:core", prompts)
+
+    def test_the_schema_asks_every_finding_for_a_kind(self):
+        text = (PLUGIN / "workflows" / "review-loop.js").read_text()
+        schema = text.split("const findingSchema", 1)[1].split("})", 1)[0]
+        self.assertIn("kind: { type: 'string', pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'", schema)
+        self.assertIn("type: { type: 'string', enum: ['defect', 'question']", schema)
+        self.assertIn("'kind'", schema.split("required:", 1)[1])
+
+    def test_a_second_fix_pass_counts_as_a_repair_and_silent_verifiers_as_flakes(self):
+        fix = {"fixed": ["core#1"], "rejected": [], "assumed": [], "gatePassing": True, "gateFailures": []}
+        regression = {**self.DEFECT, "title": "R1", "kind": "regression"}
+        outcomes, prompts, result = self.run_loop(fix=fix, findings=[self.DEFECT], verdicts=[], extra={
+            "delta:1": {"findings": [regression], "coverage": [], "skipped": []},
+            "fix:delta1": {"fixed": ["delta1#1"], "rejected": [], "assumed": [], "gatePassing": True, "gateFailures": []},
+            "delta:2": {"findings": [], "coverage": [], "skipped": []}})
+        self.assertEqual((outcomes["R1"]["status"], outcomes["R1"]["kind"]), ("fixed", "regression"))
+        self.assertEqual(result["run"]["repairs"], 1)
+        self.assertEqual(result["run"]["flakes"], [{"lens": "behaviour", "unit": "core", "file": "src/a.py", "title": "D1"}])
+        self.assertEqual(result["run"]["agents"], len(prompts))
+
     def test_questions_put_off_by_a_failed_fixer_stay_open_and_are_built_next_run(self):
         outcomes, prompts, _ = self.run_loop(fix=None)
         q1 = outcomes["Q1"]
-        self.assertEqual((q1["status"], q1["kind"], q1["confirmed"], q1["options"]), ("open", "question", True, ["50", "100"]))
+        self.assertEqual((q1["status"], q1["type"], q1["kind"], q1["confirmed"], q1["options"]),
+                         ("open", "question", "unwritten-default", True, ["50", "100"]))
         self.assertEqual(outcomes["D1"]["status"], "open")
         # The next run: the open question is carried (as review.carried() gives it) and built on its recommendation.
         carried = {k: q1.get(k) for k in ("unit", "lens", "severity", "file", "line", "title", "scenario", "fix", "confirmed",
-                                          "kind", "options", "blocking")}
+                                          "type", "kind", "options", "blocking")}
         plan = {**self.PLAN, "selected": [], "open": [carried]}
         outcomes, prompts, _ = self.run_loop(fix={"fixed": [], "rejected": [], "assumed": [{"id": "open#1"}], "gatePassing": True,
                                                   "gateFailures": []}, plan=plan)
@@ -881,7 +1080,7 @@ class WorkflowBookkeepingTest(unittest.TestCase):
         self.assertNotIn("Q2", self.build_section(prompts["fix"]))
         self.assertIn("Q1", self.build_section(prompts["fix"]))
         q2 = outcomes["Q2"]
-        self.assertEqual((q2["status"], q2["kind"], q2["confirmed"]), ("open", "question", False))
+        self.assertEqual((q2["status"], q2["type"], q2["confirmed"]), ("open", "question", False))
         self.assertEqual((outcomes["Q1"]["status"], outcomes["D1"]["status"]), ("assumed", "fixed"))
         self.assertEqual([a["title"] for a in result["assumed"]], ["Q1"])
 
@@ -939,7 +1138,7 @@ class WorkflowBookkeepingTest(unittest.TestCase):
         out = subprocess.run(["node", str(PLUGIN / "tests" / "run_workflow.js")], input=stdin, capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stderr)
         q1 = json.loads(out.stdout)["result"]["outcomes"][0]
-        self.assertEqual((q1["status"], q1["kind"], q1["confirmed"]), ("open", "question", True))
+        self.assertEqual((q1["status"], q1["type"], q1["confirmed"]), ("open", "question", True))
 
 
 if __name__ == "__main__":

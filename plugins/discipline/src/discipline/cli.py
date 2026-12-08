@@ -16,7 +16,7 @@
     discipline tasks new|list|plan|start|built|set
                                       the build steps of accepted proposals: what can be built next,
                                       and when a task is done (built, then reviewed)
-    discipline build plan|prepare|integrate|commit|cleanup
+    discipline build plan|prepare|integrate|commit|cleanup|record
                                       the build loop's bookkeeping: what to build, a builder's
                                       worktree and guard, bringing its work back, committing with trailers
     discipline trace <ref>            how and why something was built: from a proposal, a task, an

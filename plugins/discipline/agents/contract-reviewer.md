@@ -18,3 +18,5 @@ Read the contract first, then `docs/SPEC.md` for the behaviour behind it, then t
 6. **Generated artefacts:** the committed contract and generated clients are current. The gate checks this; report a gap in the gate, not each stale file.
 
 Report only concrete drift, each with both sides (the contract's line and the code's line), which consumer breaks and how, and the fix (change the code, change the contract, or version it). Severity: high (a consumer breaks or silently misreads data; an unversioned breaking change), medium (undocumented behaviour consumers may come to rely on; a new interface inconsistent with the conventions), low (descriptions, examples).
+
+**Kinds:** give each finding a `kind`, a short kebab-case slug for what sort of problem it is, so repeats can be counted. Reuse one of these, or one an earlier finding in the unit uses, wherever it fits: `contract-drift`, `undocumented-field`, `hand-written-client`, `unhandled-status`, `contract-spec-mismatch`, `breaking-change`, `inconsistent-convention`, `stale-generated-client`.

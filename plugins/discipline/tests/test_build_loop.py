@@ -62,6 +62,24 @@ class BuildLoopTest(unittest.TestCase):
         self.assertEqual(out["calls"], [{"name": "discipline:review-loop", "args": {"units": ["billing"]}}])
         self.assertIn("build commit invoicing/01", out["prompts"]["commit:1"])
 
+    def test_every_run_ends_by_logging_itself_with_build_record(self):
+        fail = {"ok": False, "output": "code changed without a test"}
+        responses = self.happy(**{"plan:1": {**plan([task("invoicing/01")]), "now": 1765211000123},
+                                  "built:invoicing/01": fail, "resume:invoicing/01": OK, "repair:invoicing/01": BUILT,
+                                  "built-again:invoicing/01": OK, "commit:1": None})
+        out = self.run_loop(responses)
+        run = out["result"]["run"]
+        self.assertEqual({k: run[k] for k in ("started", "tasks", "repairs")}, {"started": 1765211000123, "tasks": ["invoicing/01"], "repairs": 1})
+        self.assertEqual(run["agents"], len(out["prompts"]))  # every agent the run spawned, the record step included
+        self.assertEqual(run["flakes"], [{"step": "commit:1"}])  # a step whose agent returned nothing
+        prompt = out["prompts"]["record"]
+        self.assertIn("discipline build record .claude/build/run.json && rm .claude/build/run.json", prompt)
+        self.assertEqual(json.loads(prompt.rsplit("\n", 1)[1]), run)
+        # A run that stops at once is logged too, without a start when no plan came back.
+        out = self.run_loop({})
+        self.assertEqual(out["result"]["run"], {"started": None, "agents": 2, "tasks": [], "repairs": 0, "flakes": [{"step": "plan:1"}]})
+        self.assertIn("build record", out["prompts"]["record"])
+
     def test_a_failed_verification_gets_one_repair(self):
         fail = {"ok": False, "output": "code changed without a test"}
         out = self.run_loop(self.happy(**{"built:invoicing/01": fail, "resume:invoicing/01": OK, "repair:invoicing/01": BUILT,

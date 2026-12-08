@@ -8,7 +8,7 @@ export const meta = {
     { title: 'Verify', detail: 'one skeptic per unit refutes that unit’s findings in a batch; refuted critical/high security and supply-chain findings get a second, independent verifier; then a check that nothing was written' },
     { title: 'Fix', detail: 'one fixer for all confirmed findings, and the recommended option of each question that is not blocking; lint + the affected tests at the end (the full gate runs after the loop)' },
     { title: 'Delta', detail: 'review only the fixer’s diff; fix again if needed' },
-    { title: 'Record', detail: 'append outcomes to history, list assumptions and questions in docs/assumptions/ for people, mark reviewed pairs in the ledger' },
+    { title: 'Record', detail: 'append outcomes to history and the run to the runs log, list assumptions and questions in docs/assumptions/ for people, mark reviewed pairs in the ledger' },
   ],
 }
 
@@ -24,7 +24,12 @@ export const meta = {
 //   `discipline review touched` then proves that the read-only phases changed nothing in the reviewed units.
 // - A refuted critical/high finding in a SECOND_OPINION lens is rejected only if a second,
 //   independent verifier also refutes it; if the two disagree, the fixer gets it.
-// - A finding of kind `question` (the spec, decisions and proposals don't settle the behaviour) is
+// - Every finding has a `kind`, a short kebab-case slug the reviewer chooses (missing-test,
+//   unvalidated-input), so `discipline retro` can count repeats; whether it is a defect or a question
+//   is its `type` (docs/decisions/2026-12-08-a-finding-s-kind-is-a-slug-defect-or-question-moves-to-type.md).
+// - Each run that reaches Record is logged in .claude/review/runs.jsonl (`review record`): the agents it
+//   spawned, the units, the extra fix passes (repairs) and the verifier flakes.
+// - A finding of type `question` (the spec, decisions and proposals don't settle the behaviour) is
 //   verified like any other. Unless it is blocking, the fixer builds the recommended option and it is
 //   recorded as `assumed`; either way it is listed in docs/assumptions/<proposal>.md, a checklist people
 //   answer by ticking (`discipline assumptions`). A blocking question (a very high bar) gets nothing built and holds
@@ -38,6 +43,9 @@ const stopAt5h = A.stopAt5h || null // opt-in per run: the same for the 5-hour l
 const guarded = !!(stopAt || stopAt5h)
 const quotaArgs = [stopAt ? `--stop-at ${stopAt}` : '', stopAt5h ? `--stop-at-5h ${stopAt5h}` : ''].filter(Boolean).join(' ')
 const reviewOpts = A.reviewModel ? { model: A.reviewModel } : {}
+// Every agent this run spawns, for the runs log (.claude/review/runs.jsonl).
+let spawned = 0
+const spawn = (prompt, opts) => { spawned += 1; return agent(prompt, opts) }
 const RP = 'discipline review'
 // The read-only agent type for reviewers and verifiers: the plugin's agents/review-reader.md, whose
 // writes the plugin's PreToolUse hook (hooks/readonly_guard.py) blocks.
@@ -126,13 +134,14 @@ const findingSchema = (lenses) => ({
     file: { type: 'string' },
     line: { type: 'number' },
     title: { type: 'string' },
-    kind: { type: 'string', enum: ['defect', 'question'], description: 'question: the written intent does not settle the behaviour; the user decides' },
+    type: { type: 'string', enum: ['defect', 'question'], description: 'question: the written intent does not settle the behaviour; the user decides' },
+    kind: { type: 'string', pattern: '^[a-z0-9]+(-[a-z0-9]+)*$', description: 'what sort of problem it is, as a short kebab-case slug (e.g. missing-test, unvalidated-input): one the checklist suggests or an earlier finding used where one fits, so repeats can be counted' },
     scenario: { type: 'string', description: 'defect: the failure scenario; question: what is unclear and why it matters' },
     fix: { type: 'string', description: 'defect: the fix; question: the recommended option' },
     options: { type: 'array', items: { type: 'string' }, description: 'question only: the options, the current behaviour among them' },
     blocking: { type: 'boolean', description: 'question only: true only when it meets the blocking bar in the prompt; almost always false' },
   },
-  required: ['lens', 'severity', 'file', 'title', 'scenario', 'fix'],
+  required: ['lens', 'severity', 'file', 'title', 'kind', 'scenario', 'fix'],
 })
 
 const reviewSchema = (lenses) => ({
@@ -235,7 +244,7 @@ const RECORDED = {
   required: ['ok', 'recorded', 'status'],
 }
 
-const isQuestion = (f) => f.kind === 'question'
+const isQuestion = (f) => f.type === 'question'
 const describe = (f) =>
   isQuestion(f)
     ? `[${f.id}] QUESTION (${f.lens}/${f.severity}) ${f.title} @ ${f.file}${f.line ? ':' + f.line : ''}\n  unclear: ${f.scenario}\n  options: ${(f.options || []).join(' | ')}\n  recommended: ${f.fix}` +
@@ -264,7 +273,7 @@ Report the ids fixed (each entry in \`fixed\` must be exactly an id such as \`ap
 // deferred, a later run can fix them without verifying them again.
 const verdictsByIndex = (v) => new Map(((v && v.verdicts) || []).map((x) => [x.index, x]))
 const askVerifier = (findings, scope, label) =>
-  agent(
+  spawn(
     `You are a skeptical senior engineer verifying code-review findings (${scope}) of the ${PROJECT.name} repo (read-only; do not modify files).
 For EACH finding below, try to REFUTE it by reading the actual code, ${PROJECT.docs}, the decisions in force for its area or spec section (\`discipline decisions list --area <area>\` or \`--spec <section>\`, which leaves superseded ones out) and docs/proposals/. real=true only if the problem genuinely exists in the current code and the fix is worthwhile for this project. If uncertain, a matter of taste, or already handled elsewhere, real=false. A QUESTION is real=true only if those documents genuinely don't settle the behaviour (or contradict each other) and the answer matters; real=false if they answer it, or if the user already answered it (\`discipline decisions search <words>\` searches decisions, proposals and answered review questions; say where). Give a short reason either way. Return one verdict per finding, using its index.
 
@@ -304,7 +313,7 @@ const needsSecondOpinion = (f) =>
 const secondOpinion = (findings, scope) => {
   const doubtful = findings.filter(needsSecondOpinion)
   if (!doubtful.length) return Promise.resolve(findings)
-  return agent(
+  return spawn(
     `You are an independent senior engineer checking ${doubtful.length} serious code-review finding(s) (${scope}) of the ${PROJECT.name} repo (read-only; do not modify files).
 For EACH finding, decide from the actual code, ${PROJECT.docs}, whether the failure scenario can really happen: trace the inputs, the callers and the existing defences (middleware, constraints, configuration) that would stop it. real=true if it can happen and is worth fixing; real=false if a specific defence or fact rules it out — name it. Return one verdict per finding, using its index.
 
@@ -332,7 +341,7 @@ const usage = (q) => `week ${q.week === null || q.week === undefined ? '?' : q.w
 const limits = `${stopAt ? `week ${stopAt}%` : ''}${stopAt && stopAt5h ? ', ' : ''}${stopAt5h ? `5h ${stopAt5h}%` : ''}`
 const quotaOk = async (where) => {
   if (!guarded) return true
-  const q = await agent(
+  const q = await spawn(
     `Run exactly \`${RP} quota ${quotaArgs}\` from the repository root and return its JSON output unchanged. Do nothing else.`,
     { label: `quota:${where}`, phase: 'Fix', schema: QUOTA, effort: 'low' },
   )
@@ -349,7 +358,7 @@ const planArgs = [`--max-units ${maxUnits}`]
   .concat((A.units || []).map((u) => `--unit ${u}`))
   .concat((A.lenses || []).map((l) => `--lens ${l}`))
   .join(' ')
-const plan = await agent(
+const plan = await spawn(
   `Run exactly this command from the repository root and return its JSON output as the structured result, unchanged: \`${RP} plan ${planArgs} ${quotaArgs}\`. Do not run anything else and do not modify files.`,
   { label: 'plan', phase: 'Plan', schema: PLAN, effort: 'low' },
 )
@@ -365,7 +374,7 @@ if (guarded) log(`usage: ${plan.quota.known ? usage(plan.quota) : 'unknown'} (st
 if (guarded && !plan.quota.ok) return { stoppedForQuota: true, week: plan.quota.week, fiveHour: plan.quota.five_hour, stopAt, stopAt5h, remainingUnits: plan.remainingUnits + plan.selected.length }
 // Open findings from earlier runs: only those a verifier confirmed (fix deferred) go straight to
 // the fixer; the rest (unverified, or found by a delta review) are verified again below. Open rows of
-// kind `question` are questions whose build was put off for a passing reason (usage guard, a failed
+// type `question` are questions whose build was put off for a passing reason (usage guard, a failed
 // fixer, a read-only breach, the delta limit, no verdict): confirmed ones are built this run.
 const openRows = plan.open.map((f, i) => ({ ...f, id: `open#${i + 1}` }))
 const carriedAll = openRows.filter((f) => f.confirmed === true).map((f) => ({ ...f, verdict: 'confirmed in an earlier run; fix was deferred' }))
@@ -385,7 +394,7 @@ const reverifying = reverify.length ? verify(reverify, 'carried') : Promise.reso
 const perUnit = await pipeline(
   plan.selected,
   (sel) =>
-    agent(
+    spawn(
       `You are reviewing ONE unit of the ${PROJECT.name} repository through several lenses. You are STRICTLY READ-ONLY: never create, modify or delete files, never run commands that write.
 
 Unit: ${sel.unit} (${sel.since ? 'changed since its last full review' : sel.reason}). Lenses: ${sel.lenses.join(', ')}.
@@ -394,8 +403,8 @@ Unit: ${sel.unit} (${sel.since ? 'changed since its last full review' : sel.reas
 3. ${sel.since
         ? `This unit was fully reviewed before, and only some of it has changed since. Run \`${RP} diff --unit ${sel.unit} --since ${sel.since}\` and review THOSE CHANGES: read the changed files and enough surrounding code (callers, tests, the spec) to judge them. Do not re-review unchanged code, except where a change makes an existing problem worse. Files you did not read because they are unchanged are not skips.`
         : 'Read every file of the unit in full, tests included.'} Look outside the unit only to check callers, contracts, the spec, or (duplication and simplicity lenses) to search the whole repo for similar logic or for existing machinery that already does the job.
-4. Report substantive, verifiable findings only: a concrete failure scenario pointing at real code. No style nits. At most 10 per lens, most severe first. Where a finding breaks an engineering principle (E1–E10: \`discipline doc engineering\`; this project's own: .agents/ENGINEERING.md), put its ID in the title (e.g. "E9: validation failure logged as error").
-5. Where docs/SPEC.md, docs/decisions/ and docs/proposals/ don't settle what the behaviour should be (or contradict each other), and the user hasn't answered it before (\`discipline decisions search <words>\`; answered questions are also in step 1's output), don't guess and don't report a defect: report kind="question" with what is unclear and why it matters in \`scenario\`, the options in \`options\` (the current behaviour among them) and your recommended option in \`fix\`. Set \`blocking\` true ${BLOCKING}; otherwise (nearly always) the fixer builds your recommendation and people confirm or change it afterwards.
+4. Report substantive, verifiable findings only: a concrete failure scenario pointing at real code. No style nits. At most 10 per lens, most severe first. Where a finding breaks an engineering principle (E1–E10: \`discipline doc engineering\`; this project's own: .agents/ENGINEERING.md), put its ID in the title (e.g. "E9: validation failure logged as error"). Give each finding a \`kind\`: what sort of problem it is, as a short kebab-case slug. Use one the checklist suggests, or one an earlier finding in step 1's output uses (shown after the lens, e.g. "(tests/missing-test)"), wherever one fits, so repeats can be counted; make up a new one only when none does.
+5. Where docs/SPEC.md, docs/decisions/ and docs/proposals/ don't settle what the behaviour should be (or contradict each other), and the user hasn't answered it before (\`discipline decisions search <words>\`; answered questions are also in step 1's output), don't guess and don't report a defect: report type="question" with what is unclear and why it matters in \`scenario\`, the options in \`options\` (the current behaviour among them) and your recommended option in \`fix\`. Set \`blocking\` true ${BLOCKING}; otherwise (nearly always) the fixer builds your recommendation and people confirm or change it afterwards.
 In \`coverage\` give, per lens, one sentence on what you checked. List in \`skipped\` any unit file you did not read in full (ideally none).${PROJECT.scriptCheckable ? ` Exception: ${PROJECT.scriptCheckable} instead of read line by line; that is not a skip.` : ''}`,
       { label: `review:${sel.unit}`, phase: 'Review', schema: REVIEW, agentType: READER, ...reviewOpts },
     ),
@@ -452,7 +461,7 @@ if (disputed.length) log(`${disputed.length} serious findings refuted by one ver
 const touchedUnits = plan.selected.map((s) => s.unit)
 let strayWrites = []
 if (touchedUnits.length) {
-  const t = await agent(
+  const t = await spawn(
     `Run exactly \`${RP} touched ${touchedUnits.map((u) => `--unit ${u}`).join(' ')}\` from the repository root and return its JSON list as \`files\`, unchanged. Do nothing else.`,
     { label: 'touched', phase: 'Verify', schema: TOUCHED, effort: 'low' },
   )
@@ -475,13 +484,15 @@ const clip = (t, n) => (t ? String(t).slice(0, n) : null)
 const record = (f, status, reason) =>
   outcomes.push({
     unit: f.unit || null, lens: f.lens, severity: f.severity, file: f.file, line: f.line || null, title: f.title, status,
+    // What sort of finding it is (the reviewer's slug), so repeats can be counted; and defect or question.
+    kind: f.kind || null, type: isQuestion(f) ? 'question' : 'defect',
     reason: (reason || '').slice(0, 300),
     scenario: clip(f.scenario, 600), fix: clip(f.fix, 400), verdict: clip(f.verdict, 400),
     // Open findings keep their details so a later run can fix them without re-reviewing.
     // `confirmed` lets the next run skip re-verification only for verifier-confirmed findings.
     ...(status === 'open' ? { scenario: f.scenario, fix: f.fix, confirmed: f.confirmed === true } : {}),
     // An open question (its build put off for a passing reason) keeps what the next run needs to build it.
-    ...(status === 'open' && isQuestion(f) ? { kind: 'question', options: f.options || [], blocking: f.blocking === true } : {}),
+    ...(status === 'open' && isQuestion(f) ? { options: f.options || [], blocking: f.blocking === true } : {}),
     // Questions and assumptions keep what people need to decide; `review record` lists them in docs/assumptions/.
     ...(status === 'question' || status === 'assumed'
       ? { scenario: f.scenario, fix: f.fix, options: f.options || [], blocking: status === 'question' ? f.blocking === true : false }
@@ -493,7 +504,7 @@ unverified.forEach((f) => record(f, 'open', 'no verifier gave a verdict (twice):
 
 // A question whose build was put off for a passing reason (usage guard, a failed fixer, a read-only
 // breach, the delta limit) is recorded open, like a deferred defect, so the next run builds it.
-function putOff(fs, why) { fs.forEach((f) => record({ ...f, kind: 'question', blocking: false }, 'open', why)) }
+function putOff(fs, why) { fs.forEach((f) => record({ ...f, type: 'question', blocking: false }, 'open', why)) }
 // A question the fixer rejected on purpose stays a question, with nothing built: listed for people, not blocking.
 function notBuilt(fs, why) { fs.forEach((f) => record({ ...f, blocking: false }, 'question', why)) }
 
@@ -508,6 +519,8 @@ if (!readOnlyHeld) {
 const deltaHistory = []
 // True while the latest fixer pass has not been followed by a successful delta review.
 let unreviewedFix = false
+// Fix passes after the first (fixing what a delta review found): the runs log's `repairs`.
+let repairs = 0
 for (let d = 0; toFix.length || toAssume.length; d++) {
   phase('Fix')
   if (!(await quotaOk(d === 0 ? 'fix' : `fix:delta${d}`))) {
@@ -516,7 +529,8 @@ for (let d = 0; toFix.length || toAssume.length; d++) {
     putOff(toAssume, `not built yet: usage guard (${limits})`)
     break
   }
-  const fix = await agent(fixPrompt(toFix, toAssume, waiting), { label: d === 0 ? 'fix' : `fix:delta${d}`, phase: 'Fix', schema: FIXED })
+  if (d > 0) repairs += 1
+  const fix = await spawn(fixPrompt(toFix, toAssume, waiting), { label: d === 0 ? 'fix' : `fix:delta${d}`, phase: 'Fix', schema: FIXED })
   if (!fix) {
     toFix.forEach((f) => record(f, 'open', 'fixer failed'))
     putOff(toAssume, 'not built yet: fixer failed')
@@ -534,7 +548,7 @@ for (let d = 0; toFix.length || toAssume.length; d++) {
   // Built on an assumption: the questions given to build, and findings the fixer settled on its recommendation.
   const assumedById = new Map((fix.assumed || []).map((a) => [idOf(a.id), a]))
   const builtOn = (f, q, why) => {
-    const a = q ? { ...f, kind: 'question', scenario: q.unclear, options: q.options, fix: q.recommended } : f
+    const a = q ? { ...f, type: 'question', scenario: q.unclear, options: q.options, fix: q.recommended } : f
     assumedOutcomes.push(a)
     record(a, 'assumed', why)
   }
@@ -542,13 +556,13 @@ for (let d = 0; toFix.length || toAssume.length; d++) {
     const q = asked.get(f.id)
     const a = assumedById.get(f.id)
     if (q) {
-      const question = { ...f, kind: 'question', scenario: q.question.unclear, options: q.question.options, fix: q.question.recommended, blocking: true }
+      const question = { ...f, type: 'question', scenario: q.question.unclear, options: q.question.options, fix: q.question.recommended, blocking: true }
       waiting.push(question)
       // An interim security fix may have been applied anyway; the question still goes to people.
       record(question, 'question', `fixer: ${q.justification}`)
     } else if (a && a.question) builtOn(f, a.question, 'fixer built its recommendation')
     // Reported as built on an assumption without saying what was assumed: list it with the finding's own words.
-    else if (a) builtOn({ ...f, kind: 'question' }, null, 'fixer built it on an assumption it did not describe')
+    else if (a) builtOn({ ...f, type: 'question' }, null, 'fixer built it on an assumption it did not describe')
     else if (rej.has(f.id)) record(f, 'rejected', `fixer: ${rej.get(f.id)}`)
     else record(f, fixedIds.has(f.id) ? 'fixed' : 'open', fixedIds.has(f.id) ? '' : 'fixer did not report it')
   })
@@ -556,7 +570,7 @@ for (let d = 0; toFix.length || toAssume.length; d++) {
     const q = asked.get(f.id)
     if (q) {
       // The fixer judged it blocking: nothing built, and it holds back the tasks in its unit.
-      const question = { ...f, kind: 'question', scenario: q.question.unclear || f.scenario, options: q.question.options || f.options,
+      const question = { ...f, type: 'question', scenario: q.question.unclear || f.scenario, options: q.question.options || f.options,
         fix: q.question.recommended || f.fix, blocking: true }
       waiting.push(question)
       record(question, 'question', `fixer: ${q.justification}`)
@@ -581,10 +595,10 @@ for (let d = 0; toFix.length || toAssume.length; d++) {
   }
   const deltaLenses = LENSES.filter((l) => toFix.some((f) => f.lens === l) || plan.selected.some((s) => s.lenses.includes(l)))
   const builtAssumptions = assumedOutcomes.map((f) => `${f.file}: ${f.title} (built: ${f.fix})`)
-  const delta = await agent(
+  const delta = await spawn(
     `You are reviewing ONLY the changes a fixer just made to the ${PROJECT.name} repo. You are STRICTLY READ-ONLY.
 Run \`${RP} diff\` to see every change since the review snapshot. Read .agents/review-context.md for this project's specifics. Review those changes for ${PROJECT.deltaFocus}, and through the checklists of the lenses involved: ${deltaLenses.map(checklist).join('; ')}.
-Ignore pre-existing issues outside the changed lines unless the change makes them worse. A change that settles product behaviour the spec, decisions and proposals left open (in code or in docs/SPEC.md) is a finding of kind "question" (\`blocking\` true ${BLOCKING}). These were built on their recommended option on purpose and are listed for people as assumptions: check they are built well, but don't raise them as questions again: ${JSON.stringify(builtAssumptions)}. Already raised in earlier delta passes (do not repeat): ${JSON.stringify(deltaHistory)}
+Ignore pre-existing issues outside the changed lines unless the change makes them worse. A change that settles product behaviour the spec, decisions and proposals left open (in code or in docs/SPEC.md) is a finding of type "question" (\`blocking\` true ${BLOCKING}). These were built on their recommended option on purpose and are listed for people as assumptions: check they are built well, but don't raise them as questions again: ${JSON.stringify(builtAssumptions)}. Already raised in earlier delta passes (do not repeat): ${JSON.stringify(deltaHistory)}
 High bar: report only problems you have confirmed by reading the code, with a concrete failure scenario.`,
     { label: `delta:${d + 1}`, phase: 'Delta', schema: REVIEW, agentType: READER, ...reviewOpts },
   )
@@ -616,10 +630,17 @@ const noAdvance = unreviewedFix || !readOnlyHeld
 const markPairs = results
   .filter((r) => !r.failed && r.rev && !realSkips(r).length && !failedUnits.includes(r.sel.unit))
   .flatMap((r) => r.sel.lenses.map((l) => `${r.sel.unit}:${l}`))
-const rec = await agent(
+// The run for the runs log: the agents spawned (this record step included), extra fix passes and the
+// verifiers that gave no verdict; `review record` adds the start and the units from the plan.
+const runInfo = {
+  agents: spawned + 1,
+  repairs,
+  flakes: flaky.map((f) => ({ lens: f.lens, unit: f.unit || null, file: f.file, title: f.title })),
+}
+const rec = await spawn(
   `From the repository root, do exactly these steps and nothing else:
 1. Write this JSON verbatim to .claude/review/outcomes.tmp.json (use a quoted heredoc so nothing is interpolated):
-${JSON.stringify(outcomes)}
+${JSON.stringify({ outcomes, run: runInfo })}
 2. Run \`${RP} record .claude/review/outcomes.tmp.json && rm .claude/review/outcomes.tmp.json\` and return the N it prints ("recorded N") as \`recorded\`.
 3. Run \`${RP} mark ${noAdvance ? '--no-advance ' : ''}${markPairs.join(' ')}\`
 4. Run \`${RP} status\` and return its output verbatim as \`status\`. ok=true only if every command succeeded.`,
@@ -658,6 +679,8 @@ return {
     assumed: outcomes.filter((o) => o.status === 'assumed').length,
   },
   outcomes,
+  // What the runs log got for this run (`review record` adds its start and units).
+  run: runInfo,
   recordOk,
   status: rec ? rec.status : 'record step failed — run discipline review status',
 }

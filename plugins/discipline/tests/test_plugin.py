@@ -193,6 +193,20 @@ class TextTest(unittest.TestCase):
             if nums:
                 self.assertEqual(nums, list(range(1, len(nums) + 1)), path.name)
 
+    def test_every_lens_checklist_suggests_kinds_for_its_findings(self) -> None:
+        # Findings carry a `kind` (workflows/review-loop.js), so repeats can be counted; each checklist
+        # suggests a few, as kebab-case slugs the schema accepts.
+        for lens, name in lenses.CATALOGUE.items():
+            text = plugin.agent_file(name).read_text()
+            lines = [l for l in text.splitlines() if l.startswith("**Kinds:**")]
+            self.assertEqual(len(lines), 1, lens)
+            kinds = re.findall(r"`([^`]+)`", lines[0].split("wherever it fits:", 1)[1])
+            self.assertGreaterEqual(len(kinds), 3, lens)
+            self.assertEqual(len(kinds), len(set(kinds)), lens)
+            for k in kinds:
+                self.assertRegex(k, r"^[a-z0-9]+(-[a-z0-9]+)*$", f"{lens}: {k}")
+                self.assertLessEqual(len(k), 40, f"{lens}: {k}")
+
     def test_every_lens_has_its_checklist_and_the_example_units_use_them_all(self) -> None:
         for lens, name in lenses.CATALOGUE.items():
             path = plugin.agent_file(name)

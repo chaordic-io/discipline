@@ -29,3 +29,5 @@ Two kinds of output:
 - **Questions:** the spec, decisions and proposals don't settle what the behaviour should be, or contradict each other. Never guess and never report this as a defect. Report it as a question: what is unclear and why it matters (with a scenario), the options (at least two, the current behaviour among them), and your recommended option. The user decides; the fixer never sees questions.
 
 Don't report style, architecture or test coverage as such; other lenses own those. Report only what you can tie to a written rule or a concrete gap in one.
+
+**Kinds:** give each finding a `kind`, a short kebab-case slug for what sort of problem it is, so repeats can be counted. Reuse one of these, or one an earlier finding in the unit uses, wherever it fits: `rule-mismatch`, `wrong-rounding`, `wrong-permission`, `illegal-transition`, `reversed-decision`, `test-pins-current-behaviour`, `misleading-message`, `unwritten-behaviour`, `spec-gap`.

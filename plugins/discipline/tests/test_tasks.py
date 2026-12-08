@@ -355,6 +355,8 @@ class BuildTimeVerificationTest(unittest.TestCase):
         ledger = r.root / ".claude/review/ledger.jsonl"
         before = ledger.read_text() if ledger.exists() else ""
         r.write(".claude/review/history.jsonl", json.dumps({"unit": "core", "status": "fixed", "at": 1}) + "\n")
+        # A loop running in another session logs its run meanwhile.
+        r.write(".claude/review/runs.jsonl", json.dumps({"run": "review-1", "loop": "review", "agents": 3}) + "\n")
         r.write(".claude/review/ledger.jsonl", before + json.dumps({"unit": "core", "lens": "tests", "hash": "h", "at": 1}) + "\n")
         status = (r.root / ".agents/STATUS.md").read_text()
         r.write(".agents/STATUS.md", status + "a line nobody reviews\n")

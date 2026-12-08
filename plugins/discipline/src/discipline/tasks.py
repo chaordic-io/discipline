@@ -665,7 +665,7 @@ BUILD_RECORDS = ("docs/", ".agents/work/")
 # Review state other runs append to: the history freely; the ledger and the diff bases only for units
 # the task doesn't touch (a row for one of its own units would decide its own review).
 REVIEW_APPENDED = {".claude/review/history.jsonl": None, ".claude/review/ledger.jsonl": "unit",
-                   ".claude/review/trees.jsonl": "unit"}
+                   ".claude/review/trees.jsonl": "unit", ".claude/review/runs.jsonl": None}
 
 
 def _lines_at(tree: str, path: str) -> set[str]:

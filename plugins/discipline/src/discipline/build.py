@@ -17,6 +17,10 @@
                           --reviewed while a named task's units await review
     discipline build cleanup
                           remove leftover worktrees and task files of builds that died
+    discipline build record FILE.json
+                          log the run in .claude/review/runs.jsonl (once): FILE holds {started (the first
+                          plan's `now`), agents, tasks, repairs, flakes}; the workflow calls it at the end
+                          of each run
 
 The workflow (`/discipline:build-loop`) runs these; they also work by hand. Settings come from
 .claude/review/project.json: `gate` (a runnable command), `build` ({"concurrency": 1, "maxTasks": 8}) and
@@ -96,7 +100,8 @@ def plan(max_tasks: int | None = None, stop_at: float | None = None, stop_at_5h:
     return {**queue, "settings": {**s, "gate": tasks.gate_command(),
                                   "fixGate": project.get("fixGate") or "",
                                   "targetedChecks": project.get("targetedChecks") or ""},
-            "quota": review.quota(stop_at, stop_at_5h)}
+            "quota": review.quota(stop_at, stop_at_5h),
+            "now": review.now_ms()}  # the first round's is when the run started (`record`)
 
 
 def prepare(tid: str, worktree: bool = False, resume: bool = False) -> dict:
@@ -233,6 +238,18 @@ def untraced_commits(limit: int = 200) -> list[str]:
             if c["date"] >= since and len(c["parents"]) <= 1 and not c["tasks"] and not c["proposals"]]
 
 
+def record(data) -> dict:
+    """Log a build-loop run in runs.jsonl, once: {started, agents, tasks, repairs, flakes} as the workflow
+    counted them (agents of the build loop itself; the review loop it calls logs its own run)."""
+    if not isinstance(data, dict):
+        raise BuildError("record takes a JSON object: {started, agents, tasks, repairs, flakes}")
+    try:
+        row = review.run_row("build", data.get("started"), data, "tasks")
+    except ValueError as e:
+        raise BuildError(f"bad run: {e}") from e
+    return {**row, "logged": review.append_run(row)}
+
+
 def cleanup() -> list[str]:
     removed = []
     if WORKTREES.is_dir():
@@ -263,6 +280,7 @@ def main(argv: list[str] | None = None) -> int:
     co.add_argument("--message", default="", help="the subject line (default: the task's title)")
     co.add_argument("--reviewed", action="store_true", help="refuse tasks whose units await review since they were built")
     sub.add_parser("cleanup")
+    sub.add_parser("record").add_argument("file", help="JSON: {started, agents, tasks, repairs, flakes}")
     a = p.parse_args(argv)
     try:
         if a.cmd == "plan":
@@ -276,6 +294,12 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "cleanup":
             removed = cleanup()
             print(f"removed {len(removed)} worktrees" + (f": {', '.join(removed)}" if removed else ""))
+        elif a.cmd == "record":
+            try:
+                data = json.loads(Path(a.file).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                raise BuildError(f"can't read {a.file}: {e}") from e
+            print(json.dumps(record(data)))
     except (BuildError, tasks.TaskError) as e:
         print(str(e), file=sys.stderr)
         return 2

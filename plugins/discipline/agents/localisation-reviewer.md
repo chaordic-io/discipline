@@ -26,3 +26,5 @@ Check, in this order:
 6. **Idiom and voice:** sentences that are word-for-word renderings of the source, calques, wrong register, terminology that differs from the product's own, and claims that differ from the source text.
 
 Report only concrete findings, each with file, line, the exact string or key, the languages or surface affected, and the fix (for idiom findings, a proposed wording). Group repeated instances of one pattern into a single finding that lists the locations. Severity: high (customer-facing documents, emails, public pages or whole screens untranslated, or a claim that differs between languages), medium (individual strings, formatting that ignores the locale, translationese), low (unused keys, cosmetic).
+
+**Kinds:** give each finding a `kind`, a short kebab-case slug for what sort of problem it is, so repeats can be counted. Reuse one of these, or one an earlier finding in the unit uses, wherever it fits: `hard-coded-string`, `unlocalised-output`, `unlocalised-export`, `direct-formatting`, `missing-translation`, `unused-key`, `calque`, `wrong-register`.

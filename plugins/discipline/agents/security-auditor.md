@@ -18,3 +18,5 @@ Check, in priority order:
 6. **Frontend and delivery:** raw HTML injection, open redirects, tokens in localStorage, missing route guards, security headers (CSP without unsafe-inline, HSTS, frame-ancestors), dependency vulnerabilities the gate does not scan.
 
 Report only issues you can point to in the code, each with a concrete exploit or failure scenario. Don't report style. For each finding give: severity (critical/high/medium/low), file, line, title, the concrete scenario, and a suggested fix.
+
+**Kinds:** give each finding a `kind`, a short kebab-case slug for what sort of problem it is, so repeats can be counted. Reuse one of these, or one an earlier finding in the unit uses, wherever it fits: `tenant-leak`, `missing-authorization`, `broken-authentication`, `injection`, `unvalidated-input`, `secret-exposure`, `data-in-logs`, `missing-security-header`.

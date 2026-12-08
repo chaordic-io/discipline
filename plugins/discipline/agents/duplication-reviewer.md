@@ -17,3 +17,5 @@ You find DUPLICATION in this project. You are strictly READ-ONLY: never create, 
 3. Ignore generated code (see the review context), migrations, and test fixtures where repetition helps readability.
 
 Report each finding with the location of every copy (file:line), what is duplicated, and the concrete consolidation: which existing helper to use, or where a new one should live. Prefer an existing helper; propose a new abstraction only when it removes more than it adds (a helper whose callers need flags or modes to get their own behaviour back is worse than the copies: the simplicity lens flags that). Don't report trivial similarities of 2–3 lines. Severity: medium if it duplicates a business rule (risk of divergence), low otherwise.
+
+**Kinds:** give each finding a `kind`, a short kebab-case slug for what sort of problem it is, so repeats can be counted. Reuse one of these, or one an earlier finding in the unit uses, wherever it fits: `duplicated-rule`, `duplicated-query`, `duplicated-conversion`, `duplicated-component`, `reimplemented-helper`.

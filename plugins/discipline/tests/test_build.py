@@ -243,6 +243,43 @@ class BuildTest(unittest.TestCase):
         self.json("build", "integrate", "invoicing/01")
         self.assertTrue((r.root / "src/billing/numbers.py").exists())
 
+    def runs(self) -> list[dict]:
+        path = self.repo.root / ".claude/review/runs.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_record_logs_the_run_once_with_what_the_workflow_counted(self):
+        r = self.repo
+        started = self.json("build", "plan")["now"]
+        run = {"started": started, "agents": 7, "tasks": ["invoicing/01"], "repairs": 1, "flakes": [{"step": "built:invoicing/01"}]}
+        (r.root / "run.json").write_text(json.dumps(run))
+        out = self.json("build", "record", "run.json")
+        self.assertTrue(out["logged"])
+        [row] = self.runs()
+        self.assertEqual({k: row[k] for k in ("loop", "started", "agents", "tasks", "repairs", "flakes")},
+                         {"loop": "build", **{k: v for k, v in run.items()}})
+        self.assertTrue(row["run"].startswith("build-"), row["run"])
+        self.assertGreaterEqual(row["finished"], started)
+        self.assertEqual(row["run"], out["run"])
+        # A retried record step logs nothing twice.
+        self.assertFalse(self.json("build", "record", "run.json")["logged"])
+        self.assertEqual(len(self.runs()), 1)
+        # Without a start (the first plan failed), the run is logged as starting when it finished.
+        (r.root / "run.json").write_text(json.dumps({"agents": 1, "tasks": [], "repairs": 0, "flakes": [{"step": "plan:1"}]}))
+        later = self.json("build", "record", "run.json")
+        self.assertEqual(later["started"], later["finished"])
+        self.assertEqual(len(self.runs()), 2)
+
+    def test_a_bad_run_is_an_error_and_logs_nothing(self):
+        r = self.repo
+        for bad in ("[]", "{", json.dumps({"agents": -2}), json.dumps({"tasks": "invoicing/01"}),
+                    json.dumps({"repairs": 1.5}), json.dumps({"flakes": {"step": "x"}})):
+            (r.root / "run.json").write_text(bad)
+            out = r.run("build", "record", "run.json")
+            self.assertEqual(out.returncode, 2, bad)
+            self.assertNotIn("Traceback", out.stderr)
+        self.assertEqual(r.run("build", "record", "missing.json").returncode, 2)
+        self.assertEqual(self.runs(), [])
+
 
 class AddManyTest(unittest.TestCase):
     def setUp(self):

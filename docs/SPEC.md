@@ -56,6 +56,27 @@ the rule; the gate fails on a rule no test names. -->
 
 The gate, the slow suites and the review loop (see CLAUDE.md and /discipline:working).
 
+**What the loops record** (docs/proposals/feedback-loop.md §3, "Recording"):
+- Every review finding has a `kind`: a short kebab-case slug the reviewer chooses (at most 40
+  characters), with suggestions in each lens checklist, so repeats can be counted. Whether it is a defect
+  or a question is its `type` (`defect` | `question`). `discipline review record` keeps both in
+  `.claude/review/history.jsonl`, normalising the kind to a slug; a row without a kind reads as
+  `unknown`, and a row from before `type` existed that carries `kind: "question"` is an open question
+  of unknown kind (docs/decisions/2026-12-08-a-finding-s-kind-is-a-slug-defect-or-question-moves-to-type.md).
+  `discipline review show` prints each earlier finding's kind after its lens (`tests/missing-test`).
+- `.claude/review/runs.jsonl` gets one line per loop run: `run` (the loop and its start, to the
+  millisecond), `loop` (`review` | `build`), `started` and `finished` (milliseconds since the epoch),
+  `agents` (spawned by that loop itself, its record step included; a review loop called by the build
+  loop logs its own line), `units` (review) or `tasks` (build: the tasks it started), `repairs` (review:
+  fix passes after the first; build: repair attempts) and `flakes` (review: findings no verifier gave a
+  verdict on, twice; build: steps whose agent returned nothing). `discipline review record` logs the run
+  `discipline review plan` started, once, taking the counts from `{"outcomes": [...], "run": {...}}`
+  (a plain list of outcomes still works, with nothing counted). `discipline build record FILE` logs a
+  build run, once, from `{started, agents, tasks, repairs, flakes}`; the build workflow calls it as its
+  last step, with the first `discipline build plan`'s `now` as the start. A review run that ends before
+  its Record step (nothing to review, the usage guard at the plan) is not logged.
+- `discipline init` marks `runs.jsonl` for git's union merge, like the history.
+
 ## 7. Phases
 
 <!-- What is built, what is next, what is deliberately out of scope. -->

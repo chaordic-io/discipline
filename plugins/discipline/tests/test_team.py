@@ -156,6 +156,39 @@ class MergeTest(unittest.TestCase):
         self.assertIn("since", plan["selected"][0])
         self.assertEqual(r.run("check").returncode, 0, r.run("check").stdout)
 
+    def test_two_branches_log_runs_and_a_merge_keeps_both_without_conflicts(self):
+        r = self.repo
+        runs = r.root / ".claude/review/runs.jsonl"
+
+        def logged() -> list[str]:
+            return sorted(json.loads(line)["run"] for line in runs.read_text().splitlines())
+
+        def build_run(tasks: list[str]) -> str:
+            r.write(".claude/build/run.json", json.dumps({"agents": 3, "tasks": tasks, "repairs": 0, "flakes": []}))
+            out = r.run("build", "record", ".claude/build/run.json")
+            self.assertEqual(out.returncode, 0, out.stderr)
+            return json.loads(out.stdout)["run"]
+
+        main_run = build_run(["x/01"])  # both branches append to a file that already has a line
+        r.commit("a run on main")
+        r.git("checkout", "-q", "-b", "a")
+        a_run = build_run(["a/01"])
+        r.review_everything()  # `review record` logs the review run too
+        r.commit("runs on a")
+        a_lines = logged()
+        r.git("checkout", "-q", "main")
+        r.git("checkout", "-q", "-b", "b")
+        b_run = build_run(["b/01"])
+        r.commit("a run on b")
+        merged = r.try_git("merge", "--no-edit", "a")
+        self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)  # no conflict in the runs log
+        self.assertNotIn("<<<<<<<", runs.read_text())
+        self.assertEqual(logged(), sorted(set(a_lines) | {b_run}))
+        self.assertTrue({main_run, a_run, b_run} <= set(logged()))
+        self.assertEqual(len([x for x in logged() if x.startswith("review-")]), 1)
+        attr = r.try_git("check-attr", "merge", ".claude/review/runs.jsonl").stdout
+        self.assertIn("merge: union", attr)
+
     def test_decisions_from_two_branches_merge_and_the_index_is_regenerated(self):
         r = self.repo
         r.git("checkout", "-q", "-b", "x")

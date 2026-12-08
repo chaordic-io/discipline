@@ -20,7 +20,7 @@ this file. Budget: 80 lines. -->
 Building feedback-loop (accepted 2026-12-08; tasks docs/tasks/feedback-loop/01-06) with
 /discipline:build-loop, which the maintainer allowed for this run ("Run the build loop as well, it is
 allowed."). Check progress with `discipline tasks list`; resume a stopped run by starting the build loop
-again. Next after it: write docs/proposals/evals.md (the maintainer: "I think we do another Eval
+again. Next after it: move the evals proposal draft (scratchpad evals.md; rewrite it if lost) to docs/proposals/evals.md (the maintainer: "I think we do another Eval
 proposal?"). Untracked docs/.allmend, docs/AGENTS.md, docs/Inbox.md, docs/templates/, docs/views/ are
 not ours: leave them. Also: /discipline:answers when A1/A3 are ticked.
 
@@ -54,6 +54,17 @@ for the "meta improvement", 2026-12-01).
   review between sequential tasks by one builder; dependency links were dropped for this build.
 - **Open for the maintainer:** docs/assumptions/build-workflow.md A1, traceability.md A3 (built on the
   recommendation by the review run).
+- **Build run 1 (wf_2ff51199-9ba):** feedback-loop/01 built but failed verification: its `owns` (set
+  when planning) left out cli.py (help line), tasks.py (runs.jsonl as appended review state) and
+  .gitattributes. Widened by hand, the three edits made with a regression test, `tasks built --strict`
+  passed. Run 2 (wf_da9261f2-476) stopped at once: the build loop only reviews tasks its own round
+  built, so a task built by hand stays "review pending" and its dependents wait. Review run
+  wf_818ad155-434 (units cli, records, review-loop) reviews it; then commit it (`discipline build commit
+  feedback-loop/01 --reviewed`) and start the build loop again.
+- **Follow-up found (dogfooding):** the build loop should review tasks waiting for review at the start
+  of a round, not only the ones it built.
+- **Follow-up found (dogfooding):** a builder that needs a one-line change outside its paths can only
+  fail; the loop could offer to widen `owns` (recorded as an assumption) instead.
 - **Follow-up found:** the Stop hook counts untracked files another tool created (docs/templates/...)
   as changes after the work file.
 - **Follow-up found:** the Stop hook asks for a work-file update on every turn while a background
