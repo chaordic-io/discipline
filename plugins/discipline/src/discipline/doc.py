@@ -6,6 +6,7 @@
     discipline doc bootstrap     setting a repository up: the questions and the steps
     discipline doc upgrade       moving a repository to a newer discipline version
     discipline doc answers       processing the assumptions people answered
+    discipline doc retro         reading the method's signals and proposing changes to the project's own files
 
 Inside Claude Code these are the plugin's skills (/discipline:<name>); this command gives the same text
 to subagents that can't invoke a skill, and to anyone outside Claude Code.
@@ -23,6 +24,7 @@ GUIDES = {
     "bootstrap": ("bootstrap", None),
     "upgrade": ("upgrade", None),
     "answers": ("answers", None),
+    "retro": ("retro", None),
 }
 
 

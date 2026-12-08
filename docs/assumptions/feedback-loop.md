@@ -143,4 +143,40 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Add it to the gitignore now
   - [ ] Other:
 
+- [ ] **A22. What does the retro do when no signal is worth acting on?** — built (task feedback-loop/04 · plugins/discipline/skills/retro/SKILL.md step 6)
+  The proposal says the retro writes a proposal with recommended changes, but not what happens when there are none.
+  - [x] Write no proposal; report the signals in a few lines and stop _(recommended, built)_
+  - [ ] Always write a retro proposal, even an empty one
+  - [ ] Other:
+
+- [ ] **A23. What if an earlier retro proposal is still unanswered?** — built (task feedback-loop/04 · plugins/discipline/skills/retro/SKILL.md step 1)
+  Running it on a schedule with /loop would otherwise pile up unanswered retro proposals.
+  - [x] Update that file and say which of its points the new data changes _(recommended, built)_
+  - [ ] Write a new retro-<date>.md next to it
+  - [ ] Other:
+
+- [ ] **A24. What period does a retro look at?** — built (task feedback-loop/04 · plugins/discipline/skills/retro/SKILL.md step 1)
+  The spec gives `--since` but not which date the skill should pass.
+  - [x] Since the date of the last retro proposal (`--since`); everything for the first one _(recommended, built)_
+  - [ ] Always the full history
+  - [ ] Other:
+
+- [ ] **A25. Can signals with status `little` or `none` drive a change?** — built (task feedback-loop/04 · plugins/discipline/skills/retro/SKILL.md step 2)
+  The proposal says a signal without enough data says so rather than showing a misleading number.
+  - [x] No: they are listed under Current state with their note, and no change is proposed from them _(recommended, built)_
+  - [ ] Yes, with a caveat
+  - [ ] Other:
+
+- [ ] **A26. Can the model invoke the skill on its own?** — built (task feedback-loop/04 · plugins/discipline/skills/retro/SKILL.md frontmatter)
+  Nothing is applied until someone accepts the proposal.
+  - [x] Yes (no disable-model-invocation), since all it writes is a proposal _(recommended, built)_
+  - [ ] Slash command only, like /discipline:upgrade
+  - [ ] Other:
+
+- [ ] **A27. Which thresholds count as 'worth acting on' for each signal?** — built (task feedback-loop/04 · plugins/discipline/skills/retro/SKILL.md step 2 table)
+  The proposal leaves the triggers open; fixed numbers would mean different things in projects of different sizes.
+  - [x] Judged by the agent from the records, using the skill's table of typical triggers (high refutedShare, kinds in `repeated`, high changedShare, high repairRate, ...) _(recommended, built)_
+  - [ ] Fixed numeric thresholds in the skill
+  - [ ] Other:
+
 ## Settled

@@ -11,7 +11,7 @@
     discipline spec-rules             spec rules and the tests that pin them
     discipline ai-evals               prompts and their eval sets
     discipline handover               size budgets of the files every session reads
-    discipline doc <name>             a guide: engineering, working, stack, bootstrap, upgrade, answers
+    discipline doc <name>             a guide: engineering, working, stack, bootstrap, upgrade, answers, retro
     discipline work [--list]          this branch's work file (its continuation point)
     discipline tasks new|list|plan|start|built|set
                                       the build steps of accepted proposals: what can be built next,

@@ -55,6 +55,17 @@ review questions`). Answers become decisions in docs/decisions/. -->
 <!-- Things found along the way that are not on the roadmap yet. -->
 - The Stop hook asks for a work-file update on every turn while a background step edits files that
   "In progress" already names; it could skip those.
+- The build loop should review tasks waiting for review at the start
+  of a round, not only the ones it built.
+- A builder that needs a one-line change outside its paths can only
+  fail; the loop could offer to widen `owns` (recorded as an assumption) instead.
+- A task that adds files fails the gate unless it owns
+  `.claude/review/units.json`; `tasks new` could add it to `owns` for tasks whose paths name new files,
+  or `tasks built` could accept units.json changes that only add the task's own new files.
+- The builder's guard blocked feedback-loop/03's builder from
+  writing its own task file's Built section (treated as workflow state); builders should be able to.
+- The Stop hook counts untracked files another tool created (docs/templates/...)
+  as changes after the work file.
 - The queue orders proposals by their `date`; there is no explicit order field yet.
 - `discipline init` always enables the marketplace plugin; a plugin's own repository (like this one)
   wants it off.

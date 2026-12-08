@@ -1,13 +1,19 @@
 ---
 title: 'The /discipline:retro skill'
 proposal: docs/proposals/feedback-loop.md
-status: ready                # draft | ready | building | built | blocked | dropped
-owns: [plugins/discipline/skills/retro/, plugins/discipline/src/discipline/doc.py, plugins/discipline/tests/test_plugin.py] # the paths this task changes; nobody else edits them meanwhile
+status: built                # draft | ready | building | built | blocked | dropped
+owns: [plugins/discipline/skills/retro/, plugins/discipline/src/discipline/doc.py, plugins/discipline/tests/test_plugin.py, plugins/discipline/src/discipline/cli.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [feedback-loop/02] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: []                     # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_plugin.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-08T17:33:48.542Z'
+base: 59ed6516718820a86d4ab3aaf19e9b249b19411b
+built: '2026-12-08T17:38:18.344Z'
+built-tree: eb1907bae0b0618175d65b9c71637c52da4b8cd2
+units: [cli, method]
+blocked-by:
 ---
 
 ## Brief
@@ -38,3 +44,12 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+- `skills/retro/SKILL.md` and `discipline doc retro`; `RetroSkillTest` in `test_plugin.py` checks every
+  `discipline ...` command and flag the skill names against the CLI's help, that its signal table names
+  exactly the signals `discipline retro --help` documents, and the fixed rules, proposal path and
+  "never sends" line; the doc-guides test now prints `retro`.
+- Not done inside this task's paths: `cli.py`'s help line `discipline doc <name>` must add `retro`
+  (`CliTest.test_the_help_names_every_subcommand` fails until it does).
+- Assumptions (reported to the workflow): no proposal when no signal is `ok` and worth acting on; an
+  unanswered earlier retro proposal is updated rather than a second written; `--since` the last retro's
+  date; signals with `little`/`none` never drive a change; the skill stays model-invocable.

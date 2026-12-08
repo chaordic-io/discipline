@@ -17,12 +17,12 @@ this file. Budget: 80 lines. -->
 ## Continuation point (start here)
 
 <!-- The next concrete step, precise enough that a fresh session can start on it without asking. -->
-feedback-loop/01 (3a6f8ca) and 02 (31f0ff7) committed. Build run wf_b367125f-2f1 builds 03-06. If it
-stops: `discipline tasks list`, fix what it reports, review any built task by hand (the loop won't),
-`discipline build commit <id> --reviewed`, start the loop again. Then move the evals proposal draft
-(scratchpad evals.md; rewrite it if lost) to docs/proposals/evals.md. Untracked docs/.allmend,
-docs/AGENTS.md, docs/Inbox.md, docs/templates/, docs/views/ are not ours (build commit leaves them out).
-Git identity set locally; no Co-Authored-By.
+feedback-loop/01-03 committed (3a6f8ca, 31f0ff7, d45f862). 04 built by hand after build run
+wf_b367125f-2f1 stopped (cli.py help line outside its paths; now in its owns); review run
+wf_8b80acf8-b85 (units cli, method) reviews it; then `discipline build commit feedback-loop/04
+--reviewed` and start the build loop for 05-06. Then move the evals proposal draft (scratchpad evals.md;
+rewrite it if lost) to docs/proposals/evals.md. Untracked docs/.allmend, docs/AGENTS.md, docs/Inbox.md,
+docs/templates/, docs/views/ are not ours (build commit leaves them out). Git identity set locally.
 
 ## In progress
 
@@ -41,6 +41,8 @@ answer to task for both loops. Plus: this repository set up on discipline itself
 for the "meta improvement", 2026-12-01).
 
 ## State
+
+- Follow-ups found while building are in `.agents/STATUS.md`, "Follow-ups and known issues".
 
 - **Done (2026-12-01):** build-workflow/01-07 and traceability/01-04, built and reviewed (runs
   wf_7d2333cc-dcd and wf_5dd787b0-f00: 29 findings, 28 fixed, 1 rejected, 2 assumptions); both proposals built.
@@ -61,17 +63,6 @@ for the "meta improvement", 2026-12-01).
   built, so a task built by hand stays "review pending" and its dependents wait. Review run
   wf_818ad155-434 (units cli, records, review-loop) reviews it; then commit it (`discipline build commit
   feedback-loop/01 --reviewed`) and start the build loop again.
-- **Follow-up found (dogfooding):** the build loop should review tasks waiting for review at the start
-  of a round, not only the ones it built.
-- **Follow-up found (dogfooding):** a builder that needs a one-line change outside its paths can only
-  fail; the loop could offer to widen `owns` (recorded as an assumption) instead.
-- **Follow-up found (dogfooding):** a task that adds files fails the gate unless it owns
-  `.claude/review/units.json`; `tasks new` could add it to `owns` for tasks whose paths name new files,
-  or `tasks built` could accept units.json changes that only add the task's own new files.
-- **Follow-up found:** the Stop hook counts untracked files another tool created (docs/templates/...)
-  as changes after the work file.
-- **Follow-up found:** the Stop hook asks for a work-file update on every turn while a background
-  step (the review run's fixer) edits files that "In progress" already names; it could skip those.
 
 ## Assumptions to confirm
 

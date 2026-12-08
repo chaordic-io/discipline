@@ -297,6 +297,86 @@ class AnswersSkillTest(unittest.TestCase):
         self.assertNotIn("`git diff -- docs/assumptions/`", rule)
 
 
+class RetroSkillTest(unittest.TestCase):
+    """The retro skill (docs/proposals/feedback-loop.md §3, build step 4): it names only commands and flags
+    that exist (prompts are code: E10), and it keeps to what the proposal allows it."""
+
+    TEXT = (PLUGIN / "skills" / "retro" / "SKILL.md").read_text()
+
+    @staticmethod
+    def subcommands(usage_help: str) -> set[str] | None:
+        """The subcommand choices a command's usage lists (`{plan,show,...}`), or None when it has none."""
+        usage = usage_help.split("\n\n", 1)[0].split()
+        for before, token in zip(["", *usage], usage):
+            choices = re.fullmatch(r"\{([a-z][a-z,-]*)\}", token)
+            if choices and not before.startswith("-"):  # a required `--kind {a,b}` is a flag's choices
+                return set(choices.group(1).split(","))
+        return None
+
+    def span_error(self, span: str) -> str | None:
+        """Why a `discipline ...` span names a command or flag that doesn't exist, or None when it all does."""
+        words = span.split()
+        command = [w for w in words[1:3] if re.fullmatch(r"[a-z][a-z-]*", w)]
+        top = subprocess.run([DISCIPLINE, *command[:1], "--help"], capture_output=True, text=True)
+        if top.returncode != 0:
+            return f"{span}: no command {command[:1]}: {top.stderr}"
+        choices = self.subcommands(top.stdout)
+        out = top
+        if len(command) == 2 and choices is not None:  # the second word must be one of its subcommands
+            if command[1] not in choices:
+                return f"{span}: {command[1]!r} is not a subcommand of {command[0]!r} ({sorted(choices)})"
+            out = subprocess.run([DISCIPLINE, *command, "--help"], capture_output=True, text=True)
+            if out.returncode != 0:
+                return f"{span}: {out.stderr}"
+        missing = [flag for flag in re.findall(r"--[a-z][a-z-]*", span) if flag not in out.stdout]
+        return f"{span}: unknown flags {missing}" if missing else None
+
+    def test_every_command_and_flag_it_names_exists(self) -> None:
+        spans = re.findall(r"`(discipline [^`]+)`", self.TEXT)
+        self.assertTrue(spans)
+        for span in spans:
+            self.assertIsNone(self.span_error(span))
+
+    def test_the_command_check_catches_a_misspelled_subcommand_or_flag(self) -> None:
+        # A second word is an argument only where the command has no subcommands (`discipline trace <ref>`).
+        self.assertIsNone(self.span_error("discipline trace <proposal>/<NN>"))
+        self.assertIsNone(self.span_error("discipline review show <unit>"))
+        for wrong in ("discipline review shwo <unit>", "discipline decisions lsit --area method",
+                      "discipline decisions list --araa method", "discipline retrro --json",
+                      "discipline review evidence --json-only"):
+            self.assertIsNotNone(self.span_error(wrong), wrong)
+
+    def test_retro_proposals_and_their_decisions_carry_the_area_the_retro_looks_up(self) -> None:
+        # Step 3 looks earlier retro decisions up under `method`, so step 6 must tag them with it (generic:
+        # a user's spec areas are product areas, never `method`).
+        text = " ".join(self.TEXT.split())
+        self.assertIn("`discipline decisions list --area method`", text)
+        step6 = text.split("6. **Write the proposal**", 1)[1]
+        self.assertIn("`area:` always `method`", step6)
+        self.assertIn("take `--area method`", step6)
+
+    def test_it_reads_the_signals_the_retro_command_gives(self) -> None:
+        self.assertIn("discipline retro --json", self.TEXT)
+        names = set(re.findall(r"^\s*\| `(\w+)` \|", self.TEXT, re.M))
+        retro_help = subprocess.run([DISCIPLINE, "retro", "--help"], capture_output=True, text=True).stdout
+        documented = set(re.findall(r"^  (\w+) {2,}", retro_help, re.M))
+        self.assertEqual(names, documented)
+        for key in ("refutedShare", "silent", "repeated", "changedShare", "openDays", "repairRate", "failing"):
+            self.assertIn(key, retro_help, key)
+
+    def test_it_proposes_and_never_loosens_the_fixed_rules_or_sends_lessons(self) -> None:
+        text = " ".join(self.TEXT.split())
+        self.assertIn("docs/proposals/retro-<YYYY-MM-DD>.md", text)
+        self.assertIn("`docs/proposals/TEMPLATE.md`", text)
+        self.assertIn("each citing its signal", text)
+        self.assertIn("Never the plugin's files", text)
+        rules = text.split("**Never loosen the fixed rules,**", 1)[1]
+        for rule in ("the gate rule", "tests for everything", "the bar for blocking questions"):
+            self.assertIn(rule, rules)
+        self.assertIn("review finds, the gate enforces", text)
+        self.assertIn("The skill never sends it", text)
+
+
 class CliTest(unittest.TestCase):
     """The dispatcher: every command it names exists, and its help text names every command and subcommand."""
 
@@ -374,7 +454,7 @@ class ManifestTest(unittest.TestCase):
             self.assertEqual(tools, {"Read", "Grep", "Glob", "Bash"}, agent.name)
 
     def test_doc_and_checklist_commands_print_every_guide(self) -> None:
-        for name in ("engineering", "working", "stack", "bootstrap", "upgrade", "answers"):
+        for name in ("engineering", "working", "stack", "bootstrap", "upgrade", "answers", "retro"):
             r = subprocess.run([DISCIPLINE, "doc", name], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, (name, r.stderr))
             self.assertNotIn("\n---\n", r.stdout[:20], name)  # frontmatter stripped
