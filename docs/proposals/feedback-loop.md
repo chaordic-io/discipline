@@ -9,13 +9,11 @@ decisions: []                # the docs/decisions/ files this proposal led to
 > Points marked *(convention)* are settled here without asking. The questions in §Q are the user's
 > call. The spec and `docs/decisions/` are updated in the build steps, not here.
 
-## Request (verbatim)
+## Request
 
-"Given where we are today, one thing that occurs to me (and ideas/thoughts only), how could we make the
-plugin more adaptable and self-improving? Is there a way to introduce some feedback mechanism such that
-we can adapt the skills and workflow as a project evolves?" (maintainer, 2026-12-08), then: "It would
-also be good to be able to surface these metrics in a nice, visual report." and "I think we can have it.
-I like what you've proposed."
+The maintainer (2026-12-08) asked how the plugin could become more adaptable and self-improving: a
+feedback mechanism that adapts the skills and workflow as a project evolves, with the measurements shown
+in a visual report. Ideas first; after reading them: "I think we can have it."
 
 ## Summary
 
@@ -35,9 +33,12 @@ I like what you've proposed."
 - **Recording what is missing:** findings gain a short `kind`, so repeats can be counted; each loop run
   appends one line to `.claude/review/runs.jsonl` (agents spawned, duration, tasks, repair attempts,
   flakes), so the report can show cost per fixed finding and per built task.
-- Out of scope, later proposals: project overlays for the built-in checklists and skills, and eval sets
-  built from the review history (roadmap item 8). This proposal records what both need.
-- About four days, in five build steps; release 0.7.0.
+- **Project overlays:** `.agents/overlays/<name>.md` adds a project's own text to a built-in lens
+  checklist, the builder's brief or a skill, without forking the plugin. Overlays only add; the retro
+  proposes them, and `/discipline:upgrade` leaves them alone.
+- Out of scope, a later proposal: eval sets built from the review history (roadmap item 8). This
+  proposal records what they need.
+- About five days, in six build steps; release 0.7.0.
 
 ## Assumptions
 
@@ -67,6 +68,9 @@ service.
   flakes (reported in the workflow result only), and which commits people made on top of an agent's.
 - Projects can already adapt the method by hand: `review-context.md`, their own lenses (`discipline
   lenses new`), `.agents/ENGINEERING.md`, lessons in `.agents/WORKING.md`. Nothing suggests when to.
+  A built-in checklist or skill can't be adjusted without editing the plugin: reviewers read their
+  checklist through `discipline review checklist <lens>` (`review.py:398`), builders get the task file
+  as their brief (`workflows/build-loop.js:104`), and skills are the plugin's files.
 
 ## 2. Requirements and sources
 
@@ -104,10 +108,23 @@ from and the action it points at. Printable; legible in light and dark.
 **`/discipline:retro`** (skill, also `discipline doc retro`): run at the end of a proposal or on a
 `/loop`. It reads `retro --json`, looks at the records behind any signal worth acting on, and writes
 `docs/proposals/retro-<date>.md` with the changes it recommends, each citing its signal. It may change
-only the project's own files (review context, project lenses, the gate, `.agents/ENGINEERING.md`,
+only the project's own files (review context, overlays, project lenses, the gate, `.agents/ENGINEERING.md`,
 `.agents/WORKING.md`, templates in `docs/`); it never loosens the fixed rules: the gate rule, tests for
 everything, the bar for blocking questions. Lessons that hold in any project go into a section of the
 proposal as a drafted issue text, never sent by the skill.
+
+**Overlays** (`.agents/overlays/<name>.md`, where `<name>` is a lens, `builder`, or a skill such as
+`working`):
+- `discipline review checklist <lens>` prints the built-in checklist, then the overlay under a heading
+  "This project" *(convention)*; the reviewers already read their checklist through it.
+- `discipline build prepare` adds the `builder` overlay to the brief it hands the builder.
+- Each skill ends with one line: read `.agents/overlays/<skill>.md` if it exists and apply it on top.
+- Overlays add; they can't remove or replace the plugin's text. An overlay that contradicts a fixed
+  rule (the gate rule, tests for everything, the bar for blocking questions) is a defect the review
+  finds, not a setting: the prompts say the fixed rules win.
+- `discipline overlays` lists them; the gate fails on an overlay whose name is no lens, `builder` or
+  skill, and warns on one over 60 lines *(convention)*.
+- `/discipline:retro` proposes overlays like any other change; `/discipline:upgrade` never touches them.
 
 **Recording:**
 - Findings gain `kind`: a short kebab-case slug, the reviewer's choice, with suggestions in each lens
@@ -139,6 +156,8 @@ proposal as a drafted issue text, never sent by the skill.
 - `runs.jsonl`: round trip, union merge of two branches' appends.
 - The retro skill: the README, the skill and the CLI agree on commands and flags (the existing claims
   test in `test_plugin.py`).
+- Overlays: `review checklist` with and without an overlay; the builder's brief carries it; the gate on
+  an unknown name; every skill ends with the overlay line (a test over `skills/`).
 - Dogfood: run `discipline report` on this repository and read it before release.
 
 ## 6. Build steps
@@ -149,7 +168,8 @@ proposal as a drafted issue text, never sent by the skill.
 | 2 | `signals.py` and `discipline retro [--since] [--json]` | 1 day |
 | 3 | `discipline report`: the HTML file with inline SVG charts | 1.5 days |
 | 4 | `/discipline:retro` skill and `discipline doc retro` | 0.5 day |
-| 5 | Docs: SPEC, README, CHANGELOG 0.7.0 with migration notes, bootstrap templates (`.gitignore`), `/discipline:working` | 0.5 day |
+| 5 | Overlays: `review checklist`, the builder's brief, the skills' line, `discipline overlays`, the gate check | 1 day |
+| 6 | Docs: SPEC, README, CHANGELOG 0.7.0 with migration notes, bootstrap templates (`.gitignore`), `/discipline:working` | 0.5 day |
 
 ## Q. Questions for the user
 
@@ -165,5 +185,12 @@ proposal as a drafted issue text, never sent by the skill.
    to send it *(recommended)*; (b) leave upstream lessons out entirely.
 
 ## Q-a. Answers
+
+The maintainer, 2026-12-08: "In terms of questions: recommended, except 1, we go with b."
+
+1. (b): project overlays are in this release; eval sets are not.
+2. (a): the retro's changes come as a proposal; accepting it approves them.
+3. (a): 14 days, configurable in `project.json`.
+4. (a): the retro drafts an issue text; the maintainer decides whether to send it.
 
 ## Built
