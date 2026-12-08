@@ -138,7 +138,9 @@ class InitTest(unittest.TestCase):
         for text in texts(".md"):
             for m in INSTALLED_PATH.finditer(text.read_text()):
                 path = m.group(1)
-                if "<" in path or "*" in path or path.startswith(".claude/review/") and not path.endswith(("units.json", "project.json")) or path in CREATED_LATER:
+                # Overlays are the project's own, written when it wants one (tests/test_overlays.py).
+                if ("<" in path or "*" in path or path.startswith(".claude/review/") and not path.endswith(("units.json", "project.json"))
+                        or path in CREATED_LATER or path.startswith(".agents/overlays/")):
                     continue
                 self.assertTrue((self.repo / path).exists(), f"{text.relative_to(PLUGIN)} mentions {path}, which init does not create")
 

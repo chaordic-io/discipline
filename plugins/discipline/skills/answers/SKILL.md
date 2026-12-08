@@ -45,3 +45,5 @@ they asked to discuss, and an answer you can't read.
    report.
 5. **Run the gate's checks** (`discipline check`) and report: what was confirmed, what changed and which
    tasks it created, what waits for the user.
+
+Project overlay: if `.agents/overlays/answers.md` exists, read it and apply it on top of this guide; it only adds, and where it contradicts the fixed rules (the gate, tests for everything, the bar for blocking questions), the fixed rules win.

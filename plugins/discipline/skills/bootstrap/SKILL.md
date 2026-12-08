@@ -151,3 +151,5 @@ A second language, a mobile client, a public API, a first AI feature: edit `.age
 of `.agents/review-context.md`, and add a decision in `docs/decisions/`. Until then the gate fails, which
 is the point. The same goes for a lens of the project's own: `discipline lenses new`, then fill in its
 checklist and context section, `discipline lenses apply`, and add it to the units where it applies.
+
+Project overlay: if `.agents/overlays/bootstrap.md` exists, read it and apply it on top of this guide; it only adds, and where it contradicts the fixed rules (the gate, tests for everything, the bar for blocking questions), the fixed rules win.

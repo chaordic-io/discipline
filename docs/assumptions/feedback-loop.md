@@ -179,4 +179,32 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Fixed numeric thresholds in the skill
   - [ ] Other:
 
+- [ ] **A28. Where does the builder overlay get into the builder's brief?** — built (task feedback-loop/05 · plugins/discipline/src/discipline/build.py (brief, plan, prepare); plugins/discipline/workflows/build-loop.js design notes)
+  The brief names prepare, but the workflow takes the brief from plan, and prepare's result passes through an agent with only ok/path/error. Recorded as decision 2026-12-08-the-builder-overlay-rides-in-the-plan-s-brief.md.
+  - [x] `build plan` adds it to each task's `brief` (the text the workflow hands the builder), and `build prepare` returns the same brief in its JSON _(recommended, built)_
+  - [ ] Only `build prepare` returns it, and the workflow takes the brief from prepare's result instead of the plan's
+  - [ ] The builder prompt tells the builder to read .agents/overlays/builder.md itself
+  - [ ] Other:
+
+- [ ] **A29. What exactly goes under the "## This project" heading?** — built (task feedback-loop/05 · plugins/discipline/src/discipline/overlays.py (section))
+  The proposal says the prompts must say the fixed rules win; the exact wording is a convention.
+  - [x] One line naming the overlay file and saying it only adds and the fixed rules win, then the overlay text with any front matter removed; an empty overlay adds nothing _(recommended, built)_
+  - [ ] Only the overlay text, exactly as written
+  - [ ] Other:
+
+- [ ] **A30. Which names are valid for an overlay, and what counts as an overlay?** — built (task feedback-loop/05 · plugins/discipline/src/discipline/overlays.py (targets, files); discipline check, "overlays" section)
+  A lens turned off for a while shouldn't make its overlay fail the gate.
+  - [x] Any built-in lens or custom lens, whether or not the profile turns it on, plus `builder` and the plugin's skill folders; only *.md files, other files ignored _(recommended, built)_
+  - [ ] Only lenses the profile currently turns on; any file in the folder must be a valid overlay
+  - [ ] Other:
+
+- [ ] **A31. Two places for a project's own working and engineering additions: the `working`/`engineering` overlays and `.agents/WORKING.md`/`.agents/ENGINEERING.md`** — built (plugins/discipline/skills/working/SKILL.md:383)
+  Review (duplication): The new last lines of the working and engineering skills point at `.agents/overlays/working.md` and `.agents/overlays/engineering.md`. The same skills already send a project's own lessons to `.agents/WORKING.md` (working SKILL.md:9, :364) and its own principles to `.agents/ENGINEERING.md` (engineering SKILL.md:10). Step 4 of the retro skill lists both kinds of file as places a change can go, and nothing says which one a lesson or principle belongs in. One retro might put a project lesson in `.agents/WORKING.md`, which is read at session start, and the next might put a similar one in `overlays/working.md`, which is read only when the skill is invoked. The project's rules then sit in two files that drift apart. The accepted proposal (docs/proposals/feedback-loop.md:116) names `working` as an overlay target but doesn't say how the two files divide the work.
+  - [x] Keep both, and add one sentence to retro step 4 (and, through feedback-loop/06's docs, to the working/engineering skills): project lessons and principles go in `.agents/WORKING.md` / `.agents/ENGINEERING.md`, and an overlay for these skills only adds to the skill's procedure. _(recommended, built)_
+  - [ ] Keep both, and say in the retro skill (step 4) and the working/engineering skills how they divide the work: lessons and principles go in `.agents/WORKING.md`/`.agents/ENGINEERING.md`, and the overlay holds only additions to the skill's own procedure
+  - [ ] Current behaviour: both exist, with no rule for which one to use
+  - [ ] Exclude `working` and `engineering` from overlay targets, and point to the existing `.agents/` files instead
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/skills/working/SKILL.md", "lens": "duplication", "title": "Two places for a project's own working and engineering additions: the `working`/`engineering` overlays and `.agents/WORKING.md`/`.agents/ENGINEERING.md`", "unit": "method"} -->
+
 ## Settled

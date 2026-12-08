@@ -44,7 +44,9 @@ are built as its tasks, like any other proposal's.
    `builder` or a skill: they add to the plugin's text, never remove or replace it); the project's own
    lenses (`discipline lenses new <name> --why <reason>`) and the profile's `overrides`; the gate (its
    lint configuration, tests, the checks it runs); `.agents/ENGINEERING.md`; `.agents/WORKING.md`
-   (lessons); the templates in `docs/`. Never the plugin's files.
+   (lessons); the templates in `docs/`. Never the plugin's files. A project's own lessons and principles
+   go in `.agents/WORKING.md` and `.agents/ENGINEERING.md` (read at session start); an overlay for the
+   `working` or `engineering` skill only adds to that skill's own procedure.
 5. **Never loosen the fixed rules,** whatever a signal shows: the gate rule (nothing broken is committed;
    the gate passes before work is done), tests for everything, and the bar for blocking questions. A
    noisy check is made sharper, never switched off to make the numbers better; a lens is dropped only
@@ -67,3 +69,5 @@ are built as its tasks, like any other proposal's.
    If no signal is worth acting on, write no proposal: report the signals in a few lines and stop.
 7. **Run the gate's checks** (`discipline check`) and report: the proposal's path, the changes it
    proposes with their signals, the signals with too little data, and any upstream lesson drafted.
+
+Project overlay: if `.agents/overlays/retro.md` exists, read it and apply it on top of this guide; it only adds, and where it contradicts the fixed rules (the gate, tests for everything, the bar for blocking questions), the fixed rules win.

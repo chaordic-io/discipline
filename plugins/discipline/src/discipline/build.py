@@ -2,10 +2,11 @@
 
     discipline build plan [--max N] [--stop-at P] [--stop-at-5h P]
                           what can be built now (`tasks plan`), with the settings the build workflow
-                          needs and the usage quota, as JSON
+                          needs and the usage quota, as JSON; each task's `brief` is its task file,
+                          then the project's builder overlay (.agents/overlays/builder.md) if any
     discipline build prepare ID [--worktree | --resume]
                           start the task and write .claude/build/task.json, which the builder's guard
-                          reads; with --worktree, in a fresh detached worktree of the repository as it
+                          reads; its JSON carries the same `brief` as `plan`; with --worktree, in a fresh detached worktree of the repository as it
                           is (parallel builds); with --resume, write the task file again for a task
                           already building in the repository (a repair after integrate)
     discipline build integrate ID
@@ -46,7 +47,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import review, tasks, trace
+from . import overlays, review, tasks, trace
 
 STATE = review.ROOT / ".claude" / "build"
 WORKTREES = STATE / "worktrees"
@@ -93,13 +94,19 @@ def write_task_file(where: Path, t: tasks.Task) -> None:
     (folder / TASK_FILE).write_text(json.dumps({"id": t.id, "owns": t.owns, "title": t.title, "file": t.rel()}, indent=1) + "\n")
 
 
+def brief(task_file: str) -> str:
+    """The brief a builder gets: the task file, then the project's `builder` overlay under "## This project"."""
+    text = (review.ROOT / task_file).read_text(encoding="utf-8")
+    return overlays.apply(text, overlays.BUILDER, "the brief above, for every task")
+
+
 def plan(max_tasks: int | None = None, stop_at: float | None = None, stop_at_5h: float | None = None) -> dict:
     s = settings()
     n = max(1, int(max_tasks or s["build"]["concurrency"] or 1))
     queue = tasks.plan(n)
     project = tasks.project()
     for item in queue["selected"]:
-        item["brief"] = (review.ROOT / item["file"]).read_text(encoding="utf-8")
+        item["brief"] = brief(item["file"])
     return {**queue, "settings": {**s, "gate": tasks.gate_command(),
                                   "fixGate": project.get("fixGate") or "",
                                   "targetedChecks": project.get("targetedChecks") or ""},
@@ -116,7 +123,7 @@ def prepare(tid: str, worktree: bool = False, resume: bool = False) -> dict:
         if t.status != "building":
             raise BuildError(f"{tid} is {t.status}, not building: only a task being built is resumed")
         write_task_file(path, t)
-        return {"id": t.id, "path": str(path), "worktree": False, "owns": t.owns}
+        return {"id": t.id, "path": str(path), "worktree": False, "owns": t.owns, "brief": brief(t.rel())}
     if worktree:
         dirty = uncommitted_code()
         if dirty:
@@ -133,7 +140,7 @@ def prepare(tid: str, worktree: bool = False, resume: bool = False) -> dict:
             # The records as they are in the repository, uncommitted ones included.
             git("read-tree", "-u", "--reset", t.base, cwd=path)
     write_task_file(path, t)
-    return {"id": t.id, "path": str(path), "worktree": worktree, "owns": t.owns}
+    return {"id": t.id, "path": str(path), "worktree": worktree, "owns": t.owns, "brief": brief(t.rel())}
 
 
 def integrate(tid: str) -> dict:

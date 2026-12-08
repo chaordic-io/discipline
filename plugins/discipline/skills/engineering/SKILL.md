@@ -7,7 +7,8 @@ description: The engineering principles E1–E10 (how we build, whatever the sta
 The engineering principles that apply to every change, whatever the stack. The way of working
 (/discipline:working) is how we work: the request loop, verification, delegation; this is how we
 build. The short, binding form of the most important ones is in the project's `CLAUDE.md`; this gives
-the reasoning. A project adds its own principles (E11 onwards) in `.agents/ENGINEERING.md`.
+the reasoning. A project adds its own principles (E11 onwards) in `.agents/ENGINEERING.md` (not in
+`.agents/overlays/engineering.md`, which only adds to this guide's procedure).
 
 Each principle has an ID. Cite it where it decides something: in a decision in `docs/decisions/` ("the
 job is enqueued in the same transaction: E3"), in a review finding's title, in a proposal. The stack
@@ -134,3 +135,5 @@ several.
 - **Retrieval is versioned too.** The corpus, chunking and embedding model are versioned and
   re-indexing is reproducible; retrieval applies the product's access rules (tenant, role); deleted
   documents leave the index.
+
+Project overlay: if `.agents/overlays/engineering.md` exists, read it and apply it on top of this guide; it only adds, and where it contradicts the fixed rules (the gate, tests for everything, the bar for blocking questions), the fixed rules win.

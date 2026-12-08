@@ -17,10 +17,8 @@ this file. Budget: 80 lines. -->
 ## Continuation point (start here)
 
 <!-- The next concrete step, precise enough that a fresh session can start on it without asking. -->
-feedback-loop/01-03 committed (3a6f8ca, 31f0ff7, d45f862). 04 built by hand after build run
-wf_b367125f-2f1 stopped (cli.py help line outside its paths; now in its owns); review run
-wf_8b80acf8-b85 (units cli, method) reviews it; then `discipline build commit feedback-loop/04
---reviewed` and start the build loop for 05-06. Then move the evals proposal draft (scratchpad evals.md;
+feedback-loop/01-04 committed (3a6f8ca, 31f0ff7, d45f862, 0df0f52). Build run wf_3711ced2-802 builds
+05-06; if it stops, fix, review the built task by hand, `build commit <id> --reviewed`, restart. Then move the evals proposal draft (scratchpad evals.md;
 rewrite it if lost) to docs/proposals/evals.md. Untracked docs/.allmend, docs/AGENTS.md, docs/Inbox.md,
 docs/templates/, docs/views/ are not ours (build commit leaves them out). Git identity set locally.
 

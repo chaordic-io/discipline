@@ -28,3 +28,5 @@ disable-model-invocation: true
    for this project and the decisions taken; update this branch's work file and, if the roadmap
    changed, `.agents/STATUS.md`. Tell the user which files
    changed, for them to commit.
+
+Project overlay: if `.agents/overlays/upgrade.md` exists, read it and apply it on top of this guide; it only adds, and where it contradicts the fixed rules (the gate, tests for everything, the bar for blocking questions), the fixed rules win.

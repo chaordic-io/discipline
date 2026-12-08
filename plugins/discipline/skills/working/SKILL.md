@@ -361,8 +361,9 @@ stand. So:
 
 ## Lessons learned (avoid)
 
-Generic lessons from earlier projects. A project's own lessons go in its `.agents/WORKING.md`; a lesson
-that would hold in any project belongs here, in the plugin.
+Generic lessons from earlier projects. A project's own lessons go in its `.agents/WORKING.md` (not in
+`.agents/overlays/working.md`, which only adds to this guide's procedure); a lesson that would hold in
+any project belongs here, in the plugin.
 
 - Browser tests written against assumptions (an old default view, old columns) rather than the current
   UI. Read the component first.
@@ -379,3 +380,5 @@ that would hold in any project belongs here, in the plugin.
   configuration so the test cannot go stale.
 - Agent sandboxes that cannot reach ports published by test containers: run the suite inside a runner
   container on the same Docker network instead of mocking.
+
+Project overlay: if `.agents/overlays/working.md` exists, read it and apply it on top of this guide; it only adds, and where it contradicts the fixed rules (the gate, tests for everything, the bar for blocking questions), the fixed rules win.

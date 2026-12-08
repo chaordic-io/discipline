@@ -37,7 +37,8 @@ Commands (all print to stdout; `show`, `diff`, `status` are read-only):
                        make those (unit, lens) pairs due again, in full, although their code did not
                        change (e.g. after the lens's checklist changed); earlier reviews stay in history
   checklist LENS       print a lens's checklist (the plugin's, or the project's own for a custom
-                       lens in the profile's customLenses), for reviewers
+                       lens in the profile's customLenses), for reviewers; then the project's overlay
+                       (.agents/overlays/LENS.md), if any, under "## This project"
   evidence [--since D] a Markdown report: coverage per unit and lens with dates, and every finding with
                        its scenario, fix, verifier's reasoning and the snapshot it was reviewed at
   status               coverage matrix (units x lenses): ok / baseline / stale / never; also open questions
@@ -445,15 +446,16 @@ def cmd_answer(a) -> None:
 
 
 def cmd_checklist(a) -> None:
-    """Print a lens's checklist (the plugin agent's instructions), for reviewers in the workflow."""
-    from . import lenses, plugin  # noqa: PLC0415
+    """Print a lens's checklist (the plugin agent's instructions), then the project's overlay for the lens,
+    for reviewers in the workflow."""
+    from . import lenses, overlays, plugin  # noqa: PLC0415
     try:
         path = lenses.checklist_path(a.lens)
     except lenses.ProfileError as e:
         sys.exit(str(e))
     if not path.is_file():
         sys.exit(f"the checklist of lens {a.lens} is missing: {path.relative_to(ROOT) if path.is_relative_to(ROOT) else path}")
-    print(plugin.body(path))
+    print(overlays.apply(plugin.body(path), a.lens, "the checklist above"))
 
 
 def _date(at) -> str:

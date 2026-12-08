@@ -22,6 +22,9 @@ export const meta = {
 //   docs/ and the branch work files, and review state for the task's own units. `build integrate`
 //   refuses a worktree task when the repository changed meanwhile outside the records and the other
 //   tasks' paths. What a shell command writes into docs/ or a work file is left to the review.
+// - The builder's brief is the plan's `brief`: the task file, then the project's builder overlay
+//   (.agents/overlays/builder.md) under "## This project", added by `discipline build plan`; the loop passes
+//   it on unchanged, to the repair builder too.
 // - Builders report their assumptions instead of listing them; the loop lists them in the repository,
 //   so parallel builders never number items in the same checklist at once.
 // - Nothing failing the gate is committed: `discipline build commit` runs the gate first. Nothing

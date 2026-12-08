@@ -20,6 +20,12 @@ Build step 6 of docs/proposals/feedback-loop.md (§3 Design, §5 Tests, §Q-a An
   command table, the software factory table, how the parts fit); claims only what is built.
 - `CHANGELOG.md`: fold "Unreleased" into 0.7.0 with migration notes (`kind`, `runs.jsonl` union merge,
   `.claude/report.html` in `.gitignore`, overlays). Do not bump versions: the maintainer releases.
+  Also a migration note for the reserved lens names: `discipline check` now fails a profile whose
+  `customLenses` has a lens named `builder` or after a plugin skill (`stack`, `working`, `answers`, ...;
+  the error lists them all), names that were valid in 0.6.0. Say how to rename one: the key in
+  `.agents/profile.json` (and in `overrides`), its checklist file if named after it, and the lens in
+  `.claude/review/units.json` (`discipline lenses apply`); the ledger's entries for the old name no
+  longer match, so the renamed lens is reviewed afresh. `/discipline:upgrade` applies it.
 - Bootstrap templates: `.gitignore` gets `.claude/report.html` (via `init.py`); `/discipline:working`
   mentions the retro at the end of a proposal; `/discipline:upgrade` knows overlays are the project's.
 

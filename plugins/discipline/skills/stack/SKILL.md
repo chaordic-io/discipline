@@ -28,3 +28,5 @@ Worked examples from one project, illustrating the reasoning (copy the reasoning
 Present stack options to the user with a recommendation (the recommended option first), and record the
 choice part by part in `docs/decisions/` with the S-criteria it rests on, the alternatives turned
 down, and any engineering principle the stack makes hard with how it is covered instead.
+
+Project overlay: if `.agents/overlays/stack.md` exists, read it and apply it on top of this guide; it only adds, and where it contradicts the fixed rules (the gate, tests for everything, the bar for blocking questions), the fixed rules win.

@@ -8,6 +8,8 @@
     discipline lenses <show|apply|check|new>
                                       the review lenses the project profile selects; new adds
                                       the project's own lens
+    discipline overlays [--json]      the project's overlays (.agents/overlays/<lens|builder|skill>.md):
+                                      its own text added to a lens checklist, the builder's brief or a skill
     discipline spec-rules             spec rules and the tests that pin them
     discipline ai-evals               prompts and their eval sets
     discipline handover               size budgets of the files every session reads
@@ -55,6 +57,7 @@ COMMANDS = {
     "assumptions": ("assumptions", "main"),
     "review": ("review", "main"),
     "lenses": ("lenses", "main"),
+    "overlays": ("overlays", "main"),
     "spec-rules": ("spec_rules", "main"),
     "ai-evals": ("ai_evals", "main"),
     "handover": ("handover", "main"),

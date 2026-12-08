@@ -10,6 +10,8 @@ don't. Each check reads only the project's own files:
   a profile set up with an older discipline version is a warning (run /discipline:upgrade);
 - spec rules (`specRules` in the profile): every rule in the spec is named by a test;
 - AI evals (`ai`/`aiEvals` in the profile): every prompt has its eval set and facets;
+- overlays (`.agents/overlays/`): each is named after a lens, `builder` or a skill (one over 60 lines
+  is a warning);
 - the decision log: docs/DECISIONS.md is the current index of docs/decisions/ (and each decision has
   an Area, a warning);
 - assumptions (docs/assumptions/): open ones, answered ones to process, ones to discuss, unclear answers,
@@ -29,7 +31,8 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import __version__, ai_evals, assumptions, build, decisions, handover, lenses, review, spec_rules, tasks, work
+from . import (__version__, ai_evals, assumptions, build, decisions, handover, lenses, overlays, review, spec_rules,
+               tasks, work)
 
 
 def _older(a: str, b: str) -> bool:
@@ -110,6 +113,7 @@ def run(root: Path | None = None) -> Result:
             res.section("spec rules", spec_rules.problems(spec_rules.report(cfg, root, files)))
         if profile.get("ai"):
             res.section("ai evals", ai_evals.problems(ai_evals.report(profile["aiEvals"], files)))
+    res.section("overlays", *overlays.problems(root / ".agents" / "overlays", profile))
     errs, warns = decisions.problems(root / "docs" / "decisions", root / "docs" / "DECISIONS.md")
     res.section("decisions", errs, warns)
     res.section("tasks", *tasks.problems())

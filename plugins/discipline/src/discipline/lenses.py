@@ -147,6 +147,17 @@ def is_filled(profile: dict) -> bool:
     return PLACEHOLDER not in json.dumps(profile) and bool(profile.get("kinds"))
 
 
+# Names a custom lens may not take: its overlay (.agents/overlays/<name>.md) would also reach the builder's
+# brief or a skill (see overlays.py).
+RESERVED = ("builder",)
+
+
+def plugin_skills() -> set[str]:
+    """The plugin's skills (the folders of skills/ with a SKILL.md), whose names are overlay targets."""
+    folder = plugin.root() / "skills"
+    return {p.name for p in folder.iterdir() if (p / "SKILL.md").is_file()} if folder.is_dir() else set()
+
+
 def validate(profile: dict) -> None:
     problems = []
 
@@ -172,6 +183,12 @@ def validate(profile: dict) -> None:
             problems.append(f"customLenses: {lens!r} is a built-in lens (use overrides.add to turn it on)")
         elif not LENS_NAME.match(lens):
             problems.append(f"customLenses: {lens!r} is not a lens name (lowercase letters, digits and hyphens)")
+        elif lens in RESERVED or lens in plugin_skills():
+            reserved = ", ".join(sorted(set(RESERVED) | plugin_skills()))
+            problems.append(f"customLenses: {lens!r} is the name of the builder brief or a plugin skill, so "
+                            f".agents/overlays/{lens}.md would add to both; rename the lens (its key here, "
+                            f"its checklist and its units in .claude/review/units.json) to a name outside "
+                            f"these reserved ones: {reserved}")
         if not isinstance(entry, dict):
             problems.append(f"customLenses.{lens} must be {{checklist, why}}")
             continue
