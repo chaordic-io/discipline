@@ -73,7 +73,7 @@ flowchart LR
     C --> TR(["discipline trace:<br/>request → decision →<br/>task → commit → review"])
 ```
 
-1. **You ask; a proposal comes back.** Your request word for word, the options with their trade-offs,
+1. **You ask; a proposal comes back.** Your request in brief, the options with their trade-offs,
    the build steps, and the questions only you can answer. Accepting it is your approval to build all
    of it.
 2. **The build loop builds it, unattended.** Each step becomes a task. A builder agent builds it inside
@@ -89,7 +89,7 @@ flowchart LR
    direction of the product, or destroy something that can't be recovered, holds its task back.
 4. **Everything is traceable.** `discipline trace src/billing/numbers.py` walks from the code to the
    commits, the tasks, the decisions and their alternatives, the review findings and their verdicts,
-   the answers you gave, and your original words.
+   the answers you gave, and your original request.
 
 The only points where work waits for you are accepting a proposal and the rare blocking question.
 
@@ -702,7 +702,7 @@ flowchart LR
 | `.agents/USER.md`, `USER.local.md` | The team's roles and shared preferences; each person's own, not committed. |
 | `.agents/WORKING.md` | This project's git policy and lessons: who commits and pushes, per task or per proposal, under the rule that nothing broken is committed. |
 | `.agents/HISTORY.md` | A few lines per entry, added at the end; older entries move to `docs/history.md`. |
-| `docs/proposals/` | One file per feature: the request verbatim, options, questions and answers, build steps, status. |
+| `docs/proposals/` | One file per feature: the request in brief, options, questions and answers, build steps, status. |
 | `docs/tasks/` | One file per build step of an accepted proposal: what it owns, depends on and proves, its status; done is worked out from the review ledger. |
 | `docs/assumptions/` | One checklist per proposal: questions built on the recommended option, answered by ticking. |
 | `docs/decisions/` | One file per product or technical decision, with front matter (kind, who decided, area, spec, where it came from), read by `discipline decisions list` and `search`; `docs/DECISIONS.md` is the generated index. |

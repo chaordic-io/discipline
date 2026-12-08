@@ -4,6 +4,7 @@ git repositories, through the `discipline` command."""
 import json
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -11,6 +12,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_tasks import PROPOSAL, TaskRepo  # noqa: E402
+from discipline import trace  # noqa: E402
 
 
 class TraceTest(unittest.TestCase):
@@ -115,6 +117,17 @@ class TraceTest(unittest.TestCase):
         self.assertIn("no task invoicing/09", self.repo.run("trace", "invoicing/09").stderr)
         self.assertIn("no assumption invoicing#a9", self.repo.run("trace", "invoicing#a9").stderr)
 
+
+
+class RequestHeadingTest(unittest.TestCase):
+    """Proposals before 0.7 head the request "Request (verbatim)"; later ones summarise it under "Request"."""
+
+    def test_both_headings_are_read_and_comments_dropped(self):
+        with tempfile.TemporaryDirectory() as d:
+            for heading in ("## Request (verbatim)", "## Request"):
+                p = Path(d) / "p.md"
+                p.write_text(f"---\ntitle: x\n---\n{heading}\n\n<!-- hint -->\nAnn asked for numbers.\n\n## Summary\n\n- y\n")
+                self.assertEqual(trace.request_of(p), "Ann asked for numbers.")
 
 if __name__ == "__main__":
     unittest.main()

@@ -49,7 +49,7 @@ def commits(limit: int = 0) -> tuple[dict, ...]:
 
 
 def request_of(path: Path) -> str:
-    """The proposal's quoted request: the text under "## Request (verbatim)"."""
+    """The proposal's request: the text under its "## Request" heading (with or without "(verbatim)")."""
     text = frontmatter.strip(path.read_text(encoding="utf-8", errors="replace"))
     m = re.search(r"^## Request[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
     return re.sub(r"<!--.*?-->", "", m.group(1), flags=re.S).strip() if m else ""

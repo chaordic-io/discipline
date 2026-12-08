@@ -26,7 +26,8 @@ Commands are the `discipline` CLI from the plugin; `discipline help` lists them.
    (the recommended option first). Technical, reversible choices invisible to users are decided without
    asking, recorded, and mentioned in the report.
 2. **Proposal for features.** A new feature starts as `docs/proposals/<NAME>.md` (template in
-   `docs/proposals/TEMPLATE.md`): the request verbatim, how it serves the purpose in `docs/SPEC.md`
+   `docs/proposals/TEMPLATE.md`): the request summarised (quoting the user only where their words settle
+   the scope or a choice), how it serves the purpose in `docs/SPEC.md`
    section 0 (a feature that crosses a non-goal makes that the first open question), the current state
    with file references,
    options with trade-offs, the open questions with a recommended answer each, and numbered build

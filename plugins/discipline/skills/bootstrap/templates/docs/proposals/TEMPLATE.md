@@ -11,9 +11,10 @@ decisions: []                # the docs/decisions/ files this proposal led to
 > source; those marked **(verify)** must be checked against the primary source before the step that
 > implements them. The spec and `docs/decisions/` are updated in the build steps, not here.
 
-## Request (verbatim)
+## Request
 
-"<the user's words>" (user, <date>)
+<!-- What was asked and why, in a few lines, with who asked and when. Quote the user's words only
+where they settle the scope or a choice. Accepting the proposal confirms this reading of the request. -->
 
 ## Summary
 

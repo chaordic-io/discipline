@@ -4,6 +4,18 @@ Each release lists what changed and, under **Migration**, what a repository set 
 version has to do (`/discipline:upgrade` walks through it). Versions follow semantic versioning:
 a minor release adds without breaking, a major one needs migration steps.
 
+## Unreleased
+
+- **Proposals summarise the request** instead of quoting it whole. The template's "Request (verbatim)"
+  becomes "Request": what was asked and why, who asked and when, quoting the user only where their
+  words settle the scope or a choice; accepting the proposal confirms that reading. `discipline trace`
+  reads either heading.
+
+### Migration
+
+Nothing has to change: existing proposals keep their "Request (verbatim)" sections. To use the new
+section in new proposals, replace it in your `docs/proposals/TEMPLATE.md` with the template's.
+
 ## 0.6.0 (2026-12-01)
 
 The release that lets agents build unattended: accepted proposals become tasks, a build workflow
