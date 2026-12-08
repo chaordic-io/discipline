@@ -30,6 +30,9 @@
     discipline retro [--since D] [--json]
                                       the method's signals from the records: findings per lens, kinds,
                                       assumptions, failing tasks, flakes, rework, flow, coverage, cost
+    discipline report [--since D] [--out PATH]
+                                      the same signals as one self-contained HTML file with charts
+                                      (default .claude/report.html); no scripts, nothing fetched
     discipline --version
 
 All commands act on the git repository around the current directory.
@@ -56,6 +59,7 @@ COMMANDS = {
     "ai-evals": ("ai_evals", "main"),
     "handover": ("handover", "main"),
     "retro": ("signals", "main"),
+    "report": ("report", "main"),
 }
 
 

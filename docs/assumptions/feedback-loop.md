@@ -119,4 +119,28 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Committer time
   - [ ] Other:
 
+- [ ] **A18. Where does the units × lenses coverage grid get the state of every pair?** — built (task feedback-loop/03 · plugins/discipline/src/discipline/report.py: render(), grid(), main())
+  retro --json lists only the pairs that are not ok, and the brief asks for a full grid.
+  - [x] report.py calls signals.coverage_pairs() itself and passes the pairs to render(); with only the JSON, the section shows just the summary bar of pairs by state _(recommended, built)_
+  - [ ] Add a full grid key to the retro JSON in signals.py (outside this task's paths)
+  - [ ] Other:
+
+- [ ] **A19. How much history do the charts show?** — built (task feedback-loop/03 · plugins/discipline/src/discipline/report.py: WEEKS_SHOWN, ROWS_SHOWN)
+  The brief and proposal set no limits; without them, long histories make the charts unreadable.
+  - [x] Trend charts show the latest 26 weeks; bar charts show the first 20 rows, in the order the signals already sort them _(recommended, built)_
+  - [ ] Show every week and every row
+  - [ ] Other:
+
+- [ ] **A20. Which chart does each signal get?** — built (task feedback-loop/03 · plugins/discipline/src/discipline/report.py: body())
+  The proposal names bar and line charts, the funnel and the grid, but not which signal uses which.
+  - [x] Findings: the funnel per lens as stacked bars, refuted share per lens, and lines over weeks. Kinds: fixed and not-fixed bars per kind. Assumptions: confirmed/changed/open per area. Flakes: bars per lens and per step. Rework: lines per task. Flow: wait/build/review days per task as stacked bars. Coverage: a state bar plus the grid. Cost: minutes and agents/results per week. Every weekly chart also gets a table of its values. _(recommended, built)_
+  - [ ] One chart per signal only
+  - [ ] Other:
+
+- [ ] **A21. Does the default output .claude/report.html get gitignored in this task?** — built (task feedback-loop/03 · plugins/discipline/src/discipline/report.py: main())
+  Until then, running discipline report here without --out leaves an untracked file.
+  - [x] No: build step 6 makes discipline init add it to .gitignore, and this repository's .gitignore is outside this task's paths _(recommended, built)_
+  - [ ] Add it to the gitignore now
+  - [ ] Other:
+
 ## Settled

@@ -17,13 +17,12 @@ this file. Budget: 80 lines. -->
 ## Continuation point (start here)
 
 <!-- The next concrete step, precise enough that a fresh session can start on it without asking. -->
-feedback-loop/02 built (verified by hand after build run wf_39eb973f-e8d stopped: its new files
-belonged to no review unit and units.json wasn't in its paths). Added unit `feedback` (signals, report,
-overlays and their tests) and units.json to the paths of 02, 03, 05. Review run wf_2e4b43e9-82c (units
-cli, feedback) reviews 02; then gate, `discipline build commit feedback-loop/02 --reviewed`, and start
-the build loop again for 03-06. Then move the evals proposal draft (scratchpad evals.md; rewrite it if
-lost) to docs/proposals/evals.md. Untracked docs/.allmend, docs/AGENTS.md, docs/Inbox.md,
-docs/templates/, docs/views/ are not ours: never stage them. Git identity set locally; no Co-Authored-By.
+feedback-loop/01 (3a6f8ca) and 02 (31f0ff7) committed. Build run wf_b367125f-2f1 builds 03-06. If it
+stops: `discipline tasks list`, fix what it reports, review any built task by hand (the loop won't),
+`discipline build commit <id> --reviewed`, start the loop again. Then move the evals proposal draft
+(scratchpad evals.md; rewrite it if lost) to docs/proposals/evals.md. Untracked docs/.allmend,
+docs/AGENTS.md, docs/Inbox.md, docs/templates/, docs/views/ are not ours (build commit leaves them out).
+Git identity set locally; no Co-Authored-By.
 
 ## In progress
 

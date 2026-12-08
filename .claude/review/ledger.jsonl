@@ -233,3 +233,17 @@
 {"at": 1796750397428, "hash": "681d17213b4fb88d", "lens": "duplication", "unit": "cli"}
 {"at": 1796750397428, "hash": "681d17213b4fb88d", "lens": "simplicity", "unit": "cli"}
 {"at": 1796750397428, "hash": "95e2d2544f9469c6", "lens": "contracts", "unit": "cli"}
+{"at": 1796751142533, "hash": "7061e287e12c70d6", "lens": "security", "unit": "feedback"}
+{"at": 1796751142533, "hash": "7061e287e12c70d6", "lens": "behaviour", "unit": "feedback"}
+{"at": 1796751142533, "hash": "7061e287e12c70d6", "lens": "tests", "unit": "feedback"}
+{"at": 1796751142533, "hash": "7061e287e12c70d6", "lens": "architecture", "unit": "feedback"}
+{"at": 1796751142533, "hash": "7061e287e12c70d6", "lens": "duplication", "unit": "feedback"}
+{"at": 1796751142533, "hash": "7061e287e12c70d6", "lens": "simplicity", "unit": "feedback"}
+{"at": 1796751142533, "hash": "e4b4155fff27ccc5", "lens": "contracts", "unit": "feedback"}
+{"at": 1796751142533, "hash": "13b7d7a84779574b", "lens": "security", "unit": "cli"}
+{"at": 1796751142533, "hash": "13b7d7a84779574b", "lens": "behaviour", "unit": "cli"}
+{"at": 1796751142533, "hash": "13b7d7a84779574b", "lens": "tests", "unit": "cli"}
+{"at": 1796751142533, "hash": "13b7d7a84779574b", "lens": "architecture", "unit": "cli"}
+{"at": 1796751142533, "hash": "13b7d7a84779574b", "lens": "duplication", "unit": "cli"}
+{"at": 1796751142533, "hash": "13b7d7a84779574b", "lens": "simplicity", "unit": "cli"}
+{"at": 1796751142533, "hash": "31bec271dfdea847", "lens": "contracts", "unit": "cli"}

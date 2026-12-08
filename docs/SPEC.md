@@ -94,6 +94,20 @@ finding rejected with a reason starting `fixer:` is rejected by the fixer, any o
 refuted; a task is accepted when its file was first committed; cost per fixed finding and per built task
 counts only what was fixed or built since that loop's first logged run.
 
+**The visual report: `discipline report [--since YYYY-MM-DD] [--out PATH]`** (docs/proposals/feedback-loop.md
+§3; `plugins/discipline/src/discipline/report.py`): the same data as `discipline retro --json`, written
+as one self-contained HTML file, `.claude/report.html` in the repository unless `--out` says otherwise.
+Charts are CSS and inline SVG written by the standard library: bars per lens, kind, area, task or step;
+lines over ISO weeks with a table of the values under each; the findings funnel per lens (fixed,
+refuted, rejected, questions, open); and a units × lenses grid of the review coverage, each cell the
+pair's state and days since it was last reviewed. The file has no JavaScript and no external URL, and
+fetches nothing. Each signal has a section with its title, its charts, one line on what it is computed
+from and one on the action it points at; a signal without data says so instead of drawing a chart, and
+one with too little data says that above its charts. It prints, follows the reader's light or dark
+setting (`prefers-color-scheme`), and every chart is an image named by its SVG title, with the values
+written next to the bars or in a table. Record text (lens names, kinds, task ids) is escaped, never
+markup. `--since` is as for `retro`; a date that isn't one exits 2, an output it can't write exits 1.
+
 ## 7. Phases
 
 <!-- What is built, what is next, what is deliberately out of scope. -->
