@@ -2,7 +2,7 @@
 title: Project overlays
 proposal: docs/proposals/feedback-loop.md
 status: ready                # draft | ready | building | built | blocked | dropped
-owns: [plugins/discipline/src/discipline/overlays.py, plugins/discipline/src/discipline/review.py, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/check.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/skills/, plugins/discipline/workflows/build-loop.js, plugins/discipline/tests/test_overlays.py, plugins/discipline/tests/test_review.py, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_check.py, plugins/discipline/tests/test_plugin.py] # the paths this task changes; nobody else edits them meanwhile
+owns: [plugins/discipline/src/discipline/overlays.py, plugins/discipline/src/discipline/review.py, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/check.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/skills/, plugins/discipline/workflows/build-loop.js, plugins/discipline/tests/test_overlays.py, plugins/discipline/tests/test_review.py, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_check.py, plugins/discipline/tests/test_plugin.py, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [feedback-loop/01] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: []                     # the docs/SPEC.md section(s)

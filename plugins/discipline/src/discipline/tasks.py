@@ -220,11 +220,16 @@ def append_brief(tid: str, text: str) -> None:
 
 # ---------------------------------------------------------------- state worked out from the repository
 
-def _ms(stamp: str) -> int:
+def stamp_ms(stamp: str) -> int:
+    """A task's ISO stamp ('2026-12-08T16:23:19.694Z') in milliseconds; 0 when empty or unreadable. A stamp
+    without a zone is UTC (the review loop's clock), never the machine's local time."""
     try:
-        return int(dt.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() * 1000)
+        when = dt.datetime.fromisoformat(str(stamp or "").replace("Z", "+00:00"))
     except ValueError:
         return 0
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=dt.timezone.utc)
+    return int(when.timestamp() * 1000)
 
 
 def now_stamp() -> str:
@@ -242,18 +247,32 @@ def unreviewed(t: Task, rows: list[dict] | None = None) -> list[str]:
     """The (unit:lens) pairs of the units a built task changed that have not been reviewed since it was
     built. A baseline row doesn't count as a review; a requeue after it makes the pair due again.
     `rows` is the ledger when the caller already read it (`ledger_rows()`)."""
-    since = _ms(t.built)
-    units = {u["id"]: u for u in review.UNITS["units"]}
-    seen: dict[tuple[str, str], bool] = {}
-    for r in ledger_rows() if rows is None else rows:
-        if r.get("at", 0) < since or r.get("unit") not in t.units:
+    lenses_of = {u["id"]: list(u.get("lenses") or []) for u in review.UNITS["units"]}
+    return review_progress(stamp_ms(t.built), t.units, lenses_of, ledger_rows() if rows is None else rows)[0]
+
+
+def review_progress(since: int, units: list[str], lenses_of: dict[str, list[str]],
+                    rows: list[dict]) -> tuple[list[str], int | None]:
+    """The one rule for whether a built task's review is done, shared by `discipline tasks` and
+    `discipline retro`: the (unit:lens) pairs of `units` (their lenses in `lenses_of`) not reviewed in a
+    ledger row at or after `since`, and when the last of them was reviewed (None while one is pending;
+    `since` itself when the units have no pairs at all). A baseline row doesn't count as a review; a
+    requeue after it makes the pair due again."""
+    pairs = [(u, lens) for u in units if u in lenses_of for lens in lenses_of[u]]
+    wanted = set(pairs)
+    seen: dict[tuple, bool] = {}
+    when = since if not pairs else None
+    for r in sorted(rows, key=lambda x: x.get("at") or 0):
+        key = (r.get("unit"), r.get("lens"))
+        if (r.get("at") or 0) < since or key not in wanted:
             continue
-        key = (r["unit"], r["lens"])
         if r.get("requeue"):
             seen[key] = False
         elif not r.get("baseline"):
             seen[key] = True
-    return [f"{uid}:{lens}" for uid in t.units if uid in units for lens in units[uid]["lenses"] if not seen.get((uid, lens))]
+        done = all(seen.get(p) for p in pairs)
+        when = (when or r.get("at")) if done else None
+    return [f"{u}:{lens}" for u, lens in pairs if not seen.get((u, lens))], when
 
 
 def is_done(t: Task, rows: list[dict] | None = None) -> bool:

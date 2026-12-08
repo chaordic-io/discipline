@@ -27,6 +27,9 @@
     discipline assumptions [list|add|settle]
                                       the checklists in docs/assumptions/ of questions the spec didn't
                                       settle, answered by ticking: list them, add one, settle an answer
+    discipline retro [--since D] [--json]
+                                      the method's signals from the records: findings per lens, kinds,
+                                      assumptions, failing tasks, flakes, rework, flow, coverage, cost
     discipline --version
 
 All commands act on the git repository around the current directory.
@@ -52,6 +55,7 @@ COMMANDS = {
     "spec-rules": ("spec_rules", "main"),
     "ai-evals": ("ai_evals", "main"),
     "handover": ("handover", "main"),
+    "retro": ("signals", "main"),
 }
 
 

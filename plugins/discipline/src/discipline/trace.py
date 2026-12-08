@@ -99,7 +99,7 @@ REVIEW_OUTCOMES = ("fixed", "rejected", "open", "question", "assumed")
 
 def review_of(t: tasks.Task) -> list[dict]:
     """Review outcomes recorded for the task's units since it was built."""
-    since = tasks._ms(t.built) if t.built else None
+    since = tasks.stamp_ms(t.built) if t.built else None
     if since is None:
         return []
     return [{"status": h["status"], "lens": h.get("lens"), "severity": h.get("severity"), "file": h.get("file"),

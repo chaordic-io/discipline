@@ -1,0 +1,570 @@
+"""`discipline retro`: the method's signals from the records (docs/proposals/feedback-loop.md §3). The
+signals are pure functions over parsed records, tested with fixtures: empty records, one run, history
+from before `kind`, several weeks. Rework reads git: tested against real temporary repositories with
+agent (`Task:` trailer) and human commits (E5)."""
+import json
+import os
+import time
+import re
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+PLUGIN = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PLUGIN / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_team import Repo, clean_env  # noqa: E402
+from discipline import signals  # noqa: E402
+
+DAY = signals.DAY_MS
+T0 = signals.parse_date("2026-11-02")  # a Monday: ISO week 2026-W45
+
+
+def row(title, status="fixed", lens="tests", at=T0, unit="core", **kw):
+    return {"unit": unit, "lens": lens, "file": f"src/{title}.py", "title": title, "status": status, "at": at, **kw}
+
+
+class HelpersTest(unittest.TestCase):
+    def test_weeks_are_iso_weeks_without_gaps(self):
+        out = signals.weeks([(T0, {"a": 1}), (T0 + 15 * DAY, {"a": 2}), (T0 + 1 * DAY, {"a": 1, "b": 1})], ("a", "b"))
+        self.assertEqual(out, [{"week": "2026-W45", "a": 2, "b": 1}, {"week": "2026-W46", "a": 0, "b": 0},
+                               {"week": "2026-W47", "a": 2, "b": 0}])
+        self.assertEqual(signals.weeks([], ("a",)), [])
+
+    def test_weeks_across_the_new_year(self):
+        start = signals.parse_date("2026-12-28")
+        out = signals.weeks([(start, {"a": 1}), (start + 8 * DAY, {"a": 1.25})], ("a",))
+        self.assertEqual([w["week"] for w in out], ["2026-W53", "2027-W01"])
+        self.assertEqual(out[1]["a"], 1.2)  # float sums rounded to one decimal
+
+    def test_dates_and_stamps(self):
+        self.assertEqual(signals.parse_date("2026-11-03") - T0, DAY)
+        for bad in ("", "2026-1-3", "yesterday", "2026-13-01"):
+            with self.assertRaises(ValueError):
+                signals.parse_date(bad)
+        self.assertEqual(signals.stamp_ms("2026-11-02T00:00:00.000Z"), T0)
+        self.assertEqual(signals.stamp_ms(""), 0)
+        self.assertEqual(signals.stamp_ms("not a time"), 0)
+        # A stamp without a zone is UTC, never the machine's local time (tasks.stamp_ms): pinned under a
+        # zone two hours east of UTC, where reading it locally would be off by two hours.
+        tz = os.environ.get("TZ")
+        os.environ["TZ"] = "Etc/GMT-2"
+        time.tzset()
+        try:
+            self.assertEqual(signals.stamp_ms("2026-11-02T00:00:00"), T0)
+            self.assertEqual(signals.stamp_ms("2026-11-02T02:00:00+02:00"), T0)
+        finally:
+            if tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = tz
+            time.tzset()
+
+    def test_the_rework_window_comes_from_the_project(self):
+        self.assertEqual(signals.rework_days({}), 14)
+        self.assertEqual(signals.rework_days({"retro": {"reworkDays": 7}}), 7)
+        for bad in (0, -3, "7", True, 2.5, None):
+            self.assertEqual(signals.rework_days({"retro": {"reworkDays": bad}}), 14, bad)
+        self.assertEqual(signals.rework_days({"retro": "7"}), 14)
+
+    def test_a_signal_without_enough_data_says_so(self):
+        self.assertEqual(signals.judged("flow", 0, "nothing")["status"], "none")
+        little = signals.judged("findings", 3, "nothing")
+        self.assertEqual((little["status"], little["n"], little["minimum"]), ("little", 3, 10))
+        self.assertIn("too little data", little["note"])
+        self.assertEqual(signals.judged("findings", 10, "nothing")["status"], "ok")
+
+
+class ImportTest(unittest.TestCase):
+    def test_signals_imports_the_tasks_command_module_lazily(self):
+        """Imports between command modules are lazy (.agents/review-context.md): loading signals doesn't load tasks."""
+        src = str(PLUGIN / "src")
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import discipline.signals; print('discipline.tasks' in sys.modules)"
+        out = subprocess.run([sys.executable, "-c", code, src], capture_output=True, text=True, check=True)
+        self.assertEqual(out.stdout.strip(), "False")
+
+
+class PatchTest(unittest.TestCase):
+    """The patch parser over the tricky header and content lines git writes."""
+
+    def test_header_paths(self):
+        cases = [("--- a/src/x.py", "a/", "src/x.py"), ("+++ b/src/my file.py\t", "b/", "src/my file.py"),
+                 ("--- /dev/null", "a/", None), ("+++ src/x.py", "b/", None),
+                 ('--- "a/src/q\\"uote.py"', "a/", 'src/q"uote.py'),
+                 ('+++ "b/src/na\\303\\257ve.py"', "b/", "src/naïve.py"),
+                 ('--- "a/tab\\there\\\\x"', "a/", "a/tab\there\\x"[2:]),
+                 ("+++ b/naïve.py", "b/", "naïve.py"), ('+++ "b/"', "b/", "")]
+        for line, prefix, want in cases:
+            self.assertEqual(signals.header_path(line, prefix), want, line)
+
+    def test_hunk_lines_are_never_read_as_headers(self):
+        text = "\n".join(["diff --git a/x b/x", "--- a/x", "+++ b/x", "@@ -1,2 +1,2 @@", "--- not a header",
+                          "- also gone", "+++ added", "++ more", "\\ No newline at end of file",
+                          "@@ -5 +4,0 @@", "-x", "--- a/y", "+++ b/y", "@@ -0,0 +1 @@", "+new", "\x1e123"])
+        got = list(signals.patch_lines(text))
+        self.assertEqual([v for k, v in got if k in ("old", "new")], ["x", "x", "y", "y"])
+        self.assertEqual([v for k, v in got if k == "hunk"], [(1, 2), (5, 1), (0, 0)])
+        self.assertEqual([v for k, v in got if k == "-"], ["-- not a header", " also gone", "x"])
+        self.assertEqual([v for k, v in got if k == "+"], ["++ added", "+ more", "new"])
+        self.assertEqual(got[-1], ("other", "\x1e123"))
+
+    def test_an_empty_line_in_a_hunk_is_an_empty_context_line(self):
+        """diff.suppressBlankEmpty writes an empty context line as "" instead of " "; the hunk goes on."""
+        text = "\n".join(["--- a/x.md", "+++ b/x.md", "@@ -1,2 +1,4 @@", " - [ ] A1", "", "+", "+- [ ] A2",
+                          "\x1e123", ""])
+        got = list(signals.patch_lines(text))
+        self.assertEqual(got[3:], [(" ", " - [ ] A1"[1:]), (" ", ""), ("+", ""), ("+", "- [ ] A2"),
+                                   ("other", "\x1e123"), ("other", "")])
+
+
+class FindingsTest(unittest.TestCase):
+    def test_empty_history(self):
+        f = signals.findings([], [], ["tests", "security"])
+        self.assertEqual(f["status"], "none")
+        self.assertEqual([r["lens"] for r in f["lenses"]], ["tests", "security"])
+        self.assertEqual((f["silent"], f["weeks"]), ([], []))
+        k = signals.kinds([])
+        self.assertEqual((k["status"], k["kinds"], k["unknown"]), ("none", [], 0))
+
+    def test_the_funnel_counts_each_finding_at_its_latest_outcome(self):
+        history = [row("a", "open", at=T0), row("a", "fixed", at=T0 + 1),
+                   row("b", "rejected", reason="not reachable", verdict="not reachable"),
+                   row("c", "rejected", reason="fixer: the spec allows it"),
+                   row("d", "assumed", type="question"), row("e", "open", type="question"),
+                   row("f", "open"), row("g", "fixed", lens="security")]
+        ledger = [{"unit": "core", "lens": "tests", "hash": "h", "at": T0},
+                  {"unit": "core", "lens": "ai", "hash": "h", "at": T0},
+                  {"unit": "core", "lens": "ai", "hash": "h", "at": T0, "baseline": "adopted"},
+                  {"unit": "core", "lens": "docs", "hash": "h", "at": T0, "baseline": "adopted"}]
+        f = signals.findings(history, ledger, ["tests", "security", "ai", "docs"])
+        tests = next(r for r in f["lenses"] if r["lens"] == "tests")
+        self.assertEqual({k: tests[k] for k in ("reviews", "raised", "fixed", "refuted", "rejected", "questions", "open")},
+                         {"reviews": 1, "raised": 6, "fixed": 1, "refuted": 1, "rejected": 1, "questions": 2, "open": 1})
+        self.assertIsNone(tests["refutedShare"])  # 7 findings: fewer than the minimum, no ratio
+        self.assertEqual(f["status"], "little")
+        self.assertEqual(f["silent"], ["ai"])  # reviewed, raised nothing; a baseline isn't a review
+
+    def test_ratios_once_there_is_enough(self):
+        history = [row(f"t{i}", "rejected" if i < 3 else "fixed") for i in range(10)]
+        f = signals.findings(history, [], ["tests"])
+        self.assertEqual((f["status"], f["lenses"][0]["refutedShare"]), ("ok", 0.3))
+
+    def test_several_weeks_and_since(self):
+        history = [row("a", at=T0), row("b", "rejected", at=T0 + 8 * DAY), row("c", at=T0 + 22 * DAY)]
+        f = signals.findings(history, [], ["tests"])
+        self.assertEqual([(w["week"], w["raised"], w["fixed"], w["refuted"]) for w in f["weeks"]],
+                         [("2026-W45", 1, 1, 0), ("2026-W46", 1, 0, 1), ("2026-W47", 0, 0, 0), ("2026-W48", 1, 1, 0)])
+        later = signals.findings(history, [], ["tests"], since=T0 + 7 * DAY)
+        self.assertEqual(later["lenses"][0]["raised"], 2)
+
+    def test_history_from_before_kinds(self):
+        history = [row("a"), row("b", kind="question"), row("c", type="question", status="question")]
+        k = signals.kinds(history)
+        self.assertEqual((k["status"], k["unknown"], k["kinds"]), ("none", 3, []))
+        self.assertIn("none of the 3 findings has a kind", k["note"])
+
+    def test_repeated_kinds(self):
+        history = [row("a", kind="missing-test"), row("b", kind="Missing Test", lens="behaviour", unit="api"),
+                   row("c", "rejected", kind="n-plus-one"), row("d"),
+                   row("e", "question", kind="spec-gap"), row("e", "answered", at=T0 + 5),
+                   row("f", kind="missing-test", at=T0 + 9 * DAY), row("g", kind="spec-gap", at=T0 + 9 * DAY)]
+        k = signals.kinds(history)
+        self.assertEqual(k["kinds"][0], {"kind": "missing-test", "count": 3, "lenses": ["behaviour", "tests"],
+                                         "units": ["api", "core"], "fixed": 3})
+        # The answered row carries no kind: the finding keeps the one it was raised with.
+        self.assertEqual(k["repeated"], ["missing-test", "spec-gap"])
+        self.assertEqual((k["unknown"], k["status"]), (1, "ok"))
+        self.assertEqual([(w["week"], w["known"], w["unknown"]) for w in k["weeks"]],
+                         [("2026-W45", 4, 1), ("2026-W46", 2, 0)])
+
+
+class AssumptionsTest(unittest.TestCase):
+    NOW = T0 + 20 * DAY
+
+    def test_empty(self):
+        a = signals.assumptions_signal([], self.NOW)
+        self.assertEqual((a["status"], a["areas"], a["answerDays"]["median"]), ("none", [], None))
+
+    def test_confirmed_and_changed_per_area_and_time_to_answer(self):
+        items = [{"area": ["billing"], "state": "confirmed", "asked": T0 + 3600_000, "answered": T0 + 2 * DAY},
+                 {"area": ["billing", "api"], "state": "changed", "asked": T0, "answered": T0 + 4 * DAY},
+                 {"area": ["api"], "state": "changed", "asked": None, "answered": T0 + 9 * DAY},
+                 {"area": ["api"], "state": "confirmed", "asked": T0, "answered": None},  # ticked, not settled
+                 {"area": ["billing"], "state": "open", "asked": T0 + 10 * DAY, "answered": None},
+                 {"area": ["general"], "state": "unclear", "asked": T0, "answered": None},
+                 {"area": ["api"], "state": "confirmed", "asked": T0 + DAY, "answered": T0}]  # same day: 0, not negative
+        a = signals.assumptions_signal(items, self.NOW)
+        self.assertEqual(a["status"], "ok")
+        self.assertEqual({r["area"]: (r["confirmed"], r["changed"], r["open"], r["changedShare"]) for r in a["areas"]},
+                         {"api": (2, 2, 0, 0.5), "billing": (1, 1, 1, 0.5)})
+        self.assertEqual(a["answerDays"], {"n": 3, "median": 2.0, "max": 4.0})
+        self.assertEqual(a["openDays"], {"n": 1, "median": 10.0, "max": 10.0})
+        self.assertEqual([(w["week"], w["confirmed"], w["changed"]) for w in a["weeks"]],
+                         [("2026-W45", 2, 1), ("2026-W46", 0, 1)])
+
+    def test_one_answer_is_too_little(self):
+        a = signals.assumptions_signal([{"area": ["x"], "state": "changed", "asked": T0, "answered": T0}], self.NOW)
+        self.assertEqual((a["status"], a["areas"][0]["changedShare"]), ("little", None))
+
+
+def run(loop, started, minutes=10, agents=5, **kw):
+    return {"run": f"{loop}-{started}", "loop": loop, "started": started, "finished": started + minutes * 60_000,
+            "agents": agents, "repairs": kw.pop("repairs", 0), "flakes": kw.pop("flakes", []), **kw}
+
+
+class RunsTest(unittest.TestCase):
+    def test_no_runs(self):
+        for sig in (signals.tasks_signal([], {}), signals.flakes([]), signals.cost([], [], [])):
+            self.assertEqual(sig["status"], "none")
+        c = signals.cost([], [row("a")], [T0])
+        self.assertEqual((c["review"]["fixed"], c["build"]["built"]), (0, 0))  # nothing to divide by
+
+    def test_one_build_run(self):
+        runs = [run("build", T0, tasks=["p/01", "p/02"], repairs=1, flakes=[{"step": "repair:p/02"}])]
+        t = signals.tasks_signal(runs, {"p/01": "built", "p/02": "building"})
+        self.assertEqual({k: t[k] for k in ("status", "runs", "started", "built", "repairs", "repairRate", "failing")},
+                         {"status": "little", "runs": 1, "started": 2, "built": 1, "repairs": 1, "repairRate": None,
+                          "failing": ["p/02"]})
+        f = signals.flakes(runs)
+        self.assertEqual((f["steps"], f["lenses"], f["buildRuns"]), ([{"step": "repair", "flakes": 1}], [], 1))
+        c = signals.cost(runs, [], [T0 + 5])
+        self.assertEqual((c["build"]["agents"], c["build"]["minutes"], c["build"]["built"], c["build"]["minutesPerTask"]),
+                         (5, 10.0, 1, None))  # one run: no ratio yet
+
+    def test_runs_over_weeks(self):
+        runs = [run("build", T0, tasks=["p/01", "p/02"], repairs=1),
+                run("build", T0 + 8 * DAY, tasks=["p/03", "p/02"], repairs=2),
+                run("review", T0 + 1, agents=12, minutes=30, flakes=[{"lens": "security", "unit": "core"}]),
+                run("review", T0 + 9 * DAY, agents=None, minutes=20,
+                    flakes=[{"lens": "security"}, {"lens": "tests"}]),
+                run("review", T0 + 10 * DAY, agents=8, minutes=10)]
+        states = {"p/01": "built", "p/02": "built", "p/03": "blocked"}
+        t = signals.tasks_signal(runs, states)
+        self.assertEqual((t["status"], t["started"], t["built"], t["repairRate"], t["failing"]), ("ok", 4, 2, 0.75, ["p/03"]))
+        self.assertEqual([(w["week"], w["started"], w["repairs"]) for w in t["weeks"]],
+                         [("2026-W45", 2, 1), ("2026-W46", 2, 2)])
+        f = signals.flakes(runs)
+        self.assertEqual(f["lenses"], [{"lens": "security", "flakes": 2}, {"lens": "tests", "flakes": 1}])
+        self.assertEqual((f["status"], f["reviewRuns"]), ("ok", 3))
+        history = [row("old", at=T0 - DAY), row("a", at=T0 + 2), row("b", at=T0 + 9 * DAY), row("c", "rejected", at=T0 + 3)]
+        c = signals.cost(runs, history, [T0 - 1, T0 + 2 * DAY, T0 + 9 * DAY])
+        r = c["review"]
+        # The run without an agent count is left out of the agent figures, not counted as zero, and so is
+        # finding b, which it fixed: agentsPerFixed is 20 agents over the 1 finding the counted runs fixed.
+        # Was 10.0 (20 over both findings), which contradicted the module docstring's cost rule ("runs that
+        # didn't count their agents are left out of the agent figures"), the --json contract of SPEC §6.
+        self.assertEqual((r["runs"], r["agents"], r["minutes"], r["fixed"]), (3, 20, 60.0, 2))
+        self.assertEqual((r["agentsPerRun"], r["minutesPerRun"], r["agentsPerFixed"], r["minutesPerFixed"]), (10.0, 20.0, 20.0, 30.0))
+        b = c["build"]
+        self.assertEqual((b["built"], b["agentsPerTask"], b["minutesPerTask"]), (2, 5.0, 10.0))  # built before the log: left out
+        # A build run without an agent count: the task built while it ran leaves the agent figures with it.
+        uncounted = runs + [run("build", T0 + 9 * DAY, agents=None, tasks=["p/04"])]
+        b = signals.cost(uncounted, history, [T0 + 2 * DAY, T0 + 9 * DAY + 60_000])["build"]
+        self.assertEqual((b["built"], b["agents"], b["agentsPerTask"], b["minutesPerTask"]), (2, 10, 10.0, 15.0))
+        self.assertEqual([w["week"] for w in c["weeks"]], ["2026-W45", "2026-W46"])
+        self.assertEqual(signals.tasks_signal(runs, states, since=T0 + 7 * DAY)["started"], 2)
+
+
+class FlowAndCoverageTest(unittest.TestCase):
+    LENSES = {"core": ["tests", "security"], "api": ["tests"]}
+
+    def test_reviewed_when_every_pair_is_reviewed_after_the_build(self):
+        ledger = [{"unit": "core", "lens": "tests", "hash": "h", "at": T0 - 1},  # before the build
+                  {"unit": "core", "lens": "tests", "hash": "h", "at": T0 + 1},
+                  {"unit": "core", "lens": "security", "hash": "h", "at": T0 + 2, "baseline": "x"},
+                  {"unit": "core", "lens": "security", "hash": "h", "at": T0 + 3},
+                  {"unit": "core", "lens": "tests", "requeue": "checklist", "at": T0 + 4},
+                  {"unit": "core", "lens": "tests", "hash": "h", "at": T0 + DAY}]
+        self.assertEqual(signals.reviewed_at(T0, ["core"], self.LENSES, ledger), T0 + DAY)
+        self.assertIsNone(signals.reviewed_at(T0, ["core"], self.LENSES, ledger[:5]))
+        self.assertIsNone(signals.reviewed_at(0, ["core"], self.LENSES, ledger))
+        # Units without lenses: nothing to review, so reviewed when built, as `discipline tasks` shows it
+        # done (tasks.unreviewed is []). Was None, which contradicted reviewed_at's own contract ("as
+        # `discipline tasks` judges it now", the module docstring's flow entry, the --json contract of SPEC §6).
+        self.assertEqual(signals.reviewed_at(T0, ["gone"], self.LENSES, ledger), T0)
+        self.assertEqual(signals.reviewed_at(T0, [], self.LENSES, []), T0)
+
+    def test_reviewed_agrees_with_discipline_tasks(self):
+        """retro's flow and `discipline tasks` share one rule (tasks.review_progress): every prefix of a
+        ledger, for tasks with and without lenses, gives the same answer to "is its review done"."""
+        from discipline import tasks  # noqa: PLC0415
+        ledger = [{"unit": "core", "lens": "tests", "hash": "h", "at": T0 + 1},
+                  {"unit": "core", "lens": "security", "hash": "h", "at": T0 + 2, "baseline": "x"},
+                  {"unit": "core", "lens": "security", "hash": "h", "at": T0 + 3},
+                  {"unit": "core", "lens": "tests", "requeue": "checklist", "at": T0 + 4},
+                  {"unit": "api", "lens": "tests", "hash": "h", "at": T0 + 5},
+                  {"unit": "core", "lens": "tests", "hash": "h", "at": T0 + 6}]
+        for units in (["core"], ["api"], ["core", "api"], [], ["gone"]):
+            for n in range(len(ledger) + 1):
+                pending, when = tasks.review_progress(T0, units, self.LENSES, ledger[:n])
+                self.assertEqual(when is not None, not pending, (units, n))
+                self.assertEqual(signals.reviewed_at(T0, units, self.LENSES, ledger[:n]), when, (units, n))
+
+    def test_a_task_without_lenses_is_reviewed_in_the_flow(self):
+        rows = [{"id": "p/01", "accepted": T0, "started": T0 + DAY, "built": T0 + 2 * DAY, "units": []}]
+        f = signals.flow(rows, [], self.LENSES)
+        self.assertEqual((f["tasks"][0]["reviewed"], f["tasks"][0]["reviewDays"], f["medianDays"]["review"]),
+                         (T0 + 2 * DAY, 0.0, 0.0))
+
+    def test_flow_per_task(self):
+        rows = [{"id": "p/01", "accepted": T0, "started": T0 + DAY, "built": T0 + 3 * DAY, "units": ["api"]},
+                {"id": "p/02", "accepted": None, "started": T0 + 2 * DAY, "built": 0, "units": []},
+                {"id": "p/03", "accepted": T0, "started": 0, "built": 0, "units": []}]
+        ledger = [{"unit": "api", "lens": "tests", "hash": "h", "at": T0 + 5 * DAY}]
+        f = signals.flow(rows, ledger, self.LENSES)
+        self.assertEqual(f["status"], "little" if signals.MINIMUM["flow"] > 1 else "ok")
+        self.assertEqual([(t["id"], t["waitDays"], t["buildDays"], t["reviewDays"]) for t in f["tasks"]],
+                         [("p/01", 1.0, 2.0, 2.0), ("p/02", None, None, None)])
+        self.assertEqual(f["medianDays"], {"wait": 1.0, "build": 2.0, "review": 2.0})
+        empty = signals.flow([], [], {})
+        self.assertEqual((empty["status"], empty["medianDays"]["build"]), ("none", None))
+
+    def test_coverage(self):
+        pairs = [{"unit": "core", "lens": "tests", "state": "ok", "last": T0},
+                 {"unit": "core", "lens": "security", "state": "stale", "last": T0 - 4 * DAY},
+                 {"unit": "api", "lens": "tests", "state": "never", "last": None},
+                 {"unit": "api", "lens": "security", "state": "baseline", "last": T0 - DAY}]
+        c = signals.coverage(pairs, T0 + DAY)
+        self.assertEqual(c["states"], {"ok": 1, "baseline": 1, "stale": 1, "never": 1})
+        self.assertEqual(c["oldestDays"], 5.0)
+        self.assertEqual([(p["unit"], p["lens"], p["ageDays"]) for p in c["stale"]],
+                         [("api", "tests", None), ("core", "security", 5.0), ("api", "security", 2.0)])
+        self.assertEqual(signals.coverage([], T0)["status"], "none")
+
+
+class MarkdownTest(unittest.TestCase):
+    """Every signal's section, rendered from fixtures with data (`discipline retro` without --json)."""
+
+    def test_every_section_with_data(self):
+        now = T0 + 20 * DAY
+        history = [row(f"t{i}", "rejected" if i < 3 else "fixed", kind="missing-test" if i < 2 else None)
+                   for i in range(10)]
+        items = [{"area": ["billing"], "state": "confirmed", "asked": T0, "answered": T0 + 2 * DAY},
+                 {"area": ["billing"], "state": "open", "asked": T0 + 10 * DAY, "answered": None}]
+        runs = [run("build", T0, tasks=["p/01", "p/02"], repairs=1, flakes=[{"step": "repair:p/02"}]),
+                run("review", T0 + 1, flakes=[{"lens": "tests"}])]
+        task_rows = [{"id": "p/01", "accepted": T0, "started": T0 + DAY, "built": T0 + 2 * DAY, "units": ["core"]},
+                     {"id": "p/02", "accepted": T0, "started": T0 + DAY, "built": 0, "units": ["core"]}]
+        events = [{"sha": "abc", "at": T0 + DAY, "task": "p/01", "taskCommit": "def", "lines": 2, "afterDays": 1.0}]
+        data = {"version": 1, "generated": now, "since": "2026-11-01", "reworkDays": 14, "signals": {
+            "findings": signals.findings(history, [], ["tests"]),
+            "kinds": signals.kinds(history),
+            "assumptions": signals.assumptions_signal(items, now),
+            "tasks": signals.tasks_signal(runs, {"p/01": "built", "p/02": "building"}),
+            "flakes": signals.flakes(runs),
+            "rework": signals.rework(events, 1, 14),
+            "flow": signals.flow(task_rows, [], {"core": ["tests"]}),
+            "coverage": signals.coverage([{"unit": "core", "lens": "tests", "state": "stale", "last": T0}], now),
+            "cost": signals.cost(runs, history, [T0 + DAY]),
+        }}
+        self.assertTrue(all(sig["status"] != "none" for sig in data["signals"].values()))
+        md = signals.markdown(data)
+        for line in ("# Retro since 2026-11-01", "| tests | 0 | 10 | 7 | 3 | 0 | 0 | 0 | 0.3 |",
+                     "| missing-test | 2 | 0 | tests | core |",
+                     "| billing | 1 | 0 | 1 | – |",
+                     "Days to answer: median 2.0, longest 2.0 (1 known). Open questions have waited: median 10.0, "
+                     "longest 10.0 days (1 known).",
+                     "Build runs: 1; tasks started: 2; built now: 1; repairs: 1 (per task started: –).",
+                     "Started by a run and still not built: p/02.",
+                     "Verifiers without a verdict, per lens: tests 1.", "Build steps that returned nothing: repair 1.",
+                     "| p/01 | 2 |", "Median days: accepted to started 1.0, started to built 1.0, built to reviewed –.",
+                     "| p/01 | 1.0 | 1.0 | pending |", "| p/02 | 1.0 | – | – |",
+                     "| core | tests | stale | 20.0 |",
+                     "Review: 1 runs, 5 agents, 10.0 minutes, 0 findings fixed;",
+                     "Build: 1 runs, 5 agents, 10.0 minutes, 1 tasks built;"):
+            self.assertIn(line, md)
+        self.assertIn("Too little data to read a trend (1 of at least 3)", md)
+
+
+BASE = 1_800_000_000  # seconds: commits dated from here on
+
+
+class ReworkTest(unittest.TestCase):
+    """Rework against a real repository: agent commits carry a `Task:` trailer, people's don't."""
+
+    def setUp(self):
+        self.repo = Repo()
+
+    def tearDown(self):
+        self.repo.close()
+
+    def commit(self, files: dict, day: float, task: str = "") -> str:
+        for rel, text in files.items():
+            self.repo.write(rel, text)
+        self.repo.git("add", "-A")
+        msg = ["-m", f"change on day {day}"] + (["-m", f"Task: {task}"] if task else [])
+        self.repo.git("commit", "-q", f"--date=@{int(BASE + day * 86400)} +0000", *msg)
+        return self.repo.git("rev-parse", "HEAD").strip()
+
+    def lines(self, *values) -> str:
+        return "".join(f"{v}\n" for v in values)
+
+    def test_people_changing_an_agents_lines_within_the_window(self):
+        agent = self.commit({"src/x.py": self.lines(1, 2, 3, 4, 5), "docs/note.md": "agent\n"}, 0, task="p/01")
+        self.commit({"src/x.py": self.lines(1, "two", 3, 4, 5, 6)}, 1, task="p/02")  # another task: not rework
+        self.commit({"src/x.py": self.lines(1, "two", "three", 4, 5, 6, 7)}, 3)      # one agent line changed, one added
+        self.commit({"src/x.py": self.lines(1, "two", "three", 5, 6, 7)}, 4)         # one agent line deleted
+        self.commit({"docs/note.md": "person\n"}, 4)                                 # records: not rework
+        self.commit({"src/x.py": self.lines("one", "two", "three", 5, 6, 7)}, 30)    # outside the window
+        events = signals.rework_events(self.repo.root, 14)
+        self.assertEqual([(e["task"], e["lines"], e["afterDays"]) for e in events], [("p/01", 1, 3.0), ("p/01", 1, 4.0)])
+        self.assertEqual(events[0]["taskCommit"], agent[:10])
+        r = signals.rework(events, 2, 14)
+        self.assertEqual((r["status"], r["lines"], r["tasks"]), ("ok", 2, [{"task": "p/01", "lines": 2}]))
+        self.assertEqual(sum(w["lines"] for w in r["weeks"]), 2)
+        longer = signals.rework_events(self.repo.root, 40)
+        self.assertEqual(sum(e["lines"] for e in longer), 3)
+        self.assertEqual(signals.rework_events(self.repo.root, 14, since=(BASE + 3.5 * 86400) * 1000)[0]["afterDays"], 4.0)
+
+    def git_at(self, day: float, *args: str) -> None:
+        """A git command whose commits are dated `day` (a merge takes no --date)."""
+        stamp = f"@{int(BASE + day * 86400)} +0000"
+        env = {**clean_env(), "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
+        subprocess.run(["git", *args], cwd=self.repo.root, check=True, capture_output=True, text=True, env=env)
+
+    def test_a_merge_counts_the_branchs_rework_once(self):
+        self.commit({"src/x.py": self.lines(1, 2, 3)}, 0, task="p/01")
+        self.repo.git("checkout", "-q", "-b", "fix")
+        self.commit({"src/x.py": self.lines(1, "two", 3)}, 1)
+        self.repo.git("checkout", "-q", "main")
+        self.git_at(2, "merge", "-q", "--no-ff", "-m", "merge fix", "fix")
+        events = signals.rework_events(self.repo.root, 14)
+        self.assertEqual([(e["task"], e["lines"], e["afterDays"]) for e in events], [("p/01", 1, 1.0)])
+
+    def test_a_commit_with_several_tasks_and_a_deleted_file(self):
+        agent = self.commit({"src/x.py": self.lines(1, 2, 3), "src/y.py": self.lines(1)}, 0, task="p/01\nTask: p/02")
+        (self.repo.root / "src/x.py").unlink()
+        self.commit({}, 2)
+        events = signals.rework_events(self.repo.root, 14)
+        self.assertEqual([(e["task"], e["taskCommit"], e["lines"]) for e in events], [("p/01,p/02", agent[:10], 3)])
+        self.assertEqual(signals.rework(events, 1, 14)["tasks"], [{"task": "p/01,p/02", "lines": 3}])
+
+    def test_lines_that_look_like_patch_headers(self):
+        self.commit({"src/x.sql": self.lines("-- a comment", "++ y", 3), "src/z.py": self.lines(1, 2)}, 0, task="p/01")
+        self.commit({"src/x.sql": self.lines(3), "src/z.py": self.lines(1, "two")}, 1)
+        self.assertEqual(sum(e["lines"] for e in signals.rework_events(self.repo.root, 14)), 3)
+
+    def test_the_users_git_config_does_not_change_what_is_read(self):
+        """diff.noprefix, diff.mnemonicPrefix, an external diff and a textconv driver change porcelain
+        diffs; paths with a space (a trailing TAB on the header), non-ASCII characters (quoted octal by
+        default) and a quote (always C-quoted) change the headers. Rework and first_added still read them."""
+        r = self.repo
+        r.git("config", "diff.noprefix", "true")
+        r.git("config", "diff.mnemonicPrefix", "true")
+        r.git("config", "diff.external", "echo nothing to see")
+        r.git("config", "diff.shifted.textconv", "sh -c 'echo header; cat \"$0\"'")  # moves every line down one
+        r.write(".gitattributes", "*.txt diff=shifted\n")
+        names = ["src/my file.py", "src/naïve.py", 'src/q"uote.py', "src/notes.txt"]
+        self.commit({n: self.lines(1, 2) for n in names}, 0, task="p/01")
+        self.commit({n: self.lines("one", 2) for n in names}, 1)
+        events = signals.rework_events(r.root, 14)
+        self.assertEqual([(e["task"], e["lines"]) for e in events], [("p/01", len(names))])
+        added = signals.first_added(r.root, "src", re.compile(r"^(one)$"))
+        self.assertEqual(sorted(added), sorted((n, "one") for n in names))
+
+    def test_a_blank_context_line_with_suppress_blank_empty(self):
+        """diff.suppressBlankEmpty drops the space of an empty context line; an item added after one is
+        still found."""
+        r = self.repo
+        r.git("config", "diff.suppressBlankEmpty", "true")
+        self.commit({"notes/a.md": self.lines("- [ ] **A1. one**", "")}, 0)
+        self.commit({"notes/a.md": self.lines("- [ ] **A1. one**", "", "- [ ] **A2. two**")}, 1)
+        added = signals.first_added(r.root, "notes", re.compile(r"^- \[ \] \*\*(A\d+)\."))
+        self.assertEqual(sorted(added), [("notes/a.md", "A1"), ("notes/a.md", "A2")])
+
+    def test_no_task_commits(self):
+        self.commit({"src/x.py": "1\n"}, 0)
+        self.commit({"src/x.py": "2\n"}, 1)
+        self.assertEqual(signals.rework_events(self.repo.root, 14), [])
+        self.assertEqual(signals.rework([], 0, 14)["status"], "none")
+
+    def test_retro_on_a_fresh_repository(self):
+        out = self.repo.run("retro", "--json")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        data = json.loads(out.stdout)
+        self.assertEqual((data["version"], data["since"], data["reworkDays"]), (1, None, 14))
+        self.assertEqual(list(data["signals"]), ["findings", "kinds", "assumptions", "tasks", "flakes", "rework", "flow",
+                                                 "coverage", "cost"])
+        for name, sig in data["signals"].items():
+            self.assertTrue({"title", "from", "action", "status", "note", "n", "minimum"} <= set(sig), name)
+            if name != "coverage":
+                self.assertEqual(sig["status"], "none", name)
+                self.assertTrue(sig["note"], name)
+        self.assertEqual(data["signals"]["coverage"]["states"]["never"], data["signals"]["coverage"]["pairs"])
+        md = self.repo.run("retro").stdout
+        self.assertIn("# Retro", md)
+        self.assertIn("No data: no findings recorded yet", md)
+        for sig in data["signals"].values():
+            self.assertIn(f"## {sig['title']}", md)
+
+    def test_retro_reads_the_records_and_the_window(self):
+        r = self.repo
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project["retro"] = {"reworkDays": 40}
+        r.write(".claude/review/project.json", json.dumps(project))
+        now = BASE * 1000
+        r.write(".claude/review/history.jsonl", "".join(json.dumps(x) + "\n" for x in [
+            row("a", at=now, kind="missing-test"), row("b", at=now + 1, kind="missing-test"), row("c", "rejected", at=now + 2)]))
+        r.write(".claude/review/runs.jsonl", json.dumps(run("review", now - 1, flakes=[{"lens": "tests"}])) + "\n")
+        self.commit({"src/x.py": "1\n"}, 0, task="p/01")
+        self.commit({"src/x.py": "2\n"}, 20)
+        data = json.loads(r.run("retro", "--json").stdout)
+        s = data["signals"]
+        self.assertEqual(data["reworkDays"], 40)
+        self.assertEqual((s["rework"]["lines"], s["rework"]["taskCommits"]), (1, 1))
+        self.assertEqual(s["kinds"]["repeated"], ["missing-test"])
+        self.assertEqual(s["flakes"]["lenses"], [{"lens": "tests", "flakes": 1}])
+        self.assertEqual(s["cost"]["review"]["fixed"], 2)
+        since = json.loads(r.run("retro", "--json", "--since", "2099-01-01").stdout)
+        self.assertEqual(since["since"], "2099-01-01")
+        self.assertEqual(since["signals"]["findings"]["status"], "none")
+        md = r.run("retro").stdout
+        self.assertIn("| missing-test | 2 |", md)
+        bad = r.run("retro", "--since", "last week")
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn("not a date", bad.stderr)
+
+    def test_assumptions_from_the_checklists_and_git(self):
+        r = self.repo
+        r.write("docs/proposals/billing.md", "---\ntitle: Billing\nstatus: accepted\ndate: 2026-11-01\narea: [billing]\n---\n\n## Summary\n")
+        r.write("docs/assumptions/billing.md", "# Assumptions: Billing\n\n## Open\n\n"
+                "- [ ] **A1. Round?** — built\n  - [x] Up _(recommended, built)_\n  - [ ] Down\n  - [ ] Other:\n\n"
+                "- [ ] **A2. Gaps?** — built\n  - [x] No _(recommended, built)_\n  - [ ] Yes\n  - [ ] Other:\n")
+        self.commit({}, 0)
+        text = (r.root / "docs/assumptions/billing.md").read_text()
+        day3 = "2027-01-18"  # BASE is 2027-01-15
+        text = text.replace("- [ ] **A2. Gaps?** — built\n  - [x] No _(recommended, built)_\n  - [ ] Yes\n  - [ ] Other:\n", "")
+        text += f"\n## Settled\n\n- A2. Gaps? → Yes (changed from what was built) (Ann, {day3}) → docs/decisions/x.md\n"
+        r.write("docs/assumptions/billing.md", text)
+        self.commit({}, 3)
+        items = sorted(json.loads(r.run("retro", "--json").stdout)["signals"]["assumptions"]["areas"], key=str)
+        self.assertEqual(items, [{"area": "billing", "confirmed": 0, "changed": 1, "open": 1, "changedShare": None}])
+        a = json.loads(r.run("retro", "--json").stdout)["signals"]["assumptions"]
+        self.assertEqual(a["answerDays"], {"n": 1, "median": 3.0, "max": 3.0})
+        self.assertEqual(a["openDays"]["n"], 1)
+
+
+class FlowFromTheRepositoryTest(unittest.TestCase):
+    def setUp(self):
+        from test_tasks import TaskRepo  # noqa: PLC0415
+        self.repo = TaskRepo()
+
+    def tearDown(self):
+        self.repo.close()
+
+    def test_accepted_is_when_the_task_file_was_committed(self):
+        r = self.repo
+        r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+        r.ok("tasks", "set", "invoicing/01", "ready")
+        r.commit("tasks")
+        r.ok("tasks", "start", "invoicing/01")
+        task = json.loads(r.ok("retro", "--json"))["signals"]["flow"]["tasks"][0]
+        self.assertEqual(task["id"], "invoicing/01")
+        self.assertIsNotNone(task["accepted"])
+        self.assertEqual(task["waitDays"], 0.0)
+        self.assertIsNone(task["built"])
+
+
+if __name__ == "__main__":
+    unittest.main()

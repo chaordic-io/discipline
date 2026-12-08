@@ -116,6 +116,31 @@
       }
     },
     {
+      "id": "feedback",
+      "include": [
+        "plugins/discipline/src/discipline/signals.py",
+        "plugins/discipline/src/discipline/report.py",
+        "plugins/discipline/src/discipline/overlays.py",
+        "plugins/discipline/tests/test_signals.py",
+        "plugins/discipline/tests/test_report.py",
+        "plugins/discipline/tests/test_overlays.py"
+      ],
+      "lenses": [
+        "security",
+        "behaviour",
+        "tests",
+        "architecture",
+        "duplication",
+        "simplicity",
+        "contracts"
+      ],
+      "context": {
+        "contracts": [
+          "CHANGELOG.md"
+        ]
+      }
+    },
+    {
       "id": "cli",
       "include": [
         "plugins/discipline/src/discipline/cli.py",

@@ -17,13 +17,13 @@ this file. Budget: 80 lines. -->
 ## Continuation point (start here)
 
 <!-- The next concrete step, precise enough that a fresh session can start on it without asking. -->
-feedback-loop/01 is committed (3a6f8ca, by hand: `build commit` failed, no git identity; now set
-locally to the maintainer). Uncommitted: fix for `build commit` staging untracked files that aren't the
-task's (build.py, test_build.py, CHANGELOG Unreleased); review run wf_e1d7b9c8-519 is reviewing it.
-Next: when it is clean, gate, commit it (trailer `Proposal: feedback-loop`), then start the build loop
-again for feedback-loop/02-06. After that: move the evals proposal draft (scratchpad evals.md; rewrite
-it if lost) to docs/proposals/evals.md. Untracked docs/.allmend, docs/AGENTS.md, docs/Inbox.md,
-docs/templates/, docs/views/ are not ours: never stage them. Also: /discipline:answers when ticked.
+feedback-loop/02 built (verified by hand after build run wf_39eb973f-e8d stopped: its new files
+belonged to no review unit and units.json wasn't in its paths). Added unit `feedback` (signals, report,
+overlays and their tests) and units.json to the paths of 02, 03, 05. Review run wf_2e4b43e9-82c (units
+cli, feedback) reviews 02; then gate, `discipline build commit feedback-loop/02 --reviewed`, and start
+the build loop again for 03-06. Then move the evals proposal draft (scratchpad evals.md; rewrite it if
+lost) to docs/proposals/evals.md. Untracked docs/.allmend, docs/AGENTS.md, docs/Inbox.md,
+docs/templates/, docs/views/ are not ours: never stage them. Git identity set locally; no Co-Authored-By.
 
 ## In progress
 
@@ -66,6 +66,9 @@ for the "meta improvement", 2026-12-01).
   of a round, not only the ones it built.
 - **Follow-up found (dogfooding):** a builder that needs a one-line change outside its paths can only
   fail; the loop could offer to widen `owns` (recorded as an assumption) instead.
+- **Follow-up found (dogfooding):** a task that adds files fails the gate unless it owns
+  `.claude/review/units.json`; `tasks new` could add it to `owns` for tasks whose paths name new files,
+  or `tasks built` could accept units.json changes that only add the task's own new files.
 - **Follow-up found:** the Stop hook counts untracked files another tool created (docs/templates/...)
   as changes after the work file.
 - **Follow-up found:** the Stop hook asks for a work-file update on every turn while a background

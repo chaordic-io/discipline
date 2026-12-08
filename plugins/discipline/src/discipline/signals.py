@@ -1,0 +1,754 @@
+"""The method's signals, computed from what the repository already records: `discipline retro`.
+
+    discipline retro [--since YYYY-MM-DD] [--json]
+
+Nothing is stored for it and nothing calls a model: the review history and ledger, the runs log, the
+tasks, the assumption checklists, the proposals and git are read, and every signal is worked out from
+them (docs/proposals/feedback-loop.md §3). Markdown for people; `--json` for /discipline:retro and
+`discipline report`. `--since` keeps what happened on or after that day (UTC); coverage is always now.
+
+A signal with too little data says so (`status`) instead of showing a misleading number: its ratios
+are null until it has at least `minimum` data points.
+
+JSON (stable keys; a new key may be added, none is renamed or removed without a migration note):
+
+    {"version": 1, "generated": ms, "since": "YYYY-MM-DD" | null, "reworkDays": N,
+     "signals": {<name>: {"title", "from", "action", "status": "ok" | "little" | "none",
+                          "note", "n", "minimum", ...the signal's own keys}}}
+
+Times are milliseconds since the epoch (UTC), durations in days (one decimal); `weeks` are ISO weeks
+("2026-W49"), every week from the first to the last with data, empty ones as zeros. The signals:
+
+  findings     per lens: {lens, reviews, raised, fixed, refuted, rejected, questions, open,
+               refutedShare}; `silent`: lenses reviewed that raised nothing; weeks: {week, raised,
+               fixed, refuted, rejected}. A finding is one (unit, file, title), counted at its latest
+               outcome: `refuted` is rejected by a verifier, `rejected` is rejected by the fixer
+               (reason "fixer: ..."), `questions` are questions, assumptions and answers.
+  kinds        kinds: {kind, count, lenses, units, fixed}, most frequent first; `repeated`: the kinds
+               counted at least twice; `unknown`: findings recorded without a kind; weeks: {week,
+               known, unknown}.
+  assumptions  areas: {area, confirmed, changed, open, changedShare} (an area from the proposal's
+               `area:`, `general` for general.md); answerDays and openDays: {n, median, max} (days
+               from the day the commit that added the question was made to the day of its answer,
+               and how long open ones have waited); weeks: {week, confirmed, changed}.
+  tasks        runs, started (tasks build runs started), built, repairs, repairRate (repairs per task
+               started), failing: [ids a build run started that are still building or blocked];
+               weeks: {week, started, repairs}.
+  flakes       reviewRuns, buildRuns, lenses: {lens, flakes}, steps: {step, flakes} (build steps
+               whose agent returned nothing, by step name without the task); weeks: {week, flakes}.
+  rework       days, taskCommits, lines, commits: {sha, task, taskCommit, at, lines, afterDays}
+               (commits without a `Task:` trailer that changed lines a task's commit wrote within `days`
+               of it, one entry per (commit, task commit); records under docs/, .agents/ and
+               .claude/review/ aside; `taskCommit` is the task's commit, `task` its `Task:` trailers,
+               joined with commas when it has several), tasks: {task, lines}; weeks: {week, lines}.
+  flow         tasks: {id, accepted, started, built, reviewed, waitDays, buildDays, reviewDays}
+               (accepted is when the task file was first committed; reviewed is when the last of its
+               units' lenses was reviewed after it was built, as `discipline tasks` judges it: when it
+               was built if its units have no lenses); medianDays: {wait, build, review}.
+  coverage     pairs, states: {ok, baseline, stale, never}, oldestDays, stale: {unit, lens, state,
+               ageDays} for every pair not `ok`, oldest first.
+  cost         review: {runs, agents, minutes, fixed, agentsPerRun, minutesPerRun, agentsPerFixed,
+               minutesPerFixed}; build: {runs, agents, minutes, built, agentsPerRun, minutesPerRun,
+               agentsPerTask, minutesPerTask}; fixed findings and built tasks count from the first
+               run of that loop in the log (earlier work has no runs to divide); runs that didn't
+               count their agents are left out of the agent figures, and so are the findings fixed and
+               tasks built while such a run ran; ratios need `minimum` runs of
+               that loop; weeks:
+               {week, reviewAgents, reviewMinutes, fixed, buildAgents, buildMinutes, built}.
+
+The rework window is `retro.reworkDays` in .claude/review/project.json (default 14).
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import re
+import statistics
+import subprocess
+import sys
+from pathlib import Path
+
+from . import frontmatter, review
+
+VERSION = 1
+DAY_MS = 24 * 60 * 60 * 1000
+REWORK_DAYS = 14
+RECORDS = ("docs/", ".agents/", ".claude/review/")  # rework counts code, not the records people answer in
+
+# The data points a signal needs before its ratios mean anything.
+MINIMUM = {"findings": 10, "kinds": 5, "assumptions": 3, "tasks": 3, "flakes": 3, "rework": 1, "flow": 1,
+           "coverage": 1, "cost": 2}
+
+ABOUT = {
+    "findings": ("Findings funnel per lens", "review history and ledger",
+                 "A noisy lens (many refuted); one that never finds anything"),
+    "kinds": ("Repeated kinds of finding", "review history (`kind`)", "Move the check into the gate"),
+    "assumptions": ("Assumptions confirmed vs changed", "docs/assumptions/, proposals' `area:`, git",
+                    "A spec gap (an area guessed wrong); questions waiting too long"),
+    "tasks": ("Tasks failing verification", "runs log (build runs), tasks",
+              "Tasks too big; unclear acceptance"),
+    "flakes": ("Verifier and step flakes", "runs log", "A confusing prompt"),
+    "rework": ("Rework of agents' lines", "git (`Task:` trailers, blame)", "What the process missed"),
+    "flow": ("Flow: accepted, built, reviewed", "tasks, git, review ledger", "Review falling behind"),
+    "coverage": ("Review coverage", "review ledger, units", "Where the risk is now"),
+    "cost": ("Cost per run, fixed finding and built task", "runs log, review history, tasks",
+             "What a change costs"),
+}
+
+
+# ---------------------------------------------------------------- small helpers
+
+def week(ms: int) -> str:
+    y, w, _ = dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc).date().isocalendar()
+    return f"{y}-W{w:02d}"
+
+
+def weeks(events: list[tuple[int, dict]], keys: tuple[str, ...]) -> list[dict]:
+    """Sum each event's counts into its ISO week; every week from the first event's to the last's."""
+    if not events:
+        return []
+    sums: dict[str, dict] = {}
+    for at, counts in events:
+        row = sums.setdefault(week(at), dict.fromkeys(keys, 0))
+        for k in keys:
+            row[k] += counts.get(k) or 0
+    first = dt.datetime.fromtimestamp(min(a for a, _ in events) / 1000, dt.timezone.utc).date()
+    last = dt.datetime.fromtimestamp(max(a for a, _ in events) / 1000, dt.timezone.utc).date()
+    day = first - dt.timedelta(days=first.weekday())
+    out = []
+    while day <= last:
+        label = week(int(dt.datetime(day.year, day.month, day.day, tzinfo=dt.timezone.utc).timestamp() * 1000))
+        row = sums.get(label, dict.fromkeys(keys, 0))
+        out.append({"week": label, **{k: round(v, 1) if isinstance(v, float) else v for k, v in row.items()}})
+        day += dt.timedelta(days=7)
+    return out
+
+
+def days(ms: int | float) -> float:
+    return round(ms / DAY_MS, 1)
+
+
+def ratio(a: float, b: float, enough: bool, digits: int = 2) -> float | None:
+    return round(a / b, digits) if enough and b else None
+
+
+def spread(values: list[float]) -> dict:
+    return {"n": len(values), "median": round(statistics.median(values), 1) if values else None,
+            "max": round(max(values), 1) if values else None}
+
+
+def judged(name: str, n: int, note_none: str, **body) -> dict:
+    """A signal with its title, source, action and whether its data is enough."""
+    title, source, action = ABOUT[name]
+    minimum = MINIMUM[name]
+    status = "none" if n == 0 else ("little" if n < minimum else "ok")
+    note = {"none": note_none, "little": f"too little data to read: {n} of at least {minimum}", "ok": ""}[status]
+    return {"title": title, "from": source, "action": action, "status": status, "note": note, "n": n,
+            "minimum": minimum, **body}
+
+
+def parse_date(text: str) -> int:
+    """YYYY-MM-DD as milliseconds at the start of that day, UTC. ValueError otherwise."""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text or ""):
+        raise ValueError(f"not a date (YYYY-MM-DD): {text!r}")
+    d = dt.date.fromisoformat(text)
+    return int(dt.datetime(d.year, d.month, d.day, tzinfo=dt.timezone.utc).timestamp() * 1000)
+
+
+def stamp_ms(stamp: str) -> int:
+    """A task's stamp in milliseconds: one parser, shared with `discipline tasks` (imported lazily, as
+    imports between command modules are)."""
+    from . import tasks
+    return tasks.stamp_ms(stamp)
+
+
+# ---------------------------------------------------------------- findings and kinds
+
+def outcomes(history: list[dict]) -> list[dict]:
+    """One entry per finding (unit, file, title): its latest row, with `kind` from its latest row that has
+    one (an `answered` row appended by `assumptions settle` carries none) and `raisedAt`."""
+    latest: dict[tuple, dict] = {}
+    for h in sorted(history, key=lambda r: r.get("at") or 0):
+        key = (h.get("unit"), h.get("file"), h.get("title"))
+        prev = latest.get(key)
+        kind = review.finding_kind(h)
+        if kind == review.UNKNOWN_KIND and prev:
+            kind = prev["kind"]
+        latest[key] = {**h, "kind": kind, "raisedAt": prev["raisedAt"] if prev else h.get("at") or 0}
+    return list(latest.values())
+
+
+def category(row: dict) -> str:
+    status = row.get("status")
+    if status == "rejected":
+        return "rejected" if str(row.get("reason") or "").startswith("fixer:") else "refuted"
+    if status in ("question", "assumed", "answered") or (status == "open" and review.is_question(row)):
+        return "questions"
+    return "fixed" if status == "fixed" else "open"
+
+
+FUNNEL = ("fixed", "refuted", "rejected", "questions", "open")
+
+
+def findings(history: list[dict], ledger: list[dict], lenses: list[str], since: int = 0) -> dict:
+    found = [f for f in outcomes(history) if (f.get("at") or 0) >= since]
+    reviews: dict[str, int] = {}
+    for r in ledger:
+        if not r.get("requeue") and not r.get("baseline") and (r.get("at") or 0) >= since:
+            reviews[r.get("lens")] = reviews.get(r.get("lens"), 0) + 1
+    names = list(dict.fromkeys([*lenses, *sorted({str(f.get("lens")) for f in found if f.get("lens")}),
+                                *sorted(k for k in reviews if k)]))
+    enough = len(found) >= MINIMUM["findings"]
+    rows = []
+    for lens in names:
+        mine = [f for f in found if f.get("lens") == lens]
+        counts = {c: sum(1 for f in mine if category(f) == c) for c in FUNNEL}
+        rows.append({"lens": lens, "reviews": reviews.get(lens, 0), "raised": len(mine), **counts,
+                     "refutedShare": ratio(counts["refuted"], len(mine), enough)})
+    silent = [r["lens"] for r in rows if r["reviews"] and not r["raised"]]
+    events = [(f.get("at") or 0, {"raised": 1, category(f): 1}) for f in found]
+    return judged("findings", len(found), "no findings recorded yet (.claude/review/history.jsonl)",
+                  lenses=rows, silent=silent, weeks=weeks(events, ("raised", "fixed", "refuted", "rejected")))
+
+
+def kinds(history: list[dict], since: int = 0) -> dict:
+    found = [f for f in outcomes(history) if (f.get("at") or 0) >= since]
+    known = [f for f in found if f["kind"] != review.UNKNOWN_KIND]
+    by: dict[str, list[dict]] = {}
+    for f in known:
+        by.setdefault(f["kind"], []).append(f)
+    rows = [{"kind": k, "count": len(fs), "lenses": sorted({str(f.get("lens")) for f in fs if f.get("lens")}),
+             "units": sorted({str(f.get("unit")) for f in fs if f.get("unit")}),
+             "fixed": sum(1 for f in fs if f.get("status") == "fixed")} for k, fs in by.items()]
+    rows.sort(key=lambda r: (-r["count"], r["kind"]))
+    events = [(f.get("at") or 0, {"known" if f["kind"] != review.UNKNOWN_KIND else "unknown": 1}) for f in found]
+    none = ("no findings recorded yet" if not found else
+            f"none of the {len(found)} findings has a kind (recorded before kinds existed)")
+    return judged("kinds", len(known), none, kinds=rows, repeated=[r["kind"] for r in rows if r["count"] >= 2],
+                  unknown=len(found) - len(known), weeks=weeks(events, ("known", "unknown")))
+
+
+# ---------------------------------------------------------------- assumptions
+
+def assumptions_signal(items: list[dict], now: int, since: int = 0) -> dict:
+    """`items`: {area: [..], state: confirmed | changed | open | ..., asked: ms | None, answered: ms | None}
+    (answered: the start of the day it was settled, UTC; None while it is ticked but not settled yet)."""
+    answered = [i for i in items if i["state"] in ("confirmed", "changed")
+                and (i.get("answered") or now) >= since]
+    waiting = [i for i in items if i["state"] == "open"]
+    enough = len(answered) >= MINIMUM["assumptions"]
+    areas: dict[str, dict] = {}
+    for i in answered + waiting:
+        for a in i.get("area") or ["(none)"]:
+            row = areas.setdefault(a, {"area": a, "confirmed": 0, "changed": 0, "open": 0})
+            row[i["state"]] += 1
+    for row in areas.values():
+        row["changedShare"] = ratio(row["changed"], row["confirmed"] + row["changed"], enough)
+    # The answer carries only its day: count from the start of the day it was asked.
+    took = [max(0, i["answered"] - i["asked"] // DAY_MS * DAY_MS) / DAY_MS
+            for i in answered if i.get("asked") and i.get("answered")]
+    waited = [(now - i["asked"]) / DAY_MS for i in waiting if i.get("asked")]
+    events = [(i["answered"], {i["state"]: 1}) for i in answered if i.get("answered")]
+    none = ("no assumption answered yet" + (f"; {len(waiting)} open" if waiting else ""))
+    return judged("assumptions", len(answered), none, areas=sorted(areas.values(), key=lambda r: r["area"]),
+                  answerDays=spread(took), openDays=spread(waited), weeks=weeks(events, ("confirmed", "changed")))
+
+
+# ---------------------------------------------------------------- runs: tasks, flakes, cost
+
+def run_minutes(r: dict) -> float:
+    s, f = r.get("started"), r.get("finished")
+    return round((f - s) / 60000, 1) if isinstance(s, int) and isinstance(f, int) and f >= s else 0.0
+
+
+def tasks_signal(runs: list[dict], task_states: dict[str, str], since: int = 0) -> dict:
+    """`task_states`: {task id: its status now}."""
+    build = [r for r in runs if r.get("loop") == "build" and (r.get("started") or 0) >= since]
+    started = [t for r in build for t in (r.get("tasks") or [])]
+    repairs = sum(r.get("repairs") or 0 for r in build)
+    distinct = list(dict.fromkeys(started))
+    failing = [t for t in distinct if task_states.get(t) in ("building", "blocked")]
+    enough = len(started) >= MINIMUM["tasks"]
+    events = [(r.get("started") or 0, {"started": len(r.get("tasks") or []), "repairs": r.get("repairs") or 0})
+              for r in build]
+    return judged("tasks", len(started), "no build run logged yet (.claude/review/runs.jsonl)", runs=len(build),
+                  started=len(started), built=sum(1 for t in distinct if task_states.get(t) == "built"),
+                  repairs=repairs, repairRate=ratio(repairs, len(started), enough), failing=failing,
+                  weeks=weeks(events, ("started", "repairs")))
+
+
+def flakes(runs: list[dict], since: int = 0) -> dict:
+    kept = [r for r in runs if (r.get("started") or 0) >= since]
+    by_lens: dict[str, int] = {}
+    by_step: dict[str, int] = {}
+    for r in kept:
+        for f in r.get("flakes") or []:
+            if r.get("loop") == "review":
+                lens = str(f.get("lens") or "?")
+                by_lens[lens] = by_lens.get(lens, 0) + 1
+            else:
+                step = str(f.get("step") or "?").split(":", 1)[0]
+                by_step[step] = by_step.get(step, 0) + 1
+    events = [(r.get("started") or 0, {"flakes": len(r.get("flakes") or [])}) for r in kept]
+    rows = lambda d, key: sorted(({key: k, "flakes": v} for k, v in d.items()), key=lambda x: (-x["flakes"], x[key]))  # noqa: E731
+    return judged("flakes", len(kept), "no loop run logged yet (.claude/review/runs.jsonl)",
+                  reviewRuns=sum(1 for r in kept if r.get("loop") == "review"),
+                  buildRuns=sum(1 for r in kept if r.get("loop") == "build"),
+                  lenses=rows(by_lens, "lens"), steps=rows(by_step, "step"), weeks=weeks(events, ("flakes",)))
+
+
+def _during(run: dict, at: int) -> bool:
+    """Whether `at` falls between the run's start and finish (its start alone when it has no finish)."""
+    s, f = run.get("started"), run.get("finished")
+    if not isinstance(s, int):
+        return False
+    return s <= at <= (f if isinstance(f, int) and f >= s else s)
+
+
+def cost(runs: list[dict], history: list[dict], built_at: list[int], since: int = 0) -> dict:
+    """`built_at`: when each built task was built (ms)."""
+    kept = [r for r in runs if (r.get("started") or 0) >= since]
+    # Only what was fixed or built while the runs log was kept: earlier work has no runs to divide.
+    logged = {loop: min((r.get("started") or 0 for r in kept if r.get("loop") == loop), default=None)
+              for loop in ("review", "build")}
+    found = outcomes(history)
+    fixed = [f for f in found if f.get("status") == "fixed" and logged["review"] is not None
+             and (f.get("at") or 0) >= max(since, logged["review"])]
+    built = [b for b in built_at if logged["build"] is not None and b >= max(since, logged["build"])]
+
+    def side(loop: str, done: list[int], per: str) -> dict:
+        """`done`: when each finding was fixed or task built."""
+        rs = [r for r in kept if r.get("loop") == loop]
+        enough = len(rs) >= MINIMUM["cost"]
+        counted = [r for r in rs if isinstance(r.get("agents"), int)]
+        agents = sum(r["agents"] for r in counted)
+        minutes = round(sum(run_minutes(r) for r in rs), 1)
+        # What an uncounted run fixed or built is left out of the agent figures with the run's agents.
+        uncounted = [r for r in rs if r not in counted]
+        by_counted = sum(1 for at in done if not any(_during(r, at) for r in uncounted))
+        return {"runs": len(rs), "agents": agents if counted else None, "minutes": minutes,
+                "agentsPerRun": ratio(agents, len(counted), enough and bool(counted), 1),
+                "minutesPerRun": ratio(minutes, len(rs), enough, 1),
+                f"agentsPer{per}": ratio(agents, by_counted, enough and bool(counted), 1),
+                f"minutesPer{per}": ratio(minutes, len(done), enough, 1)}
+
+    review_side = {**side("review", [f.get("at") or 0 for f in fixed], "Fixed"), "fixed": len(fixed)}
+    build_side = {**side("build", built, "Task"), "built": len(built)}
+    events = [(r.get("started") or 0, {"reviewAgents" if r.get("loop") == "review" else "buildAgents": r.get("agents") or 0,
+                                       "reviewMinutes" if r.get("loop") == "review" else "buildMinutes": run_minutes(r)})
+              for r in kept]
+    events += [(f.get("at") or 0, {"fixed": 1}) for f in fixed] + [(b, {"built": 1}) for b in built]
+    return judged("cost", len(kept), "no loop run logged yet (.claude/review/runs.jsonl)", review=review_side,
+                  build=build_side, weeks=weeks(events, ("reviewAgents", "reviewMinutes", "fixed", "buildAgents",
+                                                         "buildMinutes", "built")))
+
+
+# ---------------------------------------------------------------- flow and coverage
+
+def reviewed_at(built: int, units: list[str], lenses_of: dict[str, list[str]], ledger: list[dict]) -> int | None:
+    """When every (unit, lens) pair of the task's units had been reviewed after it was built, as
+    `discipline tasks` judges it now (`tasks.review_progress`: a baseline doesn't count; a requeue makes
+    the pair due again; a task whose units have no lenses is reviewed when built), or None while one is
+    still pending or the task isn't built."""
+    from . import tasks
+    return tasks.review_progress(built, units, lenses_of, ledger)[1] if built else None
+
+
+def flow(task_rows: list[dict], ledger: list[dict], lenses_of: dict[str, list[str]], since: int = 0) -> dict:
+    """`task_rows`: {id, accepted: ms | None, started: ms, built: ms, units}."""
+    out = []
+    for t in task_rows:
+        if not t.get("started") or (t.get("built") or t["started"]) < since:
+            continue
+        rev = reviewed_at(t.get("built") or 0, t.get("units") or [], lenses_of, ledger)
+        span = lambda a, b: days(b - a) if a and b and b >= a else None  # noqa: E731
+        out.append({"id": t["id"], "accepted": t.get("accepted"), "started": t["started"], "built": t.get("built") or None,
+                    "reviewed": rev, "waitDays": span(t.get("accepted"), t["started"]),
+                    "buildDays": span(t["started"], t.get("built")), "reviewDays": span(t.get("built"), rev)})
+    out.sort(key=lambda r: r["started"])
+    med = lambda key: spread([r[key] for r in out if r[key] is not None])["median"]  # noqa: E731
+    done = sum(1 for r in out if r["built"])
+    return judged("flow", done, "no task built yet", tasks=out,
+                  medianDays={"wait": med("waitDays"), "build": med("buildDays"), "review": med("reviewDays")}
+                  if done >= MINIMUM["flow"] else {"wait": None, "build": None, "review": None})
+
+
+def coverage(pairs: list[dict], now: int) -> dict:
+    """`pairs`: {unit, lens, state: ok | baseline | stale | never, last: ms | None}."""
+    states = {s: sum(1 for p in pairs if p["state"] == s) for s in ("ok", "baseline", "stale", "never")}
+    ages = [(now - p["last"]) / DAY_MS for p in pairs if p.get("last")]
+    behind = [{"unit": p["unit"], "lens": p["lens"], "state": p["state"],
+               "ageDays": days(now - p["last"]) if p.get("last") else None} for p in pairs if p["state"] != "ok"]
+    behind.sort(key=lambda p: (p["ageDays"] is not None, -(p["ageDays"] or 0), p["unit"], p["lens"]))
+    return judged("coverage", len(pairs), "no review units configured (.claude/review/units.json)", pairs=len(pairs),
+                  states=states, oldestDays=round(max(ages), 1) if ages else None, stale=behind)
+
+
+# ---------------------------------------------------------------- rework (git)
+
+def _git(root: Path, *args: str) -> str:
+    # core.quotePath=false: non-ASCII paths as they are, not quoted octal escapes; diff.suppressBlankEmpty
+    # =false: an empty context line keeps its leading space (patch_lines reads "" in a hunk as one anyway).
+    r = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false", *args], cwd=root, capture_output=True, text=True,
+                       errors="replace")
+    return r.stdout if r.returncode == 0 else ""
+
+
+# Patches read the same whatever the user's git config says: no external diff or textconv driver, and the
+# a/ and b/ prefixes the parsers expect even with diff.noprefix or diff.mnemonicPrefix set.
+PATCH = ("--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/")
+
+_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def header_path(line: str, prefix: str) -> str | None:
+    """The path of a `--- a/...` or `+++ b/...` patch header without its prefix; None for /dev/null or
+    another prefix. Git ends a name containing a space with a TAB, and C-quotes one with a quote, a
+    backslash or a control character (octal escapes for its bytes)."""
+    name = line[4:].rstrip("\t")
+    if len(name) >= 2 and name[0] == name[-1] == '"':
+        raw, body, i = bytearray(), name[1:-1], 0
+        while i < len(body):
+            if body[i] == "\\" and i + 1 < len(body):
+                if body[i + 1:i + 4].isdigit() and len(body[i + 1:i + 4]) == 3:
+                    raw.append(int(body[i + 1:i + 4], 8) & 0xFF)
+                    i += 4
+                    continue
+                raw.append(_ESCAPES.get(body[i + 1], ord(body[i + 1]) & 0xFF))
+                i += 2
+                continue
+            raw += body[i].encode("utf-8")
+            i += 1
+        name = raw.decode("utf-8", errors="replace")
+    return name[len(prefix):] if name.startswith(prefix) else None
+
+
+def log(root: Path) -> list[dict]:
+    """Every commit reachable from HEAD, oldest first: sha, parents, author time (ms) and `Task:` trailers."""
+    fmt = "%H%x1f%P%x1f%at%x1f%(trailers:key=Task,valueonly,separator=%x2C)%x1e"
+    out = []
+    for rec in _git(root, "log", "--reverse", f"--format={fmt}").split("\x1e"):
+        parts = rec.strip("\n").split("\x1f")
+        if len(parts) < 4 or not parts[0]:
+            continue
+        out.append({"sha": parts[0], "parents": parts[1].split(), "at": int(parts[2]) * 1000,
+                    "tasks": [x.strip() for x in parts[3].split(",") if x.strip()]})
+    return out
+
+
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+def patch_lines(text: str):
+    """Classify the lines of `git diff` / `git log -p` output: ("old", path) and ("new", path) for the
+    `---` / `+++` headers (path None for /dev/null), ("hunk", (first, count)) for a hunk's old lines, the
+    hunk's own lines as ("-" | "+" | " ", text), and ("other", line) for anything else. A hunk's lines are
+    counted off its header, so a deleted line `-- x` or an added `++ x` is never read as a header."""
+    old = new = 0
+    # split("\n"), not splitlines(): a path may hold characters splitlines() breaks on, and the log's
+    # \x1e commit marker is one of them.
+    for line in text.split("\n"):
+        if (old or new) and (line == "" or line[:1] in ("-", "+", " ")):
+            # An empty line inside a hunk is an empty context line (diff.suppressBlankEmpty drops its space).
+            mark = line[:1] or " "
+            if mark != "+":
+                old -= 1
+            if mark != "-":
+                new -= 1
+            yield mark, line[1:]
+        elif (old or new) and line.startswith("\\"):
+            continue  # "\ No newline at end of file"
+        elif line.startswith("--- "):
+            old = new = 0
+            yield "old", header_path(line, "a/")
+        elif line.startswith("+++ "):
+            old = new = 0
+            yield "new", header_path(line, "b/")
+        elif m := _HUNK.match(line):
+            old = 1 if m.group(2) is None else int(m.group(2))
+            new = 1 if m.group(3) is None else int(m.group(3))
+            yield "hunk", (int(m.group(1)), old)
+        else:
+            old = new = 0
+            yield "other", line
+
+
+def changed_old_lines(root: Path, sha: str, parent: str) -> dict[str, list[tuple[int, int]]]:
+    """{path: [(first, count)]}: the lines of `parent` the commit changed or deleted, per file."""
+    out: dict[str, list[tuple[int, int]]] = {}
+    path = None
+    for kind, value in patch_lines(_git(root, "diff", "-U0", "--no-renames", *PATCH, parent, sha, "--")):
+        if kind == "old":
+            path = value
+        elif kind == "hunk" and path and value[1]:
+            out.setdefault(path, []).append(value)
+    return out
+
+
+def blamed(root: Path, parent: str, path: str, ranges: list[tuple[int, int]]) -> list[str]:
+    """The commit that wrote each of those lines of `path` in `parent`."""
+    args = [a for first, count in ranges for a in ("-L", f"{first},+{count}")]
+    text = _git(root, "blame", "--porcelain", "--no-textconv", *args, parent, "--", path)
+    return re.findall(r"^([0-9a-f]{40}) \d+ \d+", text, re.M)
+
+
+def rework_events(root: Path, window_days: int, since: int = 0, commits: list[dict] | None = None) -> list[dict]:
+    """Commits without a `Task:` trailer that changed lines a task's commit wrote at most `window_days`
+    before them: {sha, at, task, taskCommit, lines, afterDays}, one per (commit, task commit). `commits`
+    is `log(root)` when the caller already read it."""
+    commits = log(root) if commits is None else commits
+    task_commits = {c["sha"]: c for c in commits if c["tasks"]}
+    if not task_commits:
+        return []
+    window = window_days * DAY_MS
+    times = sorted(c["at"] for c in task_commits.values())
+    out = []
+    for c in commits:
+        if c["tasks"] or len(c["parents"]) != 1 or c["at"] < since:
+            continue
+        if not any(0 <= c["at"] - t <= window for t in times):
+            continue
+        counts: dict[str, int] = {}
+        for path, ranges in changed_old_lines(root, c["sha"], c["parents"][0]).items():
+            if path.startswith(RECORDS):
+                continue
+            for sha in blamed(root, c["parents"][0], path, ranges):
+                tc = task_commits.get(sha)
+                if tc and 0 <= c["at"] - tc["at"] <= window:
+                    counts[sha] = counts.get(sha, 0) + 1
+        for sha, n in counts.items():
+            tc = task_commits[sha]
+            out.append({"sha": c["sha"][:10], "at": c["at"], "task": ",".join(tc["tasks"]), "taskCommit": sha[:10],
+                        "lines": n, "afterDays": days(c["at"] - tc["at"])})
+    return out
+
+
+def rework(events: list[dict], task_commits: int, window_days: int) -> dict:
+    per: dict[str, int] = {}
+    for e in events:
+        per[e["task"]] = per.get(e["task"], 0) + e["lines"]
+    return judged("rework", task_commits, "no commit with a `Task:` trailer yet", days=window_days,
+                  taskCommits=task_commits, lines=sum(e["lines"] for e in events),
+                  commits=sorted(events, key=lambda e: e["at"]),
+                  tasks=sorted(({"task": k, "lines": v} for k, v in per.items()), key=lambda x: (-x["lines"], x["task"])),
+                  weeks=weeks([(e["at"], {"lines": e["lines"]}) for e in events], ("lines",)))
+
+
+# ---------------------------------------------------------------- reading the records
+
+def rework_days(project: dict) -> int:
+    """`retro.reworkDays` from project.json: a whole number of days of at least 1, else the default."""
+    value = (project.get("retro") or {}).get("reworkDays") if isinstance(project.get("retro"), dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else REWORK_DAYS
+
+
+def _project() -> dict:
+    try:
+        data = review.load(review.PROJECT_FILE, {})
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def first_added(root: Path, under: str, pattern: re.Pattern[str]) -> dict[tuple[str, str], int]:
+    """{(path, match): ms}: when each line matching `pattern` first appeared in a file under `under`."""
+    out: dict[tuple[str, str], int] = {}
+    at, path = 0, None
+    for kind, value in patch_lines(_git(root, "log", "--reverse", "-p", *PATCH, "--format=%x1e%at", "--", under)):
+        if kind == "other" and value.startswith("\x1e"):
+            at = int(value[1:] or 0) * 1000
+        elif kind == "new":
+            path = value
+        elif kind == "+" and path and (m := pattern.match(value)):
+            out.setdefault((path, m.group(1)), at)
+    return out
+
+
+_SETTLED_LINE = re.compile(r"^- A(\d+)\. .*?(\(changed from what was built\) )?\([^()]*?(\d{4}-\d{2}-\d{2})\) → ")
+
+
+def assumption_items(root: Path) -> list[dict]:
+    from . import assumptions  # noqa: PLC0415
+    asked = first_added(root, "docs/assumptions", re.compile(r"^- \[[ xX]\] \*\*A(\d+)\. "))
+    areas = {}
+    for path, meta in _proposal_meta():
+        areas[path.stem] = [a for a in frontmatter.as_list(meta.get("area")) if a] or ["(none)"]
+    out = []
+    for p in assumptions.checklists():
+        rel = p.relative_to(root).as_posix() if p.is_relative_to(root) else p.as_posix()
+        area = ["general"] if p.stem == assumptions.GENERAL else areas.get(p.stem, ["(none)"])
+        try:
+            items, _ = assumptions.parse(p)
+            text = p.read_text(encoding="utf-8")
+        except (assumptions.AssumptionError, OSError, UnicodeDecodeError):
+            continue
+        for i in items:
+            out.append({"ref": f"{p.stem}#a{i.n}", "area": area, "state": i.state(),
+                        "asked": asked.get((rel, str(i.n))), "answered": None})
+        section = ""
+        for line in text.splitlines():
+            if line.startswith("## "):
+                section = line[3:].strip().lower()
+            elif section == "settled" and (m := _SETTLED_LINE.match(line)):
+                out.append({"ref": f"{p.stem}#a{m.group(1)}", "area": area,
+                            "state": "changed" if m.group(2) else "confirmed",
+                            "asked": asked.get((rel, m.group(1))), "answered": parse_date(m.group(3))})
+    return out
+
+
+def _proposal_meta() -> list[tuple[Path, dict]]:
+    from . import decisions  # noqa: PLC0415
+    return decisions.proposals(review.ROOT / "docs" / "proposals")
+
+
+def coverage_pairs() -> list[dict]:
+    hashes = review.all_hashes(review.repo_files())
+    ledger = review.reviewed()
+    base = review.baselined()
+    last: dict[tuple, int] = {}
+    for r in review.read_jsonl(review.LEDGER):
+        if not r.get("requeue"):
+            last[(r["unit"], r["lens"])] = r.get("at", 0)
+    return [{"unit": u["id"], "lens": l, "state": review.pair_state(u["id"], l, hashes[u["id"]][l], ledger, base),
+             "last": last.get((u["id"], l))} for u in review.UNITS["units"] for l in u["lenses"]]
+
+
+def retro(since: str | None = None, now: int | None = None) -> dict:
+    """Every signal, from this repository's records."""
+    root = review.ROOT
+    now = now or review.now_ms()
+    since_ms = parse_date(since) if since else 0
+    history = review.history()
+    ledger = review.read_jsonl(review.LEDGER)
+    runs = review.runs()
+    from . import tasks
+    all_tasks = [t for t in tasks.all_tasks() if not t.error]
+    lenses = list(review.UNITS.get("lenses") or {})
+    lenses_of = {u["id"]: list(u.get("lenses") or []) for u in review.UNITS.get("units") or []}
+    accepted = first_added(root, "docs/tasks", re.compile(r"^(title): "))
+    task_rows = [{"id": t.id, "accepted": accepted.get((t.rel(), "title")), "started": stamp_ms(t.started),
+                  "built": stamp_ms(t.built) if t.status == "built" else 0, "units": t.units} for t in all_tasks]
+    window = rework_days(_project())
+    commits = log(root)
+    signals = {
+        "findings": findings(history, ledger, lenses, since_ms),
+        "kinds": kinds(history, since_ms),
+        "assumptions": assumptions_signal(assumption_items(root), now, since_ms),
+        "tasks": tasks_signal(runs, {t.id: t.status for t in all_tasks}, since_ms),
+        "flakes": flakes(runs, since_ms),
+        "rework": rework(rework_events(root, window, since_ms, commits), sum(1 for c in commits if c["tasks"] and c["at"] >= since_ms), window),
+        "flow": flow(task_rows, ledger, lenses_of, since_ms),
+        "coverage": coverage(coverage_pairs(), now),
+        "cost": cost(runs, history, [r["built"] for r in task_rows if r["built"]], since_ms),
+    }
+    return {"version": VERSION, "generated": now, "since": since, "reworkDays": window, "signals": signals}
+
+
+# ---------------------------------------------------------------- Markdown
+
+def _fmt(v) -> str:
+    return "–" if v is None else str(v)
+
+
+def _table(head: list[str], rows: list[list]) -> list[str]:
+    return ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)] + ["| " + " | ".join(_fmt(c) for c in r) + " |" for r in rows]
+
+
+def _trend(rows: list[dict], key: str) -> str:
+    return ", ".join(f"{r['week']}: {r[key]}" for r in rows[-8:])
+
+
+def markdown(data: dict) -> str:
+    s = data["signals"]
+    out = ["# Retro" + (f" since {data['since']}" if data.get("since") else ""), "",
+           "Computed from the repository's records; each section says from what, and the action it points at.", ""]
+    for name, sig in s.items():
+        out += [f"## {sig['title']}", "", f"From: {sig['from']}. Points at: {sig['action']}.", ""]
+        if sig["status"] == "none":
+            out += [f"No data: {sig['note']}.", ""]
+            continue
+        if sig["status"] == "little":
+            out += [f"Too little data to read a trend ({sig['n']} of at least {sig['minimum']}); ratios are left out.", ""]
+        out += _section(name, sig, data) + [""]
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+def _section(name: str, sig: dict, data: dict) -> list[str]:
+    if name == "findings":
+        lines = _table(["Lens", "Reviews", "Raised", "Fixed", "Refuted", "Rejected", "Questions", "Open", "Refuted share"],
+                       [[r["lens"], r["reviews"], r["raised"], r["fixed"], r["refuted"], r["rejected"], r["questions"],
+                         r["open"], r["refutedShare"]] for r in sig["lenses"]])
+        if sig["silent"]:
+            lines += ["", f"Reviewed but raised nothing: {', '.join(sig['silent'])}."]
+        return lines + ["", f"Raised per week: {_trend(sig['weeks'], 'raised')}."]
+    if name == "kinds":
+        lines = _table(["Kind", "Count", "Fixed", "Lenses", "Units"],
+                       [[r["kind"], r["count"], r["fixed"], ", ".join(r["lenses"]), ", ".join(r["units"])] for r in sig["kinds"][:20]])
+        lines += ["", f"Repeated: {', '.join(sig['repeated']) or 'none'}. Without a kind: {sig['unknown']}."]
+        return lines
+    if name == "assumptions":
+        lines = _table(["Area", "Confirmed", "Changed", "Open", "Changed share"],
+                       [[r["area"], r["confirmed"], r["changed"], r["open"], r["changedShare"]] for r in sig["areas"]])
+        a, o = sig["answerDays"], sig["openDays"]
+        return lines + ["", f"Days to answer: median {_fmt(a['median'])}, longest {_fmt(a['max'])} ({a['n']} known). "
+                            f"Open questions have waited: median {_fmt(o['median'])}, longest {_fmt(o['max'])} days ({o['n']} known)."]
+    if name == "tasks":
+        return [f"Build runs: {sig['runs']}; tasks started: {sig['started']}; built now: {sig['built']}; repairs: "
+                f"{sig['repairs']} (per task started: {_fmt(sig['repairRate'])}).",
+                f"Started by a run and still not built: {', '.join(sig['failing']) or 'none'}."]
+    if name == "flakes":
+        lines = [f"Review runs: {sig['reviewRuns']}; build runs: {sig['buildRuns']}."]
+        if sig["lenses"]:
+            lines += ["Verifiers without a verdict, per lens: " + ", ".join(f"{r['lens']} {r['flakes']}" for r in sig["lenses"]) + "."]
+        if sig["steps"]:
+            lines += ["Build steps that returned nothing: " + ", ".join(f"{r['step']} {r['flakes']}" for r in sig["steps"]) + "."]
+        if not sig["lenses"] and not sig["steps"]:
+            lines += ["No flakes."]
+        return lines
+    if name == "rework":
+        lines = [f"Window: {sig['days']} days after a task's commit. Task commits: {sig['taskCommits']}; "
+                 f"their lines changed by commits without a `Task:` trailer: {sig['lines']}."]
+        if sig["tasks"]:
+            lines += [""] + _table(["Task", "Lines reworked"], [[r["task"], r["lines"]] for r in sig["tasks"]])
+        return lines
+    if name == "flow":
+        m = sig["medianDays"]
+        lines = [f"Median days: accepted to started {_fmt(m['wait'])}, started to built {_fmt(m['build'])}, "
+                 f"built to reviewed {_fmt(m['review'])}.", ""]
+        return lines + _table(["Task", "Wait", "Build", "Review"],
+                              [[r["id"], r["waitDays"], r["buildDays"], r["reviewDays"] if r["reviewed"] else
+                                ("pending" if r["built"] else None)] for r in sig["tasks"][-20:]])
+    if name == "coverage":
+        st = sig["states"]
+        lines = [f"Pairs (unit × lens): {sig['pairs']}: {st['ok']} ok, {st['baseline']} baseline, {st['stale']} stale, "
+                 f"{st['never']} never reviewed. Oldest review: {_fmt(sig['oldestDays'])} days."]
+        if sig["stale"]:
+            lines += [""] + _table(["Unit", "Lens", "State", "Days since reviewed"],
+                                   [[p["unit"], p["lens"], p["state"], p["ageDays"]] for p in sig["stale"][:20]])
+        return lines
+    if name == "cost":
+        r, b = sig["review"], sig["build"]
+        return [f"Review: {r['runs']} runs, {_fmt(r['agents'])} agents, {r['minutes']} minutes, {r['fixed']} findings fixed; "
+                f"per run {_fmt(r['agentsPerRun'])} agents and {_fmt(r['minutesPerRun'])} minutes; per fixed finding "
+                f"{_fmt(r['agentsPerFixed'])} agents and {_fmt(r['minutesPerFixed'])} minutes.",
+                f"Build: {b['runs']} runs, {_fmt(b['agents'])} agents, {b['minutes']} minutes, {b['built']} tasks built; "
+                f"per built task {_fmt(b['agentsPerTask'])} agents and {_fmt(b['minutesPerTask'])} minutes."]
+    return []
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="discipline retro", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--since", help="only what happened on or after this day (YYYY-MM-DD, UTC)")
+    p.add_argument("--json", action="store_true", help="the signals as JSON (stable keys, in this help)")
+    a = p.parse_args(argv)
+    try:
+        if a.since:
+            parse_date(a.since)
+    except ValueError as e:
+        print(f"discipline retro: {e}", file=sys.stderr)
+        return 2
+    data = retro(a.since)
+    print(json.dumps(data, indent=1) if a.json else markdown(data), end="\n" if a.json else "")
+    return 0

@@ -77,6 +77,23 @@ The gate, the slow suites and the review loop (see CLAUDE.md and /discipline:wor
   its Record step (nothing to review, the usage guard at the plan) is not logged.
 - `discipline init` marks `runs.jsonl` for git's union merge, like the history.
 
+**What the records show: `discipline retro [--since YYYY-MM-DD] [--json]`** (docs/proposals/feedback-loop.md
+§3, "Signals"; `plugins/discipline/src/discipline/signals.py`): the signals of the §3 table, computed
+from the history, ledger, runs log, tasks, assumption checklists, proposals and git, never stored and
+never by a model. Markdown for people, JSON (stable keys, listed in the module's docstring) for
+`/discipline:retro` and `discipline report`. Each signal names what it is computed from and the action
+it points at, and has a `status`: `none` (no data, with a note saying what is missing), `little` (fewer
+data points than its minimum: its ratios are null) or `ok`. Trends are ISO weeks with no gaps.
+`--since` keeps what happened on or after that day (UTC); coverage is always as of now. Rework counts
+lines a commit without a `Task:` trailer changed or deleted that a task's commit wrote at most
+`retro.reworkDays` days before (`.claude/review/project.json`, default 14). Conventions built
+(assumed 2026-12-08, not confirmed; docs/assumptions/feedback-loop.md#a11; docs/assumptions/feedback-loop.md#a12; docs/assumptions/feedback-loop.md#a13; docs/assumptions/feedback-loop.md#a14; docs/assumptions/feedback-loop.md#a15; docs/assumptions/feedback-loop.md#a16; docs/assumptions/feedback-loop.md#a17):
+rework leaves out files under
+`docs/`, `.agents/` and `.claude/review/`, where people answer and record rather than rework; a
+finding rejected with a reason starting `fixer:` is rejected by the fixer, any other rejection counts as
+refuted; a task is accepted when its file was first committed; cost per fixed finding and per built task
+counts only what was fixed or built since that loop's first logged run.
+
 ## 7. Phases
 
 <!-- What is built, what is next, what is deliberately out of scope. -->

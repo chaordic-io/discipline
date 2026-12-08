@@ -76,4 +76,47 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Other:
   <!-- review: {"file": "plugins/discipline/src/discipline/build.py", "lens": "behaviour", "title": "The gate runs on the working tree, but the commit now excludes untracked files, so a commit can be broken although the gate passed", "unit": "records"} -->
 
+- [ ] **A11. Does rework count changes to records (docs/, .agents/, .claude/review/)?** — built (task feedback-loop/02 · plugins/discipline/src/discipline/signals.py rework_events (RECORDS); docs/SPEC.md §6)
+  People tick assumptions and update task files that agents wrote. Counting those would report answers as rework.
+  - [x] No: rework counts only files outside docs/, .agents/ and .claude/review/ _(recommended, built)_
+  - [ ] Yes: every file a task commit wrote counts
+  - [ ] Other:
+
+- [ ] **A12. Which rejected findings count as refuted, and which as rejected?** — built (task feedback-loop/02 · plugins/discipline/src/discipline/signals.py category())
+  The history has no field saying who rejected a finding. The review loop writes the fixer's rejections with a "fixer: " prefix and a verifier's with its verdict as the reason.
+  - [x] A rejection whose reason starts with "fixer:" is the fixer's; every other rejection is a verifier's refutation _(recommended, built)_
+  - [ ] Count all rejections together, with no split
+  - [ ] Other:
+
+- [ ] **A13. When is a task accepted, for the flow signal?** — built (task feedback-loop/02 · plugins/discipline/src/discipline/signals.py retro() first_added(docs/tasks))
+  Nothing records when a proposal was accepted. Its tasks are created at acceptance.
+  - [x] When its task file was first committed (git) _(recommended, built)_
+  - [ ] The proposal's date
+  - [ ] Leave it out: flow starts at started
+  - [ ] Other:
+
+- [ ] **A14. What does "cost per fixed finding" and "per built task" divide by?** — built (task feedback-loop/02 · plugins/discipline/src/discipline/signals.py cost())
+  The runs log is new. Dividing by findings fixed before it existed would understate the cost.
+  - [x] Work fixed or built since that loop's first logged run, divided by the totals of the logged runs over the same period _(recommended, built)_
+  - [ ] Every fixed finding and built task in the period, including work from before the runs log existed
+  - [ ] Other:
+
+- [ ] **A15. What counts as a task failing `tasks built`?** — built (task feedback-loop/02 · plugins/discipline/src/discipline/signals.py tasks_signal())
+  runs.jsonl counts repairs per run, not per task. Nothing records a failed verification of a specific task.
+  - [x] A task a build run started that is still building or blocked; repairs are summed per run _(recommended, built)_
+  - [ ] Store each failed verification per task (a new record)
+  - [ ] Other:
+
+- [ ] **A16. How many data points does a signal need before its ratios are shown?** — built (task feedback-loop/02 · plugins/discipline/src/discipline/signals.py MINIMUM)
+  The proposal says a signal without enough data says so, but gives no numbers. Fewer points than the minimum give status "little" and null ratios.
+  - [x] findings 10, kinds 5, assumptions 3, tasks 3, flakes 3, rework 1, flow 1, coverage 1, cost 2 runs of that loop _(recommended, built)_
+  - [ ] A single threshold for every signal
+  - [ ] Other:
+
+- [ ] **A17. Which time does the rework window measure from?** — built (task feedback-loop/02 · plugins/discipline/src/discipline/signals.py log())
+  Recorded in the rework decision. It can be changed later.
+  - [x] Author time of both commits, so a rebase doesn't reset the window _(recommended, built)_
+  - [ ] Committer time
+  - [ ] Other:
+
 ## Settled

@@ -8,6 +8,7 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
+| 2026-12-08 | [Rework is measured by blaming the lines a commit changes](decisions/2026-12-08-rework-is-measured-by-blaming-the-lines-a-commit-changes.md) | technical | agent | records |  |
 | 2026-12-08 | [Proposals summarise the request instead of quoting it verbatim](decisions/2026-12-08-proposals-summarise-the-request-instead-of-quoting-it-verbat.md) | product | together (maintainer) | method |  |
 | 2026-12-08 | [Feedback loop: overlays in this release, evals separate](decisions/2026-12-08-feedback-loop-overlays-in-this-release-evals-separate.md) | product | people (maintainer) | method, records |  |
 | 2026-12-08 | [A finding's kind is a slug; defect or question moves to type](decisions/2026-12-08-a-finding-s-kind-is-a-slug-defect-or-question-moves-to-type.md) | technical | agent | records |  |
