@@ -77,4 +77,42 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Other:
   <!-- review: {"file": "plugins/discipline/skills/retro/SKILL.md", "lens": "ai", "title": "E10: the retro skill's new `quality` row asks for a batch-size change, but names no file to change, step 4 doesn't allow one, and no `build.batch` setting exists yet", "unit": "method"} -->
 
+- [ ] **A11. Should a gate run that the cache skips be logged in runs.jsonl?** — built (task gate-speed/03 · plugins/discipline/src/discipline/tasks.py run_gate; docs/SPEC.md §6.1 'The gate cache')
+  §3.1 says every gate run is logged. A zero-second pass would pull the gate-time median down. When a commit's gate is skipped, retro's quality signal sees no commit gate, so the task counts as batch size 1 (true while build.batch is 1).
+  - [x] No. Nothing ran, so the command prints 'the gate passed on this code at <at>' and logs nothing _(recommended, built)_
+  - [ ] Log it as a gate row with cached: true and 0 seconds, which the gate-time and quality signals would then have to skip
+  - [ ] Other:
+
+- [ ] **A12. How is the code tree that keys a pass computed?** — built (task gate-speed/03 · plugins/discipline/src/discipline/tasks.py code_tree; docs/decisions/2026-12-14-gate-cache-keyed-by-a-hash-of-the-code-entries-skipped-gates.md)
+  The proposal says only 'the snapshot with the records left out'. The hash takes one git call and writes no objects.
+  - [x] A SHA-256 over the snapshot's `git ls-tree -r` entries (mode, object, path), leaving out docs/, .agents/, .claude/review/ and .claude/build/ _(recommended, built)_
+  - [ ] A real git tree object: the snapshot read into a private index, the records removed, then git write-tree
+  - [ ] Other:
+
+- [ ] **A13. How do scripts learn that the gate was reused?** — built (task gate-speed/03 · plugins/discipline/src/discipline/tasks.py main (built); plugins/discipline/src/discipline/build.py main (commit))
+  The build loop parses the JSON line of `tasks built --json`, so the cached message can't go on its own line in stdout there.
+  - [x] `tasks built --json` gains a `gateReused` field (the time of the reused pass, "" when the gate ran). The text output of both commands prints a line _(recommended, built)_
+  - [ ] Nothing in the JSON, only a line on stderr
+  - [ ] Other:
+
+- [ ] **A14. Is a change under docs/ or .agents/ really never a change to what the gate judges?** — built (task gate-speed/03 · plugins/discipline/src/discipline/tasks.py CODE_RECORDS)
+  In this repository the gate includes `discipline check`, which reads records. A records change between `tasks built` and `build commit` could in principle break it and still be committed on the cached pass. The proposal marks this a convention, so it was built as written.
+  - [x] Yes, as the proposal says: the records are left out, so build commit reuses the pass after the review _(recommended, built)_
+  - [ ] No: include docs/ for projects whose gate checks records (here `discipline check` validates docs/tasks, docs/assumptions and decisions)
+  - [ ] Other:
+
+- [ ] **A15. What happens in a repository set up before gate.jsonl existed, whose .gitignore doesn't list it?** — built (task gate-speed/03 · plugins/discipline/src/discipline/tasks.py GATE_CACHE_FILE / not_allowed; build.py new_files_for)
+  Without this, the first pass in an upgraded repository would be committed by build commit, and the next task's --strict check would refuse it.
+  - [x] `tasks built --strict` and `build commit` skip the file by name, so it is never a task's change, never committed and never named as left out; `discipline init` adds the ignore line on the next run _(recommended, built)_
+  - [ ] Require the .gitignore line, which needs a migration note in CHANGELOG
+  - [ ] Other:
+
+- [ ] **A16. A gate.jsonl that git tracks is still trusted, so one machine's passes skip the gate on another's, and `build commit` keeps committing it** — built (plugins/discipline/src/discipline/tasks.py:683)
+  Review (behaviour): What to do with a gate.jsonl that git already tracks (committed before .gitignore listed it). The spec says the cache is local and never part of a commit, but it doesn't say whether this machine still reads or writes a tracked cache, or whether discipline should untrack it.
+  - [x] Treat it as absent: don't read it, don't write to it, and unstage its changes in `build commit` (git reset after git add -u). The committed file stays as it is. _(recommended, built)_
+  - [ ] Don't read it, but keep recording this machine's passes in it. The file then stays modified in the working tree and is unstaged at every commit.
+  - [ ] Untrack it automatically (git rm --cached). That removes it for everyone and is user-visible.
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/src/discipline/tasks.py", "lens": "behaviour", "title": "A gate.jsonl that git tracks is still trusted, so one machine's passes skip the gate on another's, and `build commit` keeps committing it", "unit": "records"} -->
+
 ## Settled

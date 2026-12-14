@@ -98,6 +98,7 @@
         "plugins/discipline/tests/test_assumptions.py",
         "plugins/discipline/tests/test_build.py",
         "plugins/discipline/tests/test_decisions.py",
+        "plugins/discipline/tests/test_gate_cache.py",
         "plugins/discipline/tests/test_tasks.py",
         "plugins/discipline/tests/test_team.py",
         "plugins/discipline/tests/test_trace.py"

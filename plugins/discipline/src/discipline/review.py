@@ -110,6 +110,7 @@ INDEX = STATE / "snapshot.index"
 TREES = STATE / "trees.jsonl"    # {"unit", "tree", "at"}: the tree a fully current unit was marked at
 RUNS = STATE / "runs.jsonl"      # one line per loop run (review or build), and one per gate run (`kind: gate`)
 GATE_KIND = "gate"               # the `kind` of a runs.jsonl line that records a gate run, not a loop run
+GATE_CACHE = STATE / "gate.jsonl"  # local, never committed: {tree, command, at} for each passing gate run
 
 
 @lru_cache(maxsize=None)

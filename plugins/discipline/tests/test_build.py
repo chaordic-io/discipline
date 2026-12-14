@@ -148,7 +148,8 @@ class BuildTest(unittest.TestCase):
 
     def test_commit_logs_its_gate_run_with_the_batch_and_that_line_alone_is_nothing_to_commit(self):
         """docs/proposals/gate-speed.md §3.1: the commit's gate run is logged with the tasks it commits (the
-        batch), and committed with them; the gate's own line is not work to commit."""
+        batch), and committed with them; the gate's own line is not work to commit. The commit's gate
+        would be the last verification's pass reused (§3.2, the gate cache): `--no-cache` makes it run."""
         r = self.repo
         for tid, path in (("invoicing/01", "billing/numbers"), ("invoicing/02", "pages/home")):
             self.json("build", "prepare", tid)
@@ -156,20 +157,22 @@ class BuildTest(unittest.TestCase):
             r.write(f"tests/{path.split('/')[0]}/test_{path.split('/')[1]}.py", "def test(): pass\n")
             self.json("build", "integrate", tid)
             r.ok("tasks", "built", tid)
-        r.ok("build", "commit", "invoicing/01", "invoicing/02")
+        r.ok("build", "commit", "invoicing/01", "invoicing/02", "--no-cache")
         gates = [g for g in self.runs() if g.get("kind") == "gate"]
         self.assertEqual([(g["step"], g["tasks"]) for g in gates],
                          [("verify", ["invoicing/01"]), ("verify", ["invoicing/02"]),
                           ("commit", ["invoicing/01", "invoicing/02"])])
         self.assertTrue(all(g["passed"] and g["scope"] == "full" and g["tree"] for g in gates))
         self.assertIn(".claude/review/runs.jsonl", r.git("show", "--name-only", "--format=", "HEAD"))
-        out = r.run("build", "commit", "invoicing/01", "invoicing/02")
+        out = r.run("build", "commit", "invoicing/01", "invoicing/02", "--no-cache")
         self.assertEqual(out.returncode, 2)
         self.assertIn("nothing to commit", out.stderr)
         self.assertEqual(len([g for g in self.runs() if g.get("kind") == "gate"]), 4)
 
     def test_commit_keeps_a_runs_log_its_own_gate_started(self):
         # Regression: the runs log may not exist until the commit's gate logs its run; that line goes in.
+        # (`--no-cache`: otherwise the verification's pass is reused and the commit's gate doesn't run,
+        # docs/proposals/gate-speed.md §3.2.)
         r = self.repo
         self.json("build", "prepare", "invoicing/01")
         r.write("src/billing/numbers.py", "seq = 1\n")
@@ -177,7 +180,7 @@ class BuildTest(unittest.TestCase):
         self.json("build", "integrate", "invoicing/01")
         r.ok("tasks", "built", "invoicing/01")
         (r.root / ".claude/review/runs.jsonl").unlink()
-        r.ok("build", "commit", "invoicing/01")
+        r.ok("build", "commit", "invoicing/01", "--no-cache")
         self.assertIn(".claude/review/runs.jsonl", r.git("show", "--name-only", "--format=", "HEAD").split())
         committed = [json.loads(line) for line in r.git("show", "HEAD:.claude/review/runs.jsonl").splitlines()]
         self.assertEqual([g["step"] for g in committed if g.get("kind") == "gate"], ["commit"])

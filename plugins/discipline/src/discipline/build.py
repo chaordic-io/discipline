@@ -12,9 +12,11 @@
     discipline build integrate ID
                           bring a worktree's changes into the repository as a patch, then remove the
                           worktree; without a worktree, just clear the task file
-    discipline build commit ID ... [--message M] [--reviewed]
+    discipline build commit ID ... [--message M] [--reviewed] [--no-cache]
                           run the gate (timed and logged in the runs log with the tasks it commits, the
-                          batch), then commit with `Task:` and `Proposal:` trailers: changes to
+                          batch; not run again when it already passed with the same command on the
+                          same code, as after `tasks built` when the review changed no code, unless
+                          --no-cache), then commit with `Task:` and `Proposal:` trailers: changes to
                           tracked files, and new files only under the tasks' paths, the records, or
                           seen by the tasks' verification; other new files are left out and named, and
                           a left-out code file refuses the commit (the gate would pass on a tree that
@@ -222,12 +224,17 @@ def new_files_for(ts: list[tasks.Task]) -> tuple[list[str], list[str]]:
     else's (a person's notes, another tool's files)."""
     owns = [o for t in ts for o in t.owns]
     seen = set().union(*(verified_new(t) for t in ts)) if ts else set()
-    new = [f for f in git("ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0") if f]
+    # The local gate cache is nobody's work, even in a repository that doesn't ignore it yet.
+    new = [f for f in git("ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0") if f and f != tasks.GATE_CACHE_FILE]
     keep = [f for f in new if tasks.owned(f, owns) or f.startswith(tasks.COMMIT_RECORDS) or f in seen]
     return keep, [f for f in new if f not in keep]
 
 
-def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = False) -> tuple[str, list[str]]:
+def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = False,
+           cache: bool = True) -> tuple[str, list[str], str]:
+    """Commit built tasks through the gate: (the short commit, the new files left out, and when the gate
+    passed on this code before, "" when it ran). The gate isn't run again on code it already passed on
+    (`tasks.run_gate`), as after `tasks built` when the review changed no code, unless `cache` is off."""
     ts = [tasks.find_valid(tid) for tid in tids]
     unfinished = [t.id for t in ts if t.status != "built"]
     if unfinished:
@@ -253,8 +260,9 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
         raise BuildError(f"nothing committed: new code outside the tasks' paths would be left out, so the gate would "
                          f"not run on what is committed: {', '.join(code)} (add it to a task's owns, commit it "
                          "separately, or move it out of the tree)")
+    reused = ""
     if gate:
-        passed, tail = tasks.run_gate("full", [t.id for t in ts], "commit")
+        passed, tail, reused = tasks.run_gate("full", [t.id for t in ts], "commit", cache=cache)
         if not passed:
             raise BuildError(f"nothing committed: the gate (`{tasks.gate_command()}`) fails:\n{tail}")
     runs_log = review.RUNS.relative_to(review.ROOT).as_posix()
@@ -263,6 +271,8 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
     if gate and runs_log not in keep and git("ls-files", "--others", "--exclude-standard", "--", runs_log).stdout.strip():
         keep.append(runs_log)
     git("add", "-u")
+    if tasks.gate_cache_tracked():  # committed before it was ignored: its local rows stay out all the same
+        git("reset", "-q", "--", tasks.GATE_CACHE_FILE, check=False)
     if keep:
         git("add", "--", *keep)
     if not set(git("diff", "--cached", "--name-only").stdout.splitlines()) - {runs_log, ""}:
@@ -271,7 +281,7 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
                        capture_output=True, text=True)
     if r.returncode != 0:
         raise BuildError(f"git commit failed (is a git identity configured?): {(r.stderr or r.stdout).strip()[:400]}")
-    return git("rev-parse", "--short", "HEAD").stdout.strip(), left
+    return git("rev-parse", "--short", "HEAD").stdout.strip(), left, reused
 
 
 def untraced_commits(limit: int = 200) -> list[str]:
@@ -325,6 +335,7 @@ def main(argv: list[str] | None = None) -> int:
     co.add_argument("ids", nargs="+")
     co.add_argument("--message", default="", help="the subject line (default: the task's title)")
     co.add_argument("--reviewed", action="store_true", help="refuse tasks whose units await review since they were built")
+    co.add_argument("--no-cache", action="store_true", help="run the gate even when it already passed on this code")
     sub.add_parser("cleanup")
     sub.add_parser("record").add_argument("file", help="JSON: {started, agents, tasks, repairs, flakes}")
     a = p.parse_args(argv)
@@ -336,7 +347,9 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "integrate":
             print(json.dumps(integrate(a.id)))
         elif a.cmd == "commit":
-            sha, left = commit(a.ids, a.message, reviewed=a.reviewed)
+            sha, left, reused = commit(a.ids, a.message, reviewed=a.reviewed, cache=not a.no_cache)
+            if reused:
+                print(f"the gate passed on this code at {reused}; not run again (`--no-cache` runs it)")
             print(f"committed {sha}: {', '.join(a.ids)}")
             if left:
                 print(f"left out, new files outside the tasks' paths and the records: {', '.join(left)}")  # the build loop logs this line

@@ -37,6 +37,7 @@
   others again.
 - **A unit's history:** `discipline review show <unit>`.
 - **State:** `.claude/review/`: commit `ledger.jsonl`, `history.jsonl` and `trees.jsonl` so the review
-  state is shared (they are append-only and merge across branches by keeping both sides); `run.json`, `snapshot.index` and `outcomes.tmp.json` are per-run scratch files, kept
-  out of git by the `.gitignore` lines `discipline init` adds. Reviewed trees are pinned locally under
+  state is shared (they are append-only and merge across branches by keeping both sides); `run.json`, `snapshot.index` and `outcomes.tmp.json` are per-run scratch files, and
+  `gate.jsonl` the local gate cache (each passing gate run, keyed by the code it ran on; deleting it
+  loses only time), all kept out of git by the `.gitignore` lines `discipline init` adds. Reviewed trees are pinned locally under
   `refs/review/trees/`; another clone recovers its diff bases from the commits.

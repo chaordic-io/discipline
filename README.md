@@ -856,7 +856,11 @@ uvx --from "git+https://github.com/chaordic-io/discipline@v0.7.0#subdirectory=pl
 ```
 
 `discipline tasks built` and `discipline build commit` run the same gate (`gate` in
-`.claude/review/project.json`) before a task counts as built or anything is committed.
+`.claude/review/project.json`) before a task counts as built or anything is committed. A pass is
+remembered locally (`.claude/review/gate.jsonl`, not committed) against the code it ran on, the records
+under `docs/`, `.agents/`, `.claude/review/` and `.claude/build/` left out: the same command isn't run
+again on the same code, so the commit reuses the verification's pass when the review changed no code.
+Only passes are remembered; `--no-cache` on either command runs the gate anyway.
 
 `discipline check` fails when a file belongs to no review unit (or to two), when the units disagree with
 the profile, when a spec rule has no test that names it (if `specRules` is on), when a prompt lacks its

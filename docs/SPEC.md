@@ -103,6 +103,24 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a4,
   docs/assumptions/gate-speed.md#a5.)
 - `discipline init` marks `runs.jsonl` for git's union merge, like the history.
+- **The gate cache** (docs/proposals/gate-speed.md §3.2): every passing gate run is remembered in
+  `.claude/review/gate.jsonl` as `{tree, command, at}`, where `tree` is the code tree (the working tree
+  snapshotted before the run, with everything under `docs/`, `.agents/`, `.claude/review/` and
+  `.claude/build/` left out) and `command` the gate command as run. When the same command already
+  passed on the same code tree, `discipline tasks built` and `discipline build commit` don't run it
+  again and say "the gate passed on this code at <at>"; `build commit` therefore reuses the pass of
+  `tasks built` when the review changed no code. Only passes are kept; `--no-cache` on either command
+  runs the gate anyway; a missing or unreadable file, or a line that isn't a row, means a run; a cache
+  that can't be written loses time, never decides the gate. The file is local (a pass on one machine
+  says nothing about another's environment): `discipline init` adds it to `.gitignore`, and in a
+  repository that doesn't ignore it yet it is never a task's change (`tasks built --strict`) nor part of
+  a commit. A cache git already tracks (committed before it was ignored) holds other clones' passes, so it
+  is treated as absent: neither read nor written, and its changes stay out of `build commit`'s commits
+  (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md). Conventions built (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md, task
+  gate-speed/03): a skipped gate is not logged in `runs.jsonl` (nothing ran, and a zero-second pass
+  would skew gate time); the code tree is a SHA-256 over the snapshot's entries (mode, object, path)
+  outside the records, not a git tree object; `tasks built --json` carries `gateReused` (the time of
+  the pass reused, "" when the gate ran).
 
 **What the records show: `discipline retro [--since YYYY-MM-DD] [--json]`** (docs/proposals/feedback-loop.md
 §3, "Signals"; `plugins/discipline/src/discipline/signals.py`): the signals of the §3 table, computed

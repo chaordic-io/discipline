@@ -90,15 +90,17 @@ class InitTest(unittest.TestCase):
                            cwd=self.repo, capture_output=True, text=True, env=clean_env())
         self.assertEqual(r.stdout.split(), [".claude/review/snapshot.index"])  # the ledger is committed
 
-    def test_an_upgraded_gitignore_gets_only_the_report_line(self) -> None:
+    def test_an_upgraded_gitignore_gets_only_the_new_lines(self) -> None:
         # A repository set up with 0.6.0 has the block without `.claude/report.html` (CHANGELOG 0.7.0,
-        # Migration): init adds that one line and doesn't repeat the heading.
-        old = [line for line in init.GITIGNORE if line != ".claude/report.html"]
+        # Migration) and without `.claude/review/gate.jsonl` (the gate cache, gate-speed task 03): init
+        # adds those two lines, in the block's order, and doesn't repeat the heading.
+        added = [".claude/review/gate.jsonl", ".claude/report.html"]
+        old = [line for line in init.GITIGNORE if line not in added]
         (self.repo / ".gitignore").write_text("node_modules/\n\n" + "\n".join(old) + "\n")
-        self.assertEqual(init.install(self.repo)["gitignore"], [".claude/report.html"])
+        self.assertEqual(init.install(self.repo)["gitignore"], added)
         text = (self.repo / ".gitignore").read_text()
         self.assertEqual(text.count(init.GITIGNORE[0]), 1)
-        self.assertTrue(text.endswith("\n.claude/report.html\n"))
+        self.assertTrue(text.endswith("\n.claude/review/gate.jsonl\n.claude/report.html\n"))
 
     def test_the_report_written_by_default_is_ignored_by_git(self) -> None:
         init.install(self.repo)

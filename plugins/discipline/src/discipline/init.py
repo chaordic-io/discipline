@@ -44,13 +44,15 @@ MARKERS = ("ADAPT", "<PROJECT>")
 
 # Per-run files of the review loop: the ledger, history, trees and runs log are committed (shared review state);
 # these are scratch files of a single run and are never committed. Nor is `discipline report`'s default
-# output, which is regenerated from the committed records. The heading stays as it was in 0.6.0, so
+# output, which is regenerated from the committed records, nor the gate cache (gate.jsonl: a pass on one
+# machine says nothing about another's environment). The heading stays as it was in 0.6.0, so
 # running init again in an upgraded repository adds only the new line, not a second heading.
 GITIGNORE = [
     "# discipline: per-run review-loop files (ledger, history and trees are committed); personal preferences",
     ".claude/review/run.json",
     ".claude/review/snapshot.index",
     ".claude/review/outcomes.tmp.json",
+    ".claude/review/gate.jsonl",
     ".claude/build/",
     ".agents/USER.local.md",
     ".claude/report.html",
