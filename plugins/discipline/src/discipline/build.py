@@ -236,7 +236,7 @@ def plan(max_tasks: int | None = None, stop_at: float | None = None, stop_at_5h:
         # The loop reviews and commits these before building anything new (gate-speed.md §3.7): their
         # recorded units, what a batch repair of their commit needs (the paths, the brief), and
         # `reviewing`, the units of theirs a live review run holds: the loop leaves such a task to that
-        # run this round, so two review loops never work on one unit (assumed: gate-speed.md#a47).
+        # run this round, so two review loops never work on one unit (confirmed: gate-speed.md#a47).
         by_id = {t.id: t for t in loaded}
         active = set(review.active_units())
         for item in queue["reviewPending"]:
@@ -485,7 +485,7 @@ def restore_aside() -> list[str]:
     """Put back the files a commit set aside (`set_aside`), as they were in the working tree, leaving the
     index alone; nothing without .claude/build/aside.json. A file changed since it was set aside (after an
     interrupted commit, by a person) is kept as it is and named, with the command that would bring the
-    set-aside version back (assumed: records#2, docs/assumptions/gate-speed.md#a85). Returns the files put back."""
+    set-aside version back (confirmed: records#2, docs/assumptions/gate-speed.md#a85). Returns the files put back."""
     path = STATE / ASIDE_FILE
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -794,7 +794,7 @@ def policy_problems() -> tuple[list[str], list[str]]:
     """(problems, warnings): problems where `commits.by` and `commits.push` in project.json disagree with
     the policy `.agents/WORKING.md` "Git" states, or aren't one of their values. Nothing to compare
     without a stated policy. Without a `commits` setting the tools read user and user: a warning when the
-    stated policy lets agents commit (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md,
+    stated policy lets agents commit (confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md,
     review finding gate#1). Raises TaskError on an unreadable project.json."""
     project = tasks.project()
     try:

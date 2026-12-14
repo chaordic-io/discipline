@@ -61,7 +61,7 @@ BUILDER_BASH = [
 ]
 BUILD_ALLOWED = ("docs/",)
 # An approval of a task that needs a person (`discipline build approve`) is only ever a person's: denied to
-# every subagent, whatever its type, even where its command only mentions it (assumed: review-loop#3,
+# every subagent, whatever its type, even where its command only mentions it (confirmed: review-loop#3,
 # docs/assumptions/gate-speed.md#a84). The main session (no agent_type) is where a person runs it.
 APPROVE = r"\bdiscipline\s+build\s+approve\b"
 

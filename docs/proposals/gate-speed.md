@@ -1,6 +1,6 @@
 ---
 title: Gate speed - measured, cached, affected-only while building, and batched commits; build-loop follow-ups
-status: building             # proposal | accepted | building | built | dropped
+status: built                # proposal | accepted | building | built | dropped
 date: 2026-12-14
 area: [build, review]
 decisions: [2026-12-14-one-commit-per-batch-every-commit-passes-the-full-gate.md, 2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md]

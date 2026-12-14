@@ -40,7 +40,7 @@ export const meta = {
 //   units, then `build commit` with every task (the full gate, then one commit). A review that doesn't
 //   complete stops the loop: the batch's work stays in the tree, and the next task's commit would take it
 //   in. At the usage limit the batch is neither reviewed nor committed (the review runs under the same
-//   usage guard): the loop stops and reports it uncommitted (assumed, docs/assumptions/gate-speed.md).
+//   usage guard): the loop stops and reports it uncommitted (confirmed, docs/assumptions/gate-speed.md).
 //   With the default batch of one task, a round is exactly what it was before batches.
 // - A batch whose full gate fails gets one repair builder with the gate's output and every task's brief,
 //   confined to their joint paths (`build repair`), then the review of the batch's units and those the

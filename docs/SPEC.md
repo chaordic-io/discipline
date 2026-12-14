@@ -56,6 +56,12 @@ the rule; the gate fails on a rule no test names. -->
 
 The gate, the slow suites and the review loop (see CLAUDE.md and /discipline:working).
 
+Text in this section marked "confirmed by the maintainer 2026-12-14" was built on an assumption and
+confirmed as built: the gate-speed items in
+docs/decisions/2026-12-14-the-maintainer-confirms-the-gate-speed-assumptions-as-built.md, the feedback-loop
+items in docs/decisions/2026-12-14-the-maintainer-confirms-the-feedback-loop-assumptions-as-bui.md, and
+the rest in docs/decisions/2026-12-14-the-maintainer-confirms-the-remaining-build-workflow-traceab.md.
+
 ### 6.1 The feedback loop
 
 The method reads its own records back, so it can change where a project shows it should
@@ -101,7 +107,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   `build commit` commits the line with the tasks, and a commit whose only change would be that line is
   "nothing to commit". (Convention built: one line per gate run rather than a field of the loop run's
   line, which is written only when the loop ends, and `tasks`/`step` added to tie a run to its batch;
-  assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a4,
+  confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md#a4,
   docs/assumptions/gate-speed.md#a5.)
 - `discipline init` marks `runs.jsonl` for git's union merge, like the history.
 - **The gate cache** (docs/proposals/gate-speed.md §3.2; decision
@@ -118,7 +124,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   repository that doesn't ignore it yet it is never a task's change (`tasks built --strict`) nor part of
   a commit. A cache git already tracks (committed before it was ignored) holds other clones' passes, so it
   is treated as absent: neither read nor written, and its changes stay out of `build commit`'s commits
-  (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a16). Conventions built (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md, task
+  (confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md#a16). Conventions built (confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md, task
   gate-speed/03): a skipped gate is not logged in `runs.jsonl` (nothing ran, and a zero-second pass
   would skew gate time); the code tree is a SHA-256 over the snapshot's entries (mode, object, path)
   outside the records, not a git tree object; `tasks built --json` carries `gateReused` (the time of
@@ -134,10 +140,10 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   the full gate, or with `--affected` the affected one over the files changed between `<rev>` and the
   working tree; `<rev>` defaults to the base of the task being built (the builder's
   `.claude/build/task.json`, or else the one task building), else `HEAD`. `--since` without `--affected`
-  is refused (exit 2; assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a25). Without an `affectedGate`, `--affected` runs the full gate and says so; so does a
+  is refused (exit 2; confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md#a25). Without an `affectedGate`, `--affected` runs the full gate and says so; so does a
   `{files}` command longer than the system's argument limit allows (over 100,000 bytes), while a command
   reading the files on standard input has no such limit
-  (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a24). `discipline tasks built --affected` uses the affected gate,
+  (confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md#a24). `discipline tasks built --affected` uses the affected gate,
   over the files changed since the task's base, in place of the full one (for batches, §3.4). Both
   scopes are timed in `runs.jsonl` with their `scope`, and cached in `gate.jsonl` by scope (a row
   without `scope` is the full gate's); an affected pass is keyed by the command and the files it was
@@ -145,7 +151,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   setting to the build loop, whose builders are told to run `discipline gate --affected` as their fast
   gate; the review loop's fixer is told the same, instead of `fixGate` and `affectedTests`. Exit status:
   0 passed, 1 failed, 2 not run (no gate command, an unknown `<rev>`, `--since` without
-  `--affected`). Conventions built (assumed 2026-12-14, not confirmed;
+  `--affected`). Conventions built (confirmed by the maintainer 2026-12-14;
   docs/assumptions/gate-speed.md, task gate-speed/04): the files given are the code files, the records
   under `docs/`, `.agents/`, `.claude/review/` and `.claude/build/` left out as from the cache's code
   tree; deleted files are not given, and when the only changes are deletions the full gate runs; with
@@ -183,14 +189,14 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   (their base kept, `built` and `built-tree` cleared, so the tasks that depend on them don't start on
   code failing the gate; each records its batch-mates as `batch:`, and `discipline tasks built
   --strict` allows their paths too, as its base predates their work and the repair), and the loop
-  stops. Conventions built (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md,
+  stops. Conventions built (confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md,
   task gate-speed/05): the lines limit closes a batch once it is reached (a task's lines are known only
   after it is built); `build.concurrency` still applies to the first round of a batch (parallel
   worktrees), later tasks join one at a time in place; a failing commit gate gets the repair whatever
   the batch size, one task included; the repair is reviewed before it is committed; a commit that fails
   for another reason gets no repair. At the usage limit the open batch is neither reviewed nor committed
   (the review would stop at once under the same usage guard): the loop stops with it reported
-  uncommitted, to be reviewed and committed before building on (assumed 2026-12-14, not confirmed;
+  uncommitted, to be reviewed and committed before building on (confirmed by the maintainer 2026-12-14;
   docs/assumptions/gate-speed.md, review finding review-loop#3). A batch repair's assumptions name the
   task they belong to and are listed under its proposal (the batch's first task when they name none).
 - **Who pushes** (docs/proposals/gate-speed.md §3.6; decision
@@ -202,10 +208,10 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   commit and push" agent and agent; and when either is not `user` or `agent`, or `pushDefault` not a
   boolean. With a "Git" section stating no policy or more than one (the template before bootstrap),
   there is nothing to compare. With no `commits` setting nothing fails; a stated policy that lets agents
-  commit is then a warning, since the tools read user and user (assumed 2026-12-14, not confirmed;
+  commit is then a warning, since the tools read user and user (confirmed by the maintainer 2026-12-14;
   docs/assumptions/gate-speed.md, review finding gate#1). Bootstrap batch 3 question 1 writes both
   settings with the policy; with agents pushing it asks whether they may push the default branch
-  (recommended no) and writes `pushDefault` from the answer (assumed 2026-12-14, not confirmed;
+  (recommended no) and writes `pushDefault` from the answer (confirmed by the maintainer 2026-12-14;
   docs/assumptions/gate-speed.md, review finding method#1). `discipline build push` pushes the current branch to the remote branch it
   tracks (`git push <remote> refs/heads/<branch>:<upstream>`, never `--force`, no terminal prompt);
   it refuses (exit 2, nothing pushed) a detached HEAD, a branch without an upstream on a remote
@@ -213,7 +219,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   or the one it tracks is the default: `origin/HEAD`, else `main` or `master`, and the remote's own
   `HEAD`) unless `pushDefault` is true; a push git rejects is reported the same way. When `push` is
   `agent`, the build loop runs it after each successful commit; a failed push is reported, stops the
-  loop, and the commit stays. Conventions built (assumed 2026-12-14, not confirmed;
+  loop, and the commit stays. Conventions built (confirmed by the maintainer 2026-12-14;
   docs/assumptions/gate-speed.md, task gate-speed/07): `discipline check` compares `commits.by` as
   well as `commits.push`; a branch tracking the default branch under another name counts as the
   default branch; a `WORKING.md` stating more than one policy is not compared.
@@ -225,15 +231,14 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   anything new: the review loop over their recorded units (the units of their pending pairs when none
   are recorded), then, when agents commit, `discipline build commit <ids> --reviewed` (the batch repair
   when its gate fails) and `discipline build push` when agents push; then it plans again. A review that
-  doesn't complete stops the loop with nothing built, saying why. Conventions built (assumed 2026-12-14,
-  not confirmed; docs/assumptions/gate-speed.md, task gate-speed/08): a task still pending after this
+  doesn't complete stops the loop with nothing built, saying why. Conventions built (confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md, task gate-speed/08): a task still pending after this
   run reviewed it stops the loop (named in `reviewPending` of the result) rather than being reviewed
   again, and the stop names `discipline review requeue` for its pending pairs (they may have been
   reviewed before the task was marked built, so the review loop finds them current); with the review
   off (`review: false`) they are left as they are; they don't count towards the task limit. A task whose
   units a live review run holds (`reviewing`) is left to that run for the round, and the loop builds on;
   when the loop stops in a round that held any, the result names them in `reviewHeld` and the stop says
-  which review run each awaits (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a47).
+  which review run each awaits (confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md#a47).
 - **New files and units.json** (docs/proposals/gate-speed.md §3.7): `discipline tasks built --strict`
   accepts a change to `.claude/review/units.json` outside the task's paths when it only adds paths
   covering files the task added (files absent from its base): a path or glob added to an existing
@@ -241,7 +246,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   file of the repository. Any other change (a unit removed, renamed or reordered, a path removed, a
   unit's lenses, exclude or context changed, another setting changed, a path also matching a file the
   task didn't add) still needs the task to own the file, and the refusal says which change it was. A
-  task that owns it may change it as before. Conventions built (assumed 2026-12-14, not confirmed;
+  task that owns it may change it as before. Conventions built (confirmed by the maintainer 2026-12-14;
   docs/assumptions/gate-speed.md, task gate-speed/09): a new unit may set only `id`, `include` and
   `lenses` (no `exclude` or `context`), and its `lenses` must be every lens units.json lists; an added
   path may not move a new file out of the unit that covered it at the task's base; a path matching none of the task's new files, and a rewrite
@@ -268,7 +273,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   fails) about commits since `commits.since` (merges aside) without one, as for commits without task
   trailers; `discipline trace` shows each commit's line, or that it has none; `discipline retro` counts
   commits by it (the `verified` signal) and `discipline report` draws the share verified. Conventions
-  built (assumed 2026-12-14, not confirmed; task gate-speed/11: docs/assumptions/gate-speed.md#a63 to
+  built (confirmed by the maintainer 2026-12-14; task gate-speed/11: docs/assumptions/gate-speed.md#a63 to
   docs/assumptions/gate-speed.md#a69): with
   `--none` while the records show checks ran on the tree, `stamp` names the checks and says on standard
   error that the reason was not used; `stamp` reads the working tree (what the gate ran on), not the
@@ -296,7 +301,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   (`{passed, command, seconds, timeout, timedOut}`, null when none ran); `discipline build plan`
   passes it to the build loop as `settings.smoke`, whose builder and batch-repair prompts name it.
   Bootstrap asks for it (batch 2 question 7b) only for products with something to run, and
-  /discipline:stack gives examples. Conventions built (assumed 2026-12-14, not confirmed;
+  /discipline:stack gives examples. Conventions built (confirmed by the maintainer 2026-12-14;
   docs/assumptions/gate-speed.md, task gate-speed/12): `smoke.timeout` is read from the object form, a
   plain string taking the default; a smoke pass is never reused (the product is started and checked
   again at the commit, unlike the gate's cached pass); `tasks built` runs it only with `--strict` (and
@@ -316,7 +321,7 @@ data points than its minimum: its ratios are null) or `ok`. Trends are ISO weeks
 `--since` keeps what happened on or after that day (UTC); coverage is always as of now. Rework counts
 lines a commit without a `Task:` trailer changed or deleted that a task's commit wrote at most
 `retro.reworkDays` days before (`.claude/review/project.json`, default 14). Conventions built
-(assumed 2026-12-08, not confirmed; docs/assumptions/feedback-loop.md#a11; docs/assumptions/feedback-loop.md#a12; docs/assumptions/feedback-loop.md#a13; docs/assumptions/feedback-loop.md#a14; docs/assumptions/feedback-loop.md#a15; docs/assumptions/feedback-loop.md#a16; docs/assumptions/feedback-loop.md#a17):
+(confirmed by the maintainer 2026-12-14; docs/assumptions/feedback-loop.md#a11; docs/assumptions/feedback-loop.md#a12; docs/assumptions/feedback-loop.md#a13; docs/assumptions/feedback-loop.md#a14; docs/assumptions/feedback-loop.md#a15; docs/assumptions/feedback-loop.md#a16; docs/assumptions/feedback-loop.md#a17):
 rework leaves out files under
 `docs/`, `.agents/` and `.claude/review/`, where people answer and record rather than rework; a
 finding rejected with a reason starting `fixer:` is rejected by the fixer, any other rejection counts as
@@ -329,7 +334,7 @@ docs/decisions/2026-12-14-gate-speed-answers-reviewers-always-know-why-code-chan
   per ISO week, and the trend: the median of the later half of those runs over the earlier half's. It
   needs 6 passing runs; at 1.25 or more it is growing, and says to act (run only the affected checks
   while building, make the gate faster). Affected-only runs are shown apart. (The 6 runs and the 1.25
-  ratio: assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a6.)
+  ratio: confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md#a6.)
 - **`quality`, first-time quality per batch size:** for each batch size (the number of tasks one
   `build commit` gate committed; 1 without one), the share of tasks whose first verification gate
   passed, confirmed findings per task (fixed, or rejected by the fixer; counted for the task built
@@ -337,8 +342,8 @@ docs/decisions/2026-12-14-gate-speed-answers-reviewers-always-know-why-code-chan
   reworked lines per task. A size's ratios need 3 tasks (its batch share 3 batches). It proposes a
   smaller batch when the current size is worse than one task at a time, and a larger one only after 10
   batches at the current size, none worse (the decision above); otherwise it says how far it is.
-  "Worse" is a share 0.1 lower, or findings or reworked lines per task 25% and 0.5 higher (assumed
-  2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a7; which task a finding counts against:
+  "Worse" is a share 0.1 lower, or findings or reworked lines per task 25% and 0.5 higher (confirmed by the maintainer
+  2026-12-14; docs/assumptions/gate-speed.md#a7; which task a finding counts against:
   #a8; a task's batch size and larger batches at size 1: #a9).
 
 `discipline report` draws the gate time as a line over weeks, and first-time quality as bars by batch
@@ -350,7 +355,7 @@ One signal reads the commits' `Verified:` lines (docs/proposals/gate-speed.md §
   share verified (over all of them, from 5 commits), the commits per line as written, the checks named,
   the reasons given with `none`, and the counts per ISO week. The report draws the counts and the share
   as bars, the commits per line, and the weeks as lines. (The first stamped commit as the start and the
-  5 commits: assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md, task gate-speed/11.)
+  5 commits: confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md, task gate-speed/11.)
 
 **The visual report: `discipline report [--since YYYY-MM-DD] [--out PATH]`** (docs/proposals/feedback-loop.md
 §3; `plugins/discipline/src/discipline/report.py`): the same data as `discipline retro --json`, written
@@ -380,7 +385,7 @@ project's own files (review context, overlays, project lenses and the profile's 
 loosens the fixed rules: the gate rule, tests for everything, the bar for blocking questions. A lesson
 that would hold in any project is drafted in the proposal as an issue text for the maintainers; the
 skill never sends it. Conventions built
-(assumed 2026-12-08, not confirmed; docs/assumptions/feedback-loop.md#a22; docs/assumptions/feedback-loop.md#a23; docs/assumptions/feedback-loop.md#a24; docs/assumptions/feedback-loop.md#a25; docs/assumptions/feedback-loop.md#a26; docs/assumptions/feedback-loop.md#a27):
+(confirmed by the maintainer 2026-12-14; docs/assumptions/feedback-loop.md#a22; docs/assumptions/feedback-loop.md#a23; docs/assumptions/feedback-loop.md#a24; docs/assumptions/feedback-loop.md#a25; docs/assumptions/feedback-loop.md#a26; docs/assumptions/feedback-loop.md#a27):
 no signal worth acting on means no proposal; an unanswered earlier retro proposal is updated rather
 than a second one written; the period is since the last retro proposal's date; signals with too little
 data drive no change; the model may invoke the skill; what is worth acting on is judged from the
@@ -412,7 +417,7 @@ of the plugin's, without forking it. `<name>` is a lens (built-in, or one of the
   `.agents/WORKING.md` and `.agents/ENGINEERING.md`; an overlay of the `working` or `engineering` skill
   only adds to that skill's procedure.
 Conventions built
-(assumed 2026-12-08, not confirmed; docs/assumptions/feedback-loop.md#a28; docs/assumptions/feedback-loop.md#a29; docs/assumptions/feedback-loop.md#a30; docs/assumptions/feedback-loop.md#a31):
+(confirmed by the maintainer 2026-12-14; docs/assumptions/feedback-loop.md#a28; docs/assumptions/feedback-loop.md#a29; docs/assumptions/feedback-loop.md#a30; docs/assumptions/feedback-loop.md#a31):
 where the builder overlay enters the brief, the line under the heading, which names are valid and which
 files count, and how overlays and `.agents/WORKING.md` divide the work.
 
@@ -501,7 +506,7 @@ it; a change to them applies from the next change.
   loop's prompts carry it, and tell reviewers that a check made weaker, or bent to let the change pass,
   is a finding.
 
-Conventions built (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md, task
+Conventions built (confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md, task
 gate-speed/10): `build commit` keeps the working tree's gate; units.json, the profile or project.json
 absent or unreadable at the base means the working tree's (there was nothing earlier to judge by), and a
 `gate` absent at the base (or still the template's placeholder) means the working tree's, while an
@@ -535,7 +540,7 @@ docs/decisions/2026-12-14-a-commit-sets-aside-the-work-of-tasks-waiting-for-a-pe
   runs on exactly what is committed.
 
 Conventions built (task gate-speed/13): records under `docs/` of a waiting task go in with other
-commits (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a78); what needs approving
+commits (confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md#a78); what needs approving
 again (#a79); approving needs no review first (#a80); a person's own commit with the task's `Task:`
 trailer ends the wait (#a81); a waiting task keeps its paths claimed (#a82); when the gate or the smoke
 command fails at the commit of approved tasks, nothing is repaired and the loop stops for a person
