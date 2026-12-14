@@ -32,7 +32,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import ai_evals, plugin, review, spec_rules
+from . import ai_evals, frontmatter, plugin, review, spec_rules
 
 ROOT = review.ROOT
 PROFILE = ROOT / ".agents" / "profile.json"
@@ -126,15 +126,37 @@ def custom(profile: dict) -> dict[str, dict]:
     return entries if isinstance(entries, dict) else {}
 
 
-def checklist_path(lens: str, profile: dict | None = None) -> Path:
-    """The checklist file of a lens: the plugin's for a built-in lens, the repository's for a custom one."""
+def checklist_path(lens: str, profile: dict | None = None, where: str = "") -> Path:
+    """The checklist file of a lens: the plugin's for a built-in lens, the repository's (as `profile`, the
+    working tree's profile by default, names it) for a custom one. ProfileError for a lens `profile` doesn't
+    know; `where` says which checks were asked, in that message."""
     if lens in CATALOGUE:
         return plugin.agent_file(CATALOGUE[lens])
     own = custom(project_profile() if profile is None else profile)
     entry = own.get(lens)
     if not isinstance(entry, dict) or not isinstance(entry.get("checklist"), str):
-        raise ProfileError(f"unknown lens {lens} (one of {', '.join([*CATALOGUE, *own])})")
+        raise ProfileError(f"unknown lens {lens}{where} (one of {', '.join([*CATALOGUE, *own])})")
     return ROOT / entry["checklist"]
+
+
+def checklist_text(lens: str, tree: str = "") -> str:
+    """The checklist of a lens as the checks of the git tree `tree` have it (the working tree's when ""):
+    the plugin's for a built-in lens (the plugin isn't the project's to change); for a project lens, the
+    file the profile in `tree` names (`checklist_path`), as `tree` has it (the working tree's profile when
+    `tree` has none: `review.config_at`). ProfileError when the lens isn't known there or its checklist is
+    missing."""
+    profile = review.config_at(tree, review.PROFILE_REL) if tree else project_profile()
+    path = checklist_path(lens, profile, f" in the checks of {tree[:12]} (from before the change)" if tree else "")
+    if lens in CATALOGUE:
+        if not path.is_file():
+            raise ProfileError(f"the checklist of lens {lens} is missing: {path}")
+        return plugin.body(path)
+    rel = path.relative_to(ROOT).as_posix()
+    text = review.read_at(tree, rel)
+    if text is None:
+        where = f" in {tree[:12]} (the checks from before the change)" if tree else ""
+        raise ProfileError(f"the checklist of lens {lens} is missing{where}: {rel}")
+    return frontmatter.strip(text).lstrip("\n")
 
 
 def second_opinion(profile: dict) -> list[str]:

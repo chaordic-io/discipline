@@ -2,9 +2,9 @@
 
     discipline init [DIR]             set a repository up from the templates (never overwrites)
     discipline check                  the gate checks (problems fail, warnings don't)
-    discipline review <command>       review-loop bookkeeping: plan, show, context, checklist, diff,
-                                      touched, record, mark, baseline, requeue, status, evidence,
-                                      open, questions, answer, quota
+    discipline review <command>       review-loop bookkeeping: plan, show, context, checklist,
+                                      specifics, diff, touched, record, mark, baseline, requeue,
+                                      status, evidence, open, questions, answer, quota
     discipline lenses <show|apply|check|new>
                                       the review lenses the project profile selects; new adds
                                       the project's own lens

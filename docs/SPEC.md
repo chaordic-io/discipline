@@ -379,7 +379,7 @@ Only the unit's own files count, not a lens's context files. Bounded: the 10 mos
 10 most recent such commits (of the last 200 that touched the unit), with a line saying how many older
 ones are left out; briefs and commit messages cut at 60 lines. When nothing is known the text output is
 empty and the command succeeds; `--json` always prints the same keys (`unit`, `reviewed`, `since`,
-`tasks`, `moreTasks`, `commits`, `moreCommits`, `uncommitted`, `proposals`). An unknown unit exits non-zero.
+`tasks`, `moreTasks`, `commits`, `moreCommits`, `uncommitted`, `proposals`, `checksEdited`: §6.3). An unknown unit exits non-zero.
 
 **In the review loop** (`workflows/review-loop.js`): `discipline review plan` adds the text to each
 selected unit as `why` (a record that can't be read puts the reason there instead of failing the plan).
@@ -391,6 +391,51 @@ change in behaviour that nothing on record explains is worth a finding, said onl
 files changed since its last review: a unit due only because a lens, a checklist or a context file
 changed (or reviewed in full with no change on record) is said to be so, with no such invitation. The
 delta reviewer gets the context of the units whose findings the fixer was given.
+
+### 6.3 The checks come from before the change
+
+"If a change can modify the check that judges it, the check is broken" (docs/proposals/gate-speed.md
+§3.8, build step 10; `plugins/discipline/src/discipline/review.py`, "the checks come from before the
+change"). A change is judged by discipline's review configuration and gate commands as they were before
+it; a change to them applies from the next change.
+
+- **The checks:** the units' `lenses` and `context` in `.claude/review/units.json`, the settings of
+  `.agents/profile.json` that decide its lenses (kinds, interfaces, languages, performance, ai,
+  `customLenses`, `overrides`), project lens checklists (built-in checklists come from the plugin and are
+  not affected), lens overlays in `.agents/overlays/`, `.agents/review-context.md`, and `gate`,
+  `affectedGate` and `smoke` in `.claude/review/project.json`. A unit's own new paths still count for
+  coverage. The project's own test code is not a check: tasks add tests by design.
+- **The base** of a unit: the base of an unfinished task covering it (building, or built and not yet
+  reviewed; its recorded units and those its paths cover; the one that started first); else the tree the
+  unit was last reviewed at (`trees.jsonl`); else (never reviewed, or that tree is gone) HEAD; the working
+  tree before the first commit. The base applies while the unit has a (unit, lens) pair not yet reviewed
+  under its lenses and lens context; once all are, the working tree's checks apply, so a lens a change
+  adds is due next and a unit never waits on checks nothing judges it by.
+- **Verifying a task:** `discipline tasks built` runs the gate commands of the task's base: a task that
+  edits `gate` or `affectedGate` is verified by the old ones. `discipline build commit` runs the working
+  tree's gate.
+- **Reviewing:** `discipline review plan` reviews each unit under the lenses and lens context of its
+  base, saves them with the base in `run.json` for `mark`, `diff` and `touched`, gives each selected unit
+  its `checksBase` and `checksEdited`, and gives the fixer the gate commands of the base of the task that
+  started first among the selected units' tasks. `discipline review checklist <lens> --unit <unit>`
+  prints the checklist and the overlay from the unit's base, and `discipline review specifics [--unit
+  <unit> ...]` prints `.agents/review-context.md` from there (each distinct text once, with its units);
+  without `--unit`, both read the working tree. The review loop's reviewers and delta reviewer read them
+  through these commands.
+- **Telling reviewers:** `discipline review context <unit>` (§6.2) adds "This change edits the checks
+  themselves: <files>" when a check of that unit differs between its base and the working tree (its own
+  entry in units.json, not paths only added; the profile's lens settings; the checklists and overlays of
+  its lenses; the review context; the gate commands); `--json` gives them as `checksEdited`. The review
+  loop's prompts carry it, and tell reviewers that a check made weaker, or bent to let the change pass,
+  is a finding.
+
+Conventions built (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md, task
+gate-speed/10): `build commit` keeps the working tree's gate; units.json, the profile or project.json
+absent or unreadable at the base means the working tree's (there was nothing earlier to judge by), and a
+`gate` absent at the base (or still the template's placeholder) means the working tree's, while an
+`affectedGate` or `smoke` absent there is absent; overlays, the review context and project checklists
+absent at the base add nothing (a project checklist the base's profile names but lacks is an error); a
+unit absent at the base keeps those of its lenses that units.json there lists.
 
 ## 7. Phases
 

@@ -352,7 +352,8 @@ def _since_review(commits_in: list[dict], changed: set[str], reviewed: dict[str,
     return out
 
 
-def review_context(unit_id: str, all_tasks: list[tasks.Task] | None = None, now: str = "") -> dict:
+def review_context(unit_id: str, all_tasks: list[tasks.Task] | None = None, now: str = "",
+                   checks_edited: list[str] | None = None) -> dict:
     """Why the unit changed since its last review (docs/proposals/gate-speed.md §3.5): the tasks built into
     it since then, the commits that changed its files where no such task did, its uncommitted changes, and
     for a never-reviewed unit the proposals whose tasks own its paths. Read-only but for the snapshot tree
@@ -363,7 +364,10 @@ def review_context(unit_id: str, all_tasks: list[tasks.Task] | None = None, now:
     content of a changed file is what the task built, and a commit when it changed a file after the
     review. A file is explained by a task only while it still holds what the task built (a later hand
     edit is listed); a task with no recorded trees falls back to its owned paths. When that tree is gone,
-    the commits and tasks dated after the review are used."""
+    the commits and tasks dated after the review are used.
+
+    `checksEdited` lists the checks the unit's change edits (`review.checks_edited` against the tree its
+    checks come from: `checks_edited` when the caller worked it out), which judge it as they were before."""
     unit = next((u for u in review.UNITS["units"] if u["id"] == unit_id), None)
     if unit is None:
         raise KeyError(unit_id)
@@ -443,9 +447,11 @@ def review_context(unit_id: str, all_tasks: list[tasks.Task] | None = None, now:
             if unit_id in t.units or unit_id in tasks.units_of(t.owns):
                 seen.append(t.proposal)
         proposals_out = [_proposal_ref(p) for p in seen[:CONTEXT_MAX]]
+    if checks_edited is None:
+        checks_edited = review.checks_edited(review.unit_checks_base(unit_id), unit_id)
     return {"unit": unit_id, "reviewed": bool(since), "since": since, "tasks": task_rows,
             "moreTasks": len(built) - len(shown), "commits": commits_out, "moreCommits": more_commits,
-            "uncommitted": uncommitted, "proposals": proposals_out}
+            "uncommitted": uncommitted, "proposals": proposals_out, "checksEdited": list(checks_edited)}
 
 
 def _when(ms: int) -> str:
@@ -458,7 +464,8 @@ def _indent(text: str) -> list[str]:
 
 def context_markdown(ctx: dict) -> str:
     """The context as the reviewers read it under "Why this changed"; "" when nothing is known."""
-    if not (ctx["tasks"] or ctx["commits"] or ctx["uncommitted"] or ctx["proposals"]):
+    edited = ctx.get("checksEdited") or []
+    if not (ctx["tasks"] or ctx["commits"] or ctx["uncommitted"] or ctx["proposals"] or edited):
         return ""
     out = [f"Changes to unit {ctx['unit']} since its last review ({_when(ctx['since'])}):" if ctx["reviewed"]
            else f"Unit {ctx['unit']} has never been reviewed."]
@@ -490,6 +497,11 @@ def context_markdown(ctx: dict) -> str:
         out += ["", "Uncommitted changes, no reason recorded: " + ", ".join(ctx["uncommitted"])]
     if ctx["proposals"]:
         out += ["", "Proposals whose tasks own its paths:"] + [f"- {p['title'] or '(missing)'} ({p['path']})" for p in ctx["proposals"]]
+    if edited:
+        out += ["", f"This change edits the checks themselves: {', '.join(edited)}. It is judged by them as they "
+                "were before it (`discipline review checklist <lens> --unit <unit>` and `discipline review specifics "
+                "--unit <unit>` print those); the edited ones apply from the next change. A check made weaker, or "
+                "bent to let this change pass, is worth a finding."]
     return "\n".join(out) + "\n"
 
 

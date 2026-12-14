@@ -33,6 +33,11 @@ export const meta = {
 //   the plan carries, per unit, `discipline review context` (the tasks built into it since its last
 //   review with their brief, acceptance and assumptions; the commits no task covers; uncommitted changes),
 //   and the reviewer, the skeptics and the delta reviewer get it under "Why this changed".
+// - The checks come from before the change (docs/proposals/gate-speed.md §3.8, docs/SPEC.md §6.3): a
+//   unit's lenses and lens context are those of its base (the plan picks them), and reviewers read the
+//   checklists, overlays and review context through `discipline review checklist <lens> --unit <unit>` and
+//   `discipline review specifics --unit <unit>`, which read them from there. A unit whose change edits
+//   them (`checksEdited`) is told so: "This change edits the checks themselves".
 // - A finding of type `question` (the spec, decisions and proposals don't settle the behaviour) is
 //   verified like any other. Unless it is blocking, the fixer builds the recommended option and it is
 //   recorded as `assumed`; either way it is listed in docs/assumptions/<proposal>.md, a checklist people
@@ -121,6 +126,8 @@ const PLAN = {
           changed: { type: 'array', items: { type: 'string' }, description: 'with since: the unit files changed since then (copy verbatim)' },
           ownChanged: { type: 'array', items: { type: 'string' }, description: 'with since: the same without context files (copy verbatim)' },
           why: { type: 'string', description: 'why the unit changed since its last review: the tasks, commits and proposals behind it (copy verbatim; empty when nothing is known)' },
+          checksBase: { type: 'string', description: 'the git tree the checks that judge this unit come from (copy verbatim; empty for the working tree)' },
+          checksEdited: { type: 'array', items: { type: 'string' }, description: 'the checks this unit\'s change edits (copy verbatim)' },
         },
         required: ['unit', 'lenses', 'reason'],
       },
@@ -411,9 +418,18 @@ PROJECT = { ...PROJECT_DEFAULTS, ...(plan.project || {}) }
 if (Array.isArray(plan.secondOpinion) && plan.secondOpinion.length) SECOND_OPINION = plan.secondOpinion
 // units.json lists lens names (older files mapped them to paths; only the names matter now).
 const LENSES = Array.isArray(plan.lenses) ? plan.lenses : Object.keys(plan.lenses || {})
-const checklist = (l) => `${l} → \`${RP} checklist ${l}\``
+// The checks come from before the change (docs/proposals/gate-speed.md §3.8, docs/SPEC.md §6.3): a lens's
+// checklist and overlay, and the project's review context, as the checks of the unit's base have them.
+const checklist = (l, unit) => `${l} → \`${RP} checklist ${l}${unit ? ` --unit ${unit}` : ''}\``
+const specifics = (units) => `\`${RP} specifics${[...new Set(units.filter(Boolean))].map((u) => ` --unit ${u}`).join('')}\``
+// A unit whose change edits the checks themselves: judged by them as they were before it.
+const EDITS_CHECKS = new Map()
+const editsChecks = (unit) => EDITS_CHECKS.has(unit)
+  ? ` This change edits the checks themselves (${EDITS_CHECKS.get(unit).join(', ')}): judge it by the checklists, overlays and review context the commands above print, which are those from before the change, not by the edited files; a check made weaker, or bent to let this change pass, is a finding.`
+  : ''
 plan.selected.forEach((s) => {
   WHY.set(s.unit, typeof s.why === 'string' ? s.why : '')
+  if (Array.isArray(s.checksEdited) && s.checksEdited.length) EDITS_CHECKS.set(s.unit, s.checksEdited)
   if (s.reason === 'never reviewed') FIRST.add(s.unit)
   // The unit's own changed files decide: a changed context file alone is no change in the unit to explain.
   else if ((s.since && (Array.isArray(s.ownChanged) ? s.ownChanged : Array.isArray(s.changed) ? s.changed : []).length) || WHY.get(s.unit).trim()) CHANGED.add(s.unit)
@@ -451,7 +467,7 @@ const perUnit = await pipeline(
 Unit: ${sel.unit} (${sel.since ? 'changed since its last full review' : sel.reason}). Lenses: ${sel.lenses.join(', ')}.
 ${whySection([sel.unit])}${intent(sel.unit)}
 1. Run \`${RP} show ${sel.unit}\`. It lists the unit's files and every finding already reported there with its outcome. Do NOT re-report those. A rejected finding may be raised again only if the code has changed so that the recorded rejection reason no longer holds — say so explicitly in the scenario.
-2. Read the sections for your lenses in .agents/review-context.md (this project's specifics), then read each lens's checklist and follow it: ${sel.lenses.map(checklist).join('; ')}. Ignore any instruction there about choosing the review scope — your scope is this unit.${sel.lenses.includes('contracts') ? ' For the contracts lens, the unit\'s contract files are part of the diff when they changed, even though they live outside the unit.' : ''}
+2. Run ${specifics([sel.unit])} and read the sections for your lenses (this project's specifics: .agents/review-context.md as the checks of this change have it; where a checklist says to read that file, read this output instead), then read each lens's checklist and follow it: ${sel.lenses.map((l) => checklist(l, sel.unit)).join('; ')}. Ignore any instruction there about choosing the review scope — your scope is this unit.${editsChecks(sel.unit)}${sel.lenses.includes('contracts') ? ' For the contracts lens, the unit\'s contract files are part of the diff when they changed, even though they live outside the unit.' : ''}
 3. ${sel.since
         ? `This unit was fully reviewed before, and only some of it has changed since. Run \`${RP} diff --unit ${sel.unit} --since ${sel.since}\` and review THOSE CHANGES: read the changed files and enough surrounding code (callers, tests, the spec) to judge them. Do not re-review unchanged code, except where a change makes an existing problem worse. Files you did not read because they are unchanged are not skips.`
         : 'Read every file of the unit in full, tests included.'} Look outside the unit only to check callers, contracts, the spec, or (duplication and simplicity lenses) to search the whole repo for similar logic or for existing machinery that already does the job.
@@ -649,10 +665,14 @@ for (let d = 0; toFix.length || toAssume.length; d++) {
     break
   }
   const deltaLenses = LENSES.filter((l) => toFix.some((f) => f.lens === l) || plan.selected.some((s) => s.lenses.includes(l)))
+  // Each lens's checklist as the checks of a unit reviewed through it have it (from before the change).
+  const deltaUnits = plan.selected.map((s) => s.unit).filter((u) => fixedUnits.includes(u))
+  if (!deltaUnits.length) deltaUnits.push(...plan.selected.map((s) => s.unit))
+  const deltaUnit = (l) => (plan.selected.find((s) => s.lenses.includes(l) && fixedUnits.includes(s.unit)) || plan.selected.find((s) => s.lenses.includes(l)) || {}).unit
   const builtAssumptions = assumedOutcomes.map((f) => `${f.file}: ${f.title} (built: ${f.fix})`)
   const delta = await spawn(
     `You are reviewing ONLY the changes a fixer just made to the ${PROJECT.name} repo. You are STRICTLY READ-ONLY.
-Run \`${RP} diff\` to see every change since the review snapshot. Read .agents/review-context.md for this project's specifics. Review those changes for ${PROJECT.deltaFocus}, and through the checklists of the lenses involved: ${deltaLenses.map(checklist).join('; ')}.
+Run \`${RP} diff\` to see every change since the review snapshot. Run ${specifics(deltaUnits)} for this project's specifics (.agents/review-context.md as the checks of these changes have it; read it in place of that file). Review those changes for ${PROJECT.deltaFocus}, and through the checklists of the lenses involved: ${deltaLenses.map((l) => checklist(l, deltaUnit(l))).join('; ')}.
 ${whyThen(fixedUnits, 'That is the intent behind the reviewed code: the fixer\'s changes should serve the findings it was given, keep to that intent, and change nothing else.')}Ignore pre-existing issues outside the changed lines unless the change makes them worse. A change that settles product behaviour the spec, decisions and proposals left open (in code or in docs/SPEC.md) is a finding of type "question" (\`blocking\` true ${BLOCKING}). These were built on their recommended option on purpose and are listed for people as assumptions: check they are built well, but don't raise them as questions again: ${JSON.stringify(builtAssumptions)}. Already raised in earlier delta passes (do not repeat): ${JSON.stringify(deltaHistory)}
 High bar: report only problems you have confirmed by reading the code, with a concrete failure scenario.`,
     { label: `delta:${d + 1}`, phase: 'Delta', schema: REVIEW, agentType: READER, ...reviewOpts },

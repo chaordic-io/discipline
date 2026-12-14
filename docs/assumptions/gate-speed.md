@@ -374,4 +374,47 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Other:
   <!-- review: {"file": "plugins/discipline/src/discipline/tasks.py", "lens": "security", "title": "A task that doesn't own units.json can pick which lenses review its own new code, including none", "unit": "records"} -->
 
+- [ ] **A56. Should `build commit` also run the gate command from before the change (the base of the batch's earliest task), or the working tree's gate?** — built (task gate-speed/10 · plugins/discipline/src/discipline/build.py commit (unchanged); docs/SPEC.md §6.3)
+  The brief names verification and review only. Four existing build and gate-cache tests pin the commit to the working tree's gate. Using the base at commit would also judge the fixer's later code changes by the old gate.
+  - [x] Keep the working tree's gate at commit; only `tasks built` (verification) and the review use the base's _(recommended, built)_
+  - [ ] Use the base of the task that started first in the batch at commit too
+  - [ ] Other:
+
+- [ ] **A57. What happens when units.json, the profile or project.json (or the `gate` key) is absent at the base?** — built (task gate-speed/10 · review.config_at, review.gate_settings_from, lenses.checklist_text; docs/SPEC.md §6.3)
+  Otherwise the task that first sets up the gate could never be verified. An affected gate absent at the base falls back to the full gate, which is the safe direction.
+  - [x] Use the working tree's, since nothing earlier judged anything; but an `affectedGate` or `smoke` absent at the base stays absent _(recommended, built)_
+  - [ ] Refuse: the task can't be verified or reviewed until the configuration exists in a base
+  - [ ] Other:
+
+- [ ] **A58. Which lenses does a unit get when it doesn't exist at the base (added by the change)?** — built (task gate-speed/10 · review.unit_at)
+  Task 09 lets a task that doesn't own units.json add a unit only if it has every lens. A task that owns units.json could otherwise pick a new lens for its own code.
+  - [x] Its own lenses, limited to those the base's units.json lists; a lens new in the change applies from the next review _(recommended, built)_
+  - [ ] Every lens the base's units.json lists
+  - [ ] Its own lenses as written
+  - [ ] Other:
+
+- [ ] **A59. Which edits make `review context` say "This change edits the checks themselves" for a unit?** — built (task gate-speed/10 · review.checks_edited; trace.context_markdown)
+  A unit shouldn't be told its checks changed because another unit's lenses did.
+  - [x] Only the unit's own checks: its entry in units.json (not paths added only for coverage), the profile's lens settings, the checklists and overlays of its lenses, the review context, and the gate commands _(recommended, built)_
+  - [ ] Any check file that differs anywhere
+  - [ ] Other:
+
+- [ ] **A60. When does a unit stop being judged by its base's checks?** — built (task gate-speed/10 · review.review_units; decision docs/decisions/2026-12-14-a-unit-is-judged-by-the-checks-of-its-base-until-its-change-.md)
+  Taken literally, the rule deadlocks: a unit whose only change is to its checks has nothing stale under its base, so it is never reviewed again and its base never moves.
+  - [x] Once every pair under the base's lenses and context has been reviewed; after that the working tree's checks apply, so a lens the change adds is due next (reviewed in full) _(recommended, built)_
+  - [ ] Always the base until the task is done or the unit is marked
+  - [ ] Other:
+
+- [ ] **A61. Which tree do the fixer's gate commands in `review plan` come from?** — built (task gate-speed/10 · review.plan_gate_base)
+  The plan has a single `project` for the whole run. The brief ties the gate commands to tasks.
+  - [x] The base of the unfinished task that started first among the selected units' tasks; the working tree's when no task covers them _(recommended, built)_
+  - [ ] The oldest base among all selected units, including ones changed by hand outside a task
+  - [ ] Other:
+
+- [ ] **A62. How do reviewers read `.agents/review-context.md` from the base?** — built (task gate-speed/10 · review.cmd_specifics; workflows/review-loop.js; README command table)
+  The plugin's lens checklists (agents/, outside this task) still say to read the file, so the prompt tells reviewers to use the command's output instead.
+  - [x] A new command, `discipline review specifics [--unit U ...]`, and prompts that tell reviewers to use its output in place of the file _(recommended, built)_
+  - [ ] Prompts that tell reviewers to run `git show <tree>:.agents/review-context.md`
+  - [ ] Other:
+
 ## Settled

@@ -298,6 +298,13 @@ class BuildTimeVerificationTest(unittest.TestCase):
         project["gate"] = command
         path.write_text(json.dumps(project))
 
+    def start_with_gate(self, command: str) -> None:
+        """The task started again with `command` as the gate: the gate that judges a task is the one of its
+        base, not one it sets itself (docs/proposals/gate-speed.md §3.8, docs/SPEC.md §6.3)."""
+        self.gate(command)
+        self.repo.ok("tasks", "set", "invoicing/01", "ready")
+        self.repo.ok("tasks", "start", "invoicing/01")
+
     def built(self, *extra: str):
         return self.repo.run("tasks", "built", "invoicing/01", *extra)
 
@@ -329,16 +336,18 @@ class BuildTimeVerificationTest(unittest.TestCase):
         self.assertIn("acceptance test tests/test_numbers.py didn't change with the task", self.built().stderr)
 
     def test_a_failing_gate_keeps_the_task_building_and_shows_why(self):
+        # The gate is set before the task starts, and the code is fixed rather than the gate: a gate the
+        # task edits judges only the next task (docs/proposals/gate-speed.md §3.8, docs/SPEC.md §6.3).
         r = self.repo
+        self.start_with_gate("`test -e src/billing/fixed.py || { echo 'lint: 3 problems'; exit 1; }`")  # backticks from prose are dropped
         r.write("src/billing/numbers.py", "seq = 1\n")
         r.write("tests/test_numbers.py", "def test_seq(): pass\n")
-        self.gate("echo 'lint: 3 problems' && exit 1")
         out = self.built()
         self.assertEqual(out.returncode, 2)
-        self.assertIn("the gate (`echo 'lint: 3 problems' && exit 1`) fails", out.stderr)
+        self.assertIn("the gate (`test -e src/billing/fixed.py || { echo 'lint: 3 problems'; exit 1; }`) fails", out.stderr)
         self.assertIn("lint: 3 problems", out.stderr)
         self.assertEqual(self.status(), "building")
-        self.gate("`true`")  # backticks from prose are dropped
+        r.write("src/billing/fixed.py", "ok = 1\n")
         self.assertEqual(self.built().returncode, 0)
 
     def gates(self) -> list[dict]:
@@ -350,11 +359,11 @@ class BuildTimeVerificationTest(unittest.TestCase):
         """docs/proposals/gate-speed.md §3.1: {kind: gate, started, seconds, passed, scope, tree}, a line of
         its own (append-only, union-merge safe), failing runs included."""
         r = self.repo
+        self.start_with_gate("sleep 0.3; test -e src/billing/fixed.py")  # the gate from before the task (§3.8)
         r.write("src/billing/numbers.py", "seq = 1\n")
         r.write("tests/test_numbers.py", "def test_seq(): pass\n")
-        self.gate("sleep 0.3; exit 1")
         self.assertEqual(self.built().returncode, 2)
-        self.gate("sleep 0.3")
+        r.write("src/billing/fixed.py", "ok = 1\n")
         self.assertEqual(self.built().returncode, 0)
         failed, passed = self.gates()
         self.assertEqual(set(passed), {"kind", "started", "seconds", "passed", "scope", "tree", "tasks", "step"})
@@ -390,8 +399,8 @@ class BuildTimeVerificationTest(unittest.TestCase):
 
     def test_no_gate_command_is_an_error_not_a_pass(self):
         r = self.repo
+        self.start_with_gate("")  # none before the task, and none in it (§3.8: the gate comes from the base)
         r.write("tests/test_numbers.py", "def test_seq(): pass\n")
-        self.gate("")
         self.assertIn("no gate command", self.built().stderr)
 
     def test_waiving_tests_needs_a_reason_and_is_recorded(self):

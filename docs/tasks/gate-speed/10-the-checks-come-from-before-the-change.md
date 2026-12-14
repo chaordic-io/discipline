@@ -1,13 +1,19 @@
 ---
 title: The checks come from before the change
 proposal: docs/proposals/gate-speed.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/skills/, README.md, plugins/discipline/src/discipline/review.py, plugins/discipline/src/discipline/overlays.py, plugins/discipline/src/discipline/lenses.py, plugins/discipline/src/discipline/tasks.py, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/trace.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/workflows/review-loop.js, plugins/discipline/workflows/build-loop.js, plugins/discipline/tests/test_checks_from_base.py, plugins/discipline/tests/test_review.py, plugins/discipline/tests/test_overlays.py, plugins/discipline/tests/test_tasks.py, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_review_context.py, plugins/discipline/tests/test_plugin.py, plugins/discipline/tests/run_workflow.js, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [gate-speed/09]  # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: []                     # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_checks_from_base.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-14T15:52:28.018Z'
+base: ce15bdeba00d65de06b1690b0e6bd466a5fcd80f
+built: '2026-12-14T16:17:46.280Z'
+built-tree: 65a63685a294741e8512e3fefb3db84102d3a11a
+units: [cli, feedback, method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -42,3 +48,14 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+docs/SPEC.md §6.3; decision docs/decisions/2026-12-14-a-unit-is-judged-by-the-checks-of-its-base-until-its-change-.md
+(the base applies while the unit has a pair unreviewed under it, then the working tree's, so a unit whose
+only change is to its checks never waits forever). New: `discipline review checklist <lens> --unit <unit>`,
+`discipline review specifics [--unit <unit> ...]`, `checksBase`/`checksEdited` in the plan and
+`checksEdited` in `review context --json`. Assumptions (listed by the build loop in
+docs/assumptions/gate-speed.md): `build commit` keeps the working tree's gate; configuration absent at
+the base means the working tree's (a missing `gate` too; `affectedGate` and `smoke` stay absent); a unit
+new in the change keeps only lenses the base lists; `checksEdited` is scoped to the unit's own checks.
+Three tests in tests/test_tasks.py now set the gate before the task starts (§6.3 makes a gate edited
+mid-task irrelevant to that task).

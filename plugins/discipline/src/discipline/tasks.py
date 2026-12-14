@@ -56,6 +56,8 @@ import json
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -662,16 +664,47 @@ DEFAULT_TEST_GLOBS = ["**/test_*", "**/*_test.*", "**/*.test.*", "**/*.spec.*", 
                       "**/test/**", "**/__tests__/**", "**/spec/**", "**/specs/**"]
 
 
+# The tree whose gate commands judge the change being verified or committed now (`checks_from`); "" for
+# the working tree's. A stack, so a nested use restores the outer one.
+_GATE_FROM: list[str] = []
+
+
+@contextmanager
+def checks_from(tree: str) -> Iterator[None]:
+    """While inside, `project()` gives `gate`, `affectedGate` and `smoke` as project.json in the git tree
+    `tree` has them (`review.gate_settings_from`): the gate that judges a change comes from before it
+    (docs/SPEC.md §6.3). `tree` "" (or one git doesn't have) changes nothing."""
+    _GATE_FROM.append(tree if tree and review.tree_exists(tree) else "")
+    try:
+        yield
+    finally:
+        _GATE_FROM.pop()
+
+
 def project() -> dict:
     """The project's settings (.claude/review/project.json), {} when there is none; TaskError when it is
-    hand-edited into something unreadable, which commands report rather than crash on."""
+    hand-edited into something unreadable, which commands report rather than crash on. Inside
+    `checks_from`, the gate commands come from that tree."""
     try:
         out = review.load(review.PROJECT_FILE, {})
     except (OSError, ValueError) as e:
         raise TaskError(f"invalid .claude/review/project.json: {e}") from e
     if not isinstance(out, dict):
         raise TaskError("invalid .claude/review/project.json: not a JSON object")
+    if _GATE_FROM and _GATE_FROM[-1]:
+        out = review.gate_settings_from(out, _GATE_FROM[-1])
     return out
+
+
+def checks_tasks(units: list[str] | None = None, all_tasks_: list[Task] | None = None) -> list[Task]:
+    """The unfinished tasks (building, or built and not yet reviewed) with a base git still has, first
+    started first; with `units`, only those covering one of them (their recorded units, or those their
+    paths cover). The first one's base is where the checks of their review come from."""
+    found = all_tasks() if all_tasks_ is None else all_tasks_
+    rows = ledger_rows()
+    out = [t for t in found if not t.error and t.base and (t.status == "building" or (t.status == "built" and not is_done(t, rows)))
+           and review.tree_exists(t.base) and (units is None or set(units) & {*t.units, *units_of(t.owns)})]
+    return sorted(out, key=lambda t: stamp_ms(t.started))
 
 
 def test_globs() -> list[str]:
@@ -923,7 +956,8 @@ def built(tid: str, strict: bool = False, no_tests: str = "", gate: bool = True,
     what it owns (`not_allowed`: docs/ and the branch work files aside, and no review state for its own
     units; for a task of a reopened batch, what its batch-mates own too: `may_own_of`), and the project's gate passes (not run again when it already passed on this code, unless
     `cache` is off: `gate.gate_run`); with `affected`, the affected gate over the files changed since the
-    task's base, in place of the full one (the full gate when the project has none). Returns the task,
+    task's base, in place of the full one (the full gate when the project has none). The gate commands
+    are those of the task's base (`checks_from`): a task that edits them is judged by the old ones. Returns the task,
     the files it changed outside what it owns (the records under docs/, .agents/ and .claude/review/
     aside) and the gate's run (None without `gate`). On a failed check the task stays building;
     TaskError says why."""
@@ -945,7 +979,9 @@ def built(tid: str, strict: bool = False, no_tests: str = "", gate: bool = True,
     if gate:
         from .gate import gate_run  # noqa: PLC0415 -- gate imports this module
         since = t.base if affected and t.base and review.tree_exists(t.base) else ""
-        run = gate_run("affected" if affected else "full", [t.id], "verify", now, cache, since)
+        # The gate commands that judge the task are those of its base: a change can't edit its own judge.
+        with checks_from(t.base):
+            run = gate_run("affected" if affected else "full", [t.id], "verify", now, cache, since)
         if not run.passed:
             what = "the affected gate" if run.scope == "affected" else "the gate"
             raise TaskError(f"{tid} isn't built yet: {what} (`{run.command}`) fails:\n{run.tail}")

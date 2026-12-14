@@ -6,7 +6,7 @@ skill, without forking the plugin. `discipline overlays [--json]` lists them.
 
 Where each one is read:
 - a lens: `discipline review checklist <lens>` prints the checklist, then the overlay under
-  "## This project";
+  "## This project" (with `--unit`, as the checks of that unit's change have it: from before the change);
 - `builder`: `discipline build plan` (the brief the workflow hands the builder) and `discipline build
   prepare` add it to the task file under the same heading;
 - a skill: the skill's last line tells the agent to read it and apply it on top.
@@ -54,17 +54,21 @@ def files(folder: Path | None = None) -> list[Path]:
     return sorted(p for p in folder.glob("*.md") if p.is_file()) if folder.is_dir() else []
 
 
-def text(name: str, folder: Path | None = None) -> str:
-    """The overlay's text without front matter, stripped; "" when there is none."""
+def text(name: str, folder: Path | None = None, tree: str = "") -> str:
+    """The overlay's text without front matter, stripped; "" when there is none. With `tree` (a git
+    tree), the overlay as that tree has it: the checks from before a change (`review.read_at`)."""
+    if tree:
+        found = review.read_at(tree, f"{review.OVERLAYS_REL}/{name}.md")
+        return frontmatter.strip(found).strip() if found is not None else ""
     path = (DIR if folder is None else folder) / f"{name}.md"
     if not path.is_file():
         return ""
     return frontmatter.strip(path.read_text(encoding="utf-8")).strip()
 
 
-def section(name: str, what: str, folder: Path | None = None) -> str:
+def section(name: str, what: str, folder: Path | None = None, tree: str = "") -> str:
     """The overlay as a section to append to `what` (e.g. "the checklist above"), or "" without one."""
-    body = text(name, folder)
+    body = text(name, folder, tree)
     if not body:
         return ""
     return (f"{HEADING}\n\nAdded by this project (`.agents/overlays/{name}.md`) to {what}. It only adds: "
@@ -72,9 +76,10 @@ def section(name: str, what: str, folder: Path | None = None) -> str:
             f"questions), the fixed rules win.\n\n{body}\n")
 
 
-def apply(base: str, name: str, what: str, folder: Path | None = None) -> str:
-    """`base` with the overlay `name` appended under "## This project" (unchanged without one)."""
-    extra = section(name, what, folder)
+def apply(base: str, name: str, what: str, folder: Path | None = None, tree: str = "") -> str:
+    """`base` with the overlay `name` appended under "## This project" (unchanged without one); with
+    `tree`, the overlay as that git tree has it."""
+    extra = section(name, what, folder, tree)
     return f"{base.rstrip()}\n\n{extra}" if extra else base
 
 

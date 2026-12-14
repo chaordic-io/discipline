@@ -15,6 +15,7 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 | 2026-12-14 | [Gate runs get their own line in the runs log](decisions/2026-12-14-gate-runs-get-their-own-line-in-the-runs-log.md) | technical | agent | build |  |
 | 2026-12-14 | [Gate cache keyed by a hash of the code entries; skipped gates not logged](decisions/2026-12-14-gate-cache-keyed-by-a-hash-of-the-code-entries-skipped-gates.md) | technical | agent | build |  |
 | 2026-12-14 | [build push names the remote and upstream branch explicitly, read from the branch's tracking config](decisions/2026-12-14-build-push-names-the-remote-and-upstream-branch-explicitly-r.md) | technical | agent | build |  |
+| 2026-12-14 | [A unit is judged by the checks of its base until its change is reviewed under them](decisions/2026-12-14-a-unit-is-judged-by-the-checks-of-its-base-until-its-change-.md) | technical | agent | review, build |  |
 | 2026-12-14 | [A batch is closed by the plan and by the loop; a batch whose gate still fails goes back to building](decisions/2026-12-14-a-batch-is-closed-by-the-plan-and-by-the-loop-a-batch-whose-.md) | technical | agent | build |  |
 | 2026-12-08 | [The builder overlay rides in the plan's brief](decisions/2026-12-08-the-builder-overlay-rides-in-the-plan-s-brief.md) | technical | agent | method |  |
 | 2026-12-08 | [Rework is measured by blaming the lines a commit changes](decisions/2026-12-08-rework-is-measured-by-blaming-the-lines-a-commit-changes.md) | technical | agent | records |  |

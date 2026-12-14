@@ -39,6 +39,7 @@
         "plugins/discipline/tests/parse_workflow.js",
         "plugins/discipline/tests/run_workflow.js",
         "plugins/discipline/tests/test_build_loop.py",
+        "plugins/discipline/tests/test_checks_from_base.py",
         "plugins/discipline/tests/test_guard.py",
         "plugins/discipline/tests/test_review.py",
         "plugins/discipline/tests/test_review_context.py",
