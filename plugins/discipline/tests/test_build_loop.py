@@ -551,6 +551,29 @@ class BuildLoopTest(unittest.TestCase):
         self.assertEqual(r["stopped"], "nothing left to build; invoicing/01 awaits the review run on billing")
         self.assertNotIn("reviewPending", r)
 
+    def test_a_held_pending_task_is_named_whatever_stops_the_loop_in_its_round(self):
+        """Regression (open#1): `reviewHeld` was set only when nothing was left to pick, not when the review
+        of the other pending tasks, or a build, stopped the round (docs/SPEC.md, review-pending tasks)."""
+        held = {**self.pending(), "reviewing": ["billing"]}
+        other = self.pending("invoicing/03", ("pages",))
+        out = self.run_loop({"plan:1": self.with_pending([held, other])},
+                            workflows={"discipline:review-loop": {**CLEAN_REVIEW, "failedUnits": ["pages"]}})
+        r = out["result"]
+        self.assertEqual(r["reviewHeld"], ["invoicing/01"])
+        self.assertEqual(r["stopped"], "the review of invoicing/03 did not complete; nothing committed; "
+                                       "invoicing/01 awaits the review run on billing")
+        # A build that fails in the round that held it.
+        out = self.run_loop({"plan:1": self.with_pending([held], [task("invoicing/02", ("pages",))]),
+                             "prepare:invoicing/02": {"ok": False, "error": "no"}})
+        r = out["result"]
+        self.assertEqual(r["reviewHeld"], ["invoicing/01"])
+        self.assertTrue(r["stopped"].endswith("; invoicing/01 awaits the review run on billing"), r["stopped"])
+        # Not named when the round that stops held nothing: a later round planned it as reviewed.
+        out = self.run_loop(self.happy("invoicing/02", **{
+            "plan:1": self.with_pending([held], [task("invoicing/02", ("pages",))]), "commit:1": OK, "plan:2": plan([])}))
+        self.assertNotIn("reviewHeld", out["result"])
+        self.assertEqual(out["result"]["stopped"], "nothing left to build")
+
     def test_with_the_review_off_or_a_batch_open_pending_tasks_are_left_alone(self):
         out = self.run_loop(self.happy("invoicing/02", **{"plan:1": self.with_pending([self.pending()], [task("invoicing/02")])}),
                             args={"review": False})

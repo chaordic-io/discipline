@@ -61,7 +61,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import frontmatter, review
+from . import frontmatter, lenses, review
 
 if TYPE_CHECKING:
     from .gate import GateRun
@@ -722,9 +722,12 @@ def check_built(t: Task, changed: list[str], strict: bool, no_tests: str, base: 
         problems.append(f"code changed without a test ({', '.join(code[:5])}{' …' if len(code) > 5 else ''}): add "
                         "the tests, or waive it with the reason (`--no-tests \"<reason>\"`)")
     if strict:
-        outside = not_allowed(t, base, changed, t.owns if may_own is None else may_own)
+        outside = not_allowed(t, base, changed, t.owns if may_own is None else may_own, new_units=True)
         if outside:
             problems.append(f"changed files outside what it owns: {', '.join(outside[:10])}")
+        if UNITS_REL in outside:
+            problems.append(f"{UNITS_REL}: {units_change_refusal(base, changed)}; a task that doesn't own it may "
+                            "only add paths covering files it added (to an existing unit, or as a new unit)")
     return problems
 
 
@@ -774,10 +777,121 @@ def _review_rows_allowed(path: str, base: str, units: set[str]) -> bool:
     return True
 
 
-def not_allowed(t: Task, base: str, changed: list[str], may_own: list[str]) -> list[str]:
+UNITS_REL = ".claude/review/units.json"
+# What a unit added to units.json by a task that doesn't own it may hold: its paths and its lenses.
+NEW_UNIT_KEYS = {"id", "include", "lenses"}
+
+
+def _text_at(tree: str, path: str) -> str | None:
+    r = subprocess.run(["git", "cat-file", "-p", f"{tree}:{path}"], cwd=review.ROOT, capture_output=True)
+    return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+
+
+def _units_list(data: dict) -> list[dict] | None:
+    units = data.get("units")
+    if not isinstance(units, list) or not all(isinstance(u, dict) and isinstance(u.get("id"), str)
+                                              and isinstance(u.get("include"), list) for u in units):
+        return None
+    return units
+
+
+def units_change_refusal(base: str, changed: list[str]) -> str:
+    """Why the change to .claude/review/units.json since the tree `base` needs the task to own it, "" when
+    it doesn't: it only adds paths covering files the task added (files in `changed` absent from `base`),
+    each a path or glob in an existing unit's `include` or in a new unit of only `id`, `include` and
+    `lenses`, matching at least one of those files and no other file of the repository. A new unit's
+    lenses are every lens units.json lists, and no added file moves from the unit that covered it at
+    `base` to another. Anything else (a unit removed, renamed or reordered, a path removed, lenses,
+    exclude or context changed, any other setting changed, a path matching a file the task didn't add)
+    is refused with the reason."""
+    if not base:
+        return "nothing to compare it with"
+    before_text = _text_at(base, UNITS_REL)
+    if before_text is None:
+        return "it is new"
+    try:
+        before = json.loads(before_text)
+        now = json.loads((review.ROOT / UNITS_REL).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "it isn't valid JSON"
+    if not isinstance(before, dict) or not isinstance(now, dict):
+        return "it isn't a JSON object"
+    for key in sorted(set(before) | set(now)):
+        if key != "units" and before.get(key) != now.get(key):
+            return f"it changes {key!r}"
+    old, new = _units_list(before), _units_list(now)
+    if old is None or new is None:
+        return "its units aren't a list of units with an id and include paths"
+    new_ids = [u["id"] for u in new]
+    if len(set(new_ids)) != len(new_ids):
+        return "two units have the same id"
+    by_id = {u["id"]: u for u in new}
+    added: list[str] = []
+    for u in old:
+        n = by_id.get(u["id"])
+        if n is None:
+            return f"it removes or renames unit {u['id']!r}"
+        for key in sorted((set(u) | set(n)) - {"include"}):
+            if u.get(key) != n.get(key):
+                return f"it changes {key!r} of unit {u['id']!r}"
+        if missing := [p for p in u["include"] if p not in n["include"]]:
+            return f"it removes {missing[0]!r} from unit {u['id']!r}"
+        added += [p for p in n["include"] if p not in u["include"]]
+    old_ids = {u["id"] for u in old}
+    if [i for i in new_ids if i in old_ids] != [u["id"] for u in old]:
+        return "it reorders units"
+    for n in new:
+        if n["id"] in old_ids:
+            continue
+        if extra := sorted(set(n) - NEW_UNIT_KEYS):
+            return f"new unit {n['id']!r} sets {', '.join(extra)}"
+        if why := _new_unit_lenses_refusal(n, lenses.names(now)):
+            return why
+        added += n["include"]
+    if not added:
+        return "it adds no paths"
+    if not all(isinstance(p, str) and p for p in added):
+        return "it adds a path that isn't a string"
+    base_files = set(review._git("ls-tree", "-r", "-z", "--name-only", "--full-tree", base).decode().split("\0"))
+    new_files = {f for f in changed if f not in base_files and (review.ROOT / f).is_file()}
+    files = review.repo_files()
+    for p in dict.fromkeys(added):
+        hits = [f for f in files if review.matches(f, [p])]
+        if not any(f in new_files for f in hits):
+            return f"{p!r} covers no file the task added"
+        if other := next((f for f in hits if f not in new_files), None):
+            return f"{p!r} also covers {other}, which the task didn't add"
+    for f in sorted(new_files):
+        was, now_in = _unit_in(f, old), _unit_in(f, new)
+        if was is not None and now_in != was:
+            return f"{now_in!r} takes {f} from unit {was!r}"
+    return ""
+
+
+def _new_unit_lenses_refusal(unit: dict, all_lenses: list[str]) -> str:
+    """Why a new unit's `lenses` needs the task to own units.json, "" when it doesn't: a task that doesn't
+    own it may add a unit only with every lens units.json lists, so its own code can't choose fewer."""
+    have = unit.get("lenses")
+    if not isinstance(have, list) or not all(isinstance(lens, str) for lens in have):
+        return f"new unit {unit['id']!r} has no lenses list"
+    if missing := [lens for lens in all_lenses if lens not in have]:
+        return f"new unit {unit['id']!r} leaves out lenses {', '.join(missing)}"
+    if unknown := [lens for lens in have if lens not in all_lenses]:
+        return f"new unit {unit['id']!r} has lenses units.json doesn't list: {', '.join(unknown)}"
+    return ""
+
+
+def _unit_in(path: str, units: list[dict]) -> str | None:
+    """The unit of `units` whose patterns cover `path`, the first that does (as `review.unit_of`)."""
+    return next((u["id"] for u in units
+                 if review.matches(path, u["include"]) and not review.matches(path, u.get("exclude") or [])), None)
+
+
+def not_allowed(t: Task, base: str, changed: list[str], may_own: list[str], new_units: bool = False) -> list[str]:
     """The files changed since `base` that a build of `t` may not change: outside `may_own` and the
     records a build updates (`BUILD_RECORDS`); under .claude/review/, anything but the history and
-    the ledger and tree rows of units the task doesn't touch."""
+    the ledger and tree rows of units the task doesn't touch, and, with `new_units` (verifying a task),
+    a units.json change that only adds paths covering files the task added (`units_change_refusal`)."""
     from .gate import GATE_CACHE_FILE  # noqa: PLC0415 -- gate imports this module
     units = {u for f in changed if (u := review.unit_of(f))} | set(units_of(t.owns))
     out = []
@@ -785,6 +899,8 @@ def not_allowed(t: Task, base: str, changed: list[str], may_own: list[str]) -> l
         if owned(f, may_own) or f.startswith(BUILD_RECORDS) or f == GATE_CACHE_FILE:
             continue
         if f.startswith(".claude/review/") and _review_rows_allowed(f, base, units):
+            continue
+        if new_units and f == UNITS_REL and not units_change_refusal(base, changed):
             continue
         out.append(f)
     return out

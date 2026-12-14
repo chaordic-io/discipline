@@ -335,4 +335,43 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Other:
   <!-- review: {"file": "plugins/discipline/workflows/build-loop.js", "lens": "behaviour", "title": "Held review-pending tasks are missing from the result when the loop ends with nothing to build", "unit": "review-loop"} -->
 
+- [ ] **A50. What may a new unit added by a task that doesn't own units.json contain?** — built (task gate-speed/09 · plugins/discipline/src/discipline/tasks.py (units_change_refusal, NEW_UNIT_KEYS); docs/SPEC.md 'New files and units.json')
+  The brief says 'a new unit whose paths match only them'. Context and exclude point at other files, so I counted them as the kind of change that needs ownership.
+  - [x] Only id, include and lenses (no exclude or context) _(recommended, built)_
+  - [ ] Any keys, as long as its include paths cover only added files
+  - [ ] Other:
+
+- [ ] **A51. Is an added path that matches none of the task's new files allowed?** — built (task gate-speed/09 · plugins/discipline/src/discipline/tasks.py units_change_refusal)
+  A path that matches nothing technically covers 'only them', but it covers nothing, so it isn't the change the allowance is for.
+  - [x] Refused ('covers no file the task added') _(recommended, built)_
+  - [ ] Allowed, since it matches nothing outside the task's files
+  - [ ] Other:
+
+- [ ] **A52. Is a units.json rewrite that adds no path (reformatting only) allowed?** — built (task gate-speed/09 · plugins/discipline/src/discipline/tasks.py units_change_refusal)
+  Reformatting a shared file causes merge conflicts and isn't an 'adds paths' change.
+  - [x] Refused ('it adds no paths') _(recommended, built)_
+  - [ ] Allowed, because the JSON content is unchanged
+  - [ ] Other:
+
+- [ ] **A53. Is reordering existing units allowed?** — built (task gate-speed/09 · plugins/discipline/src/discipline/tasks.py units_change_refusal)
+  Unit order decides which unit a file belongs to (`unit_of` takes the first match), so a reorder can move other files between units.
+  - [x] Refused ('it reorders units') _(recommended, built)_
+  - [ ] Allowed if no paths changed
+  - [ ] Other:
+
+- [ ] **A54. Does the allowance also apply to the `build integrate` check (`build.strays`) of what changed meanwhile?** — built (task gate-speed/09 · plugins/discipline/src/discipline/tasks.py not_allowed(new_units=...))
+  The brief names only `tasks built --strict`. In strays the change comes from others, and build.py is outside this task's paths.
+  - [x] No, only to verifying a task (`tasks built --strict`) _(recommended, built)_
+  - [ ] Yes, in both places
+  - [ ] Other:
+
+- [ ] **A55. A task that doesn't own units.json can pick which lenses review its own new code, including none** — built (plugins/discipline/src/discipline/tasks.py:839)
+  Review (security): units_change_refusal accepts a new unit as long as its keys are within NEW_UNIT_KEYS. It never looks at the values of `lenses`. A builder confined to its paths can therefore put its new files in a new unit with `"lenses": []` or `["simplicity"]`. The files are then covered, so the gate's coverage check passes, and `lenses check` only refuses lenses the profile turns off, so it passes too. But the code is never reviewed by security, or by anything at all, and the task counts as done once its (zero) lenses are reviewed. The reorder check only compares the order of the old units, so the new unit can also be inserted ahead of an existing unit whose glob already covered those files. `review.unit_of` takes the first match, so the files leave that unit's lenses and context. For an existing unit, the brief and SPEC §'New files and units.json' say changing lenses needs ownership. For a new unit, neither says what its lenses may be (assumption a50 only settles which keys it may have), so this is a question rather than a defect.
+  - [x] Option 2, the restrictive one, which can be loosened later. Refuse with 'new unit X leaves out lenses …' or 'X takes F from unit Y'. Add tests for lenses: [], a subset of the lenses, and a new unit inserted ahead of a covering unit. _(recommended, built)_
+  - [ ] Current: any lenses value, at any position
+  - [ ] A new unit's lenses must equal the units.json top-level lens list (every lens in use), and an added path may not take a file away from the unit that covered it at base (unit_of over the base units); anything narrower needs ownership
+  - [ ] A new unit's lenses must be a non-empty list, with no other limit
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/src/discipline/tasks.py", "lens": "security", "title": "A task that doesn't own units.json can pick which lenses review its own new code, including none", "unit": "records"} -->
+
 ## Settled

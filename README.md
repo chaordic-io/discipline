@@ -401,7 +401,8 @@ spec: ["4.1"]
   question holds it, no other task or branch owns its paths, and no review run is working on its units.
 - **Verified before it counts as built.** `discipline tasks built` refuses a task until its acceptance
   tests exist and changed with it, code didn't change without a test (a waiver needs a reason, which is
-  recorded), nothing changed outside its paths (`--strict`), and the project's gate passes.
+  recorded), nothing changed outside its paths (`--strict`; adding paths to `units.json` that cover
+  only the files the task added is allowed), and the project's gate passes.
 - **Done means reviewed.** A built task is done once the review loop has reviewed every lens of the
   units it changed since, worked out from the ledger, never stored. A task that depends on another waits
   until that one is done, so the review's fixes never land under work built on top.

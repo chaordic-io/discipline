@@ -158,7 +158,8 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
 - **Building one:** `discipline tasks start <id>` (it snapshots the tree, and moves the proposal to
   `building`), build it with tests, then `discipline tasks built <id>`. That checks it before marking it
   built: its acceptance tests exist and changed, code didn't change without a test (`--no-tests
-  "<reason>"` waives it, recorded), with `--strict` nothing changed outside what it owns, and the
+  "<reason>"` waives it, recorded), with `--strict` nothing changed outside what it owns (a task that
+  doesn't own `units.json` may still add paths to it covering only the files it added), and the
   project's gate passes. It records the units the task changed, for the review loop.
 - **Done means reviewed.** A built task is done once every lens of every unit it changed has been
   reviewed since (`discipline tasks list` works this out from the review ledger). So the loop is: build

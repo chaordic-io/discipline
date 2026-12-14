@@ -229,6 +229,19 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   units a live review run holds (`reviewing`) is left to that run for the round, and the loop builds on;
   when the loop stops in a round that held any, the result names them in `reviewHeld` and the stop says
   which review run each awaits (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a47).
+- **New files and units.json** (docs/proposals/gate-speed.md §3.7): `discipline tasks built --strict`
+  accepts a change to `.claude/review/units.json` outside the task's paths when it only adds paths
+  covering files the task added (files absent from its base): a path or glob added to an existing
+  unit's `include`, or a new unit, each added path matching at least one of those files and no other
+  file of the repository. Any other change (a unit removed, renamed or reordered, a path removed, a
+  unit's lenses, exclude or context changed, another setting changed, a path also matching a file the
+  task didn't add) still needs the task to own the file, and the refusal says which change it was. A
+  task that owns it may change it as before. Conventions built (assumed 2026-12-14, not confirmed;
+  docs/assumptions/gate-speed.md, task gate-speed/09): a new unit may set only `id`, `include` and
+  `lenses` (no `exclude` or `context`), and its `lenses` must be every lens units.json lists; an added
+  path may not move a new file out of the unit that covered it at the task's base; a path matching none of the task's new files, and a rewrite
+  that adds no path, are refused; the allowance applies to verifying a task, not to `build integrate`'s
+  check of what changed meanwhile.
 
 **What the records show: `discipline retro [--since YYYY-MM-DD] [--json]`** (docs/proposals/feedback-loop.md
 §3, "Signals"; `plugins/discipline/src/discipline/signals.py`): the signals of the §3 table, computed

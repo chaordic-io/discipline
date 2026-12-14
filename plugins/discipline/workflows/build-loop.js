@@ -346,7 +346,11 @@ const closeBatch = async (round, why, unverified = [], quota = false) => {
   }
 }
 
+// The review-pending tasks the current round left to a live review run: whatever stops the loop in that
+// round, the result names them (`reviewHeld`), as they are built and uncommitted.
+let heldThisRound = []
 for (let round = 1; ; round++) {
+  heldThisRound = []
   // ---------------------------------------------------------------- Plan
   phase('Plan')
   const want = A.concurrency ? `--max ${A.concurrency}` : ''
@@ -380,6 +384,7 @@ for (let round = 1; ; round++) {
   // loops never work on one unit.
   const listed = doReview && !open.length ? (plan.reviewPending || []).filter((t) => t && t.id) : []
   const held = listed.filter((t) => Array.isArray(t.reviewing) && t.reviewing.length)
+  heldThisRound = held
   if (held.length) log(`round ${round}: ${held.map((t) => `${t.id} (${t.reviewing.join(', ')})`).join(', ')} awaiting review, left to the review run working on ${held.length === 1 ? 'its' : 'their'} units`)
   const pending = listed.filter((t) => !held.includes(t))
   if (pending.length) {
@@ -418,12 +423,6 @@ for (let round = 1; ; round++) {
   }
   if (!picked.length) {
     stopped = started >= limit ? `task limit reached (${limit})` : (plan.waiting.length ? 'nothing ready: every remaining task waits (see waiting)' : 'nothing left to build')
-    // Held review-pending tasks are built and uncommitted: the result names them, so a stop that says
-    // nothing is left doesn't read as all work done.
-    if (held.length) {
-      results.reviewHeld = held.map((t) => t.id)
-      stopped += `; ${held.map((t) => `${t.id} awaits the review run on ${t.reviewing.join(', ')}`).join('; ')}`
-    }
     results.waiting = plan.waiting
     results.blocked = plan.blocked || []
     break
@@ -518,6 +517,13 @@ for (let round = 1; ; round++) {
   else if (open.length) log(`the batch of ${open.map((t) => t.id).join(', ')} stays open (${openLines} lines changed)`)
   if (halt && !stopped) stopped = halt
   if (stopped) break
+}
+// Held review-pending tasks are built and uncommitted: the result names them, so a stop that says nothing
+// is left (or names another cause) doesn't read as all work done.
+if (heldThisRound.length) {
+  results.reviewHeld = heldThisRound.map((t) => t.id)
+  const awaits = heldThisRound.map((t) => `${t.id} awaits the review run on ${t.reviewing.join(', ')}`).join('; ')
+  stopped = stopped ? `${stopped}; ${awaits}` : awaits
 }
 
 // ---------------------------------------------------------------- Record

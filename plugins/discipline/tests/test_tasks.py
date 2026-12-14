@@ -6,6 +6,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
@@ -486,6 +487,193 @@ class BuildTimeVerificationTest(unittest.TestCase):
         self.assertIn("## Tests", text)
         self.assertLess(text.index("## Brief"), text.index("## Tests"))
         self.assertLess(text.index("## Tests"), text.index("## Built"))
+
+
+class NewFilesInUnitsTest(unittest.TestCase):
+    """docs/proposals/gate-speed.md §3.7, step 9: `tasks built --strict` accepts a units.json change outside
+    the task's paths when it only adds paths covering files the task added; any other change still needs
+    the task to own the file, and the refusal says why."""
+
+    def setUp(self):
+        self.repo = r = TaskRepo()
+        r.write("lib/old.py", "old = 1\n")
+        r.commit("a file before the task")
+        r.ok("tasks", "new", "Feed", "--proposal", "invoicing", "--owns", "lib/", "tests/test_feed.py",
+             "--acceptance", "tests/test_feed.py")
+        r.ok("tasks", "start", "invoicing/01")
+        r.write("lib/feed.py", "feed = 1\n")
+        r.write("lib/new/a.py", "a = 1\n")
+        r.write("lib/new/b.py", "b = 1\n")
+        r.write("tests/test_feed.py", "def test_feed(): pass\n")
+        self.path = r.root / ".claude/review/units.json"
+        self.before = self.path.read_text()
+
+    def tearDown(self):
+        self.repo.close()
+
+    def units(self, change) -> None:
+        data = json.loads(self.before)
+        change(data)
+        self.path.write_text(json.dumps(data, indent=2))
+
+    def unit(self, data: dict, uid: str) -> dict:
+        return next(u for u in data["units"] if u["id"] == uid)
+
+    def built(self):
+        return self.repo.run("tasks", "built", "invoicing/01", "--strict")
+
+    def accepted(self, change) -> None:
+        self.units(change)
+        out = self.built()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.repo.meta("docs/tasks/invoicing/01-feed.md")["status"], "built")
+
+    def refused(self, change, why: str) -> None:
+        self.units(change)
+        out = self.built()
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn("changed files outside what it owns: .claude/review/units.json", out.stderr)
+        self.assertIn(f".claude/review/units.json: {why}; a task that doesn't own it may only add paths", out.stderr)
+        self.assertEqual(self.repo.meta("docs/tasks/invoicing/01-feed.md")["status"], "building")
+
+    def test_a_new_path_in_an_existing_unit(self):
+        self.accepted(lambda d: self.unit(d, "core")["include"].append("lib/feed.py"))
+
+    def test_a_new_glob_matching_only_added_files_in_an_existing_unit(self):
+        self.accepted(lambda d: self.unit(d, "billing")["include"].append("lib/new/**"))
+
+    def test_a_new_unit_made_only_of_added_files(self):
+        def change(d):
+            d["units"].append({"id": "lib", "include": ["lib/new/**", "lib/feed.py"], "lenses": list(d["lenses"])})
+        self.accepted(change)
+
+    def test_a_glob_that_also_matches_a_file_the_task_did_not_add(self):
+        self.refused(lambda d: self.unit(d, "core")["include"].append("lib/*.py"),
+                     "'lib/*.py' also covers lib/old.py, which the task didn't add")
+
+    def test_a_path_that_matches_nothing_the_task_added(self):
+        self.refused(lambda d: self.unit(d, "core")["include"].append("lib/old.py"),
+                     "'lib/old.py' covers no file the task added")
+        self.refused(lambda d: self.unit(d, "core")["include"].append("nowhere/**"),
+                     "'nowhere/**' covers no file the task added")
+
+    def test_removing_or_renaming_a_unit_or_a_path(self):
+        self.refused(lambda d: d["units"].pop(), "it removes or renames unit 'core'")
+        self.refused(lambda d: self.unit(d, "billing").update(id="money"), "it removes or renames unit 'billing'")
+        def remove_path(d):
+            self.unit(d, "core")["include"] = ["lib/feed.py"]
+        self.refused(remove_path, "it removes 'src/**' from unit 'core'")
+        self.refused(lambda d: d["units"].reverse(), "it reorders units")
+
+    def test_changing_lenses_exclude_or_context(self):
+        def lenses(d):
+            self.unit(d, "core")["lenses"] = ["tests"]
+            self.unit(d, "core")["include"].append("lib/feed.py")
+        self.refused(lenses, "it changes 'lenses' of unit 'core'")
+        self.refused(lambda d: self.unit(d, "core").update(context={"tests": ["lib/feed.py"]}),
+                     "it changes 'context' of unit 'core'")
+        self.refused(lambda d: self.unit(d, "core")["exclude"].append("lib/feed.py"),
+                     "it changes 'exclude' of unit 'core'")
+        self.refused(lambda d: d["units"].append({"id": "lib", "include": ["lib/feed.py"], "lenses": [],
+                                                  "context": {"tests": ["src/**"]}}),
+                     "new unit 'lib' sets context")
+
+    def test_any_other_setting_or_no_path_added(self):
+        self.refused(lambda d: d["globalExclude"].append("lib/**"), "it changes 'globalExclude'")
+        self.refused(lambda d: d.update(note="x"), "it changes 'note'")
+        self.refused(lambda d: None, "it adds no paths")  # reformatted only
+        self.refused(lambda d: d["units"].append(dict(self.unit(d, "core"))), "two units have the same id")
+
+    def refusal_of_text(self, text: str) -> str:
+        """units_change_refusal called directly: a units.json that isn't a JSON object of well-formed units
+        stops `tasks built` when review.py loads or reads it, before it reaches the check."""
+        self.path.write_text(text)
+        base = self.repo.meta("docs/tasks/invoicing/01-feed.md")["base"]
+        with mock.patch.object(tasks.review, "ROOT", self.repo.root):
+            return tasks.units_change_refusal(base, [tasks.UNITS_REL])
+
+    def test_a_new_unit_without_a_lenses_list(self):
+        # records#2: the review tooling reads every unit's lenses as a list of names.
+        self.refused(lambda d: d["units"].append({"id": "lib", "include": ["lib/feed.py"]}),
+                     "new unit 'lib' has no lenses list")
+        self.refused(lambda d: d["units"].append({"id": "lib", "include": ["lib/feed.py"], "lenses": "security"}),
+                     "new unit 'lib' has no lenses list")
+        self.refused(lambda d: d["units"].append({"id": "lib", "include": ["lib/feed.py"], "lenses": [1]}),
+                     "new unit 'lib' has no lenses list")
+
+    def test_a_new_unit_with_fewer_or_other_lenses(self):
+        # Assumed (records#1, docs/assumptions/gate-speed.md): a new unit has every lens units.json lists.
+        every = json.loads(self.before)["lenses"]
+        self.refused(lambda d: d["units"].append({"id": "lib", "include": ["lib/feed.py"], "lenses": []}),
+                     f"new unit 'lib' leaves out lenses {', '.join(every)}")
+        self.refused(lambda d: d["units"].append({"id": "lib", "include": ["lib/feed.py"], "lenses": every[:1]}),
+                     f"new unit 'lib' leaves out lenses {', '.join(every[1:])}")
+        self.refused(lambda d: d["units"].append({"id": "lib", "include": ["lib/feed.py"],
+                                                  "lenses": [*every, "made-up"]}),
+                     "new unit 'lib' has lenses units.json doesn't list: made-up")
+
+    def test_a_path_that_takes_an_added_file_from_the_unit_that_covered_it(self):
+        # Assumed (records#1): a new file stays in the unit that covered it at the task's base.
+        r = self.repo
+        r.ok("tasks", "new", "Src", "--proposal", "invoicing", "--owns", "src/new/", "tests/test_feed.py",
+             "--acceptance", "tests/test_feed.py")
+        r.ok("tasks", "set", "invoicing/01", "dropped")
+        r.ok("tasks", "start", "invoicing/02")
+        r.write("src/new/c.py", "c = 1\n")
+        r.write("tests/test_feed.py", "def test_feed(): assert True\n")
+        every = json.loads(self.before)["lenses"]
+        for change, why in [
+            (lambda d: d["units"].insert(0, {"id": "new", "include": ["src/new/**"], "lenses": list(every)}),
+             "'new' takes src/new/c.py from unit 'core'"),
+            (lambda d: self.unit(d, "billing")["include"].append("src/new/**"),
+             "'billing' takes src/new/c.py from unit 'core'"),
+        ]:
+            self.units(change)
+            out = r.run("tasks", "built", "invoicing/02", "--strict")
+            self.assertEqual(out.returncode, 2, out.stderr)
+            self.assertIn(f".claude/review/units.json: {why}; a task that doesn't own it", out.stderr)
+            self.assertEqual(r.meta("docs/tasks/invoicing/02-src.md")["status"], "building")
+
+    def test_units_json_that_does_not_parse_as_units(self):
+        # records#3: the parser's refusals over malformed files.
+        self.assertEqual(self.refusal_of_text("{"), "it isn't valid JSON")
+        self.assertEqual(self.refusal_of_text("[]"), "it isn't a JSON object")
+        self.assertEqual(self.refusal_of_text(self.before), "it adds no paths")
+        def changed(change) -> str:
+            data = json.loads(self.before)
+            change(data)
+            return self.refusal_of_text(json.dumps(data))
+        self.assertEqual(changed(lambda d: d["units"].append({"id": "lib", "lenses": list(d["lenses"])})),
+                         "its units aren't a list of units with an id and include paths")
+        self.assertEqual(changed(lambda d: d.update(units={"core": {}})),
+                         "its units aren't a list of units with an id and include paths")
+        self.assertEqual(changed(lambda d: self.unit(d, "core")["include"].append(1)),
+                         "it adds a path that isn't a string")
+
+    def test_units_json_created_by_the_task(self):
+        r = self.repo
+        r.ok("tasks", "set", "invoicing/01", "dropped")
+        self.path.unlink()
+        r.commit("no units.json")
+        r.ok("tasks", "new", "Again", "--proposal", "invoicing", "--owns", "lib/", "tests/test_feed.py",
+             "--acceptance", "tests/test_feed.py")
+        r.ok("tasks", "start", "invoicing/02")
+        r.write("tests/test_feed.py", "def test_feed(): assert True\n")
+        self.units(lambda d: self.unit(d, "core")["include"].append("lib/feed.py"))
+        out = r.run("tasks", "built", "invoicing/02", "--strict")
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn(".claude/review/units.json: it is new; a task that doesn't own it", out.stderr)
+
+    def test_a_task_that_owns_units_json_may_change_it_as_it_likes(self):
+        r = self.repo
+        r.ok("tasks", "new", "Units", "--proposal", "invoicing", "--owns", "lib/", "tests/test_feed.py",
+             ".claude/review/units.json", "--acceptance", "tests/test_feed.py")
+        r.ok("tasks", "set", "invoicing/01", "dropped")
+        r.ok("tasks", "start", "invoicing/02")
+        r.write("tests/test_feed.py", "def test_feed(): assert True\n")
+        self.units(lambda d: (d["units"].reverse(), d.update(note="x"), self.unit(d, "core")["include"].append("lib/*.py")))
+        out = r.run("tasks", "built", "invoicing/02", "--strict")
+        self.assertEqual(out.returncode, 0, out.stderr)
 
 
 class GateTest(unittest.TestCase):

@@ -1,13 +1,19 @@
 ---
 title: 'tasks built accepts units.json changes covering the task''s new files'
 proposal: docs/proposals/gate-speed.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/skills/, README.md, plugins/discipline/src/discipline/tasks.py, plugins/discipline/src/discipline/review.py, plugins/discipline/tests/test_tasks.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [gate-speed/08]  # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: []                     # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_tasks.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-14T15:35:56.885Z'
+base: c0e8669625d5694418ac3ca5f694ef5f6f8e33a2
+built: '2026-12-14T15:42:19.367Z'
+built-tree: 126e327b17713fc5240fc605a886584e8568cbea
+units: [method, records]
+blocked-by:
 ---
 
 ## Brief
@@ -36,3 +42,8 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+`tasks.units_change_refusal` compares units.json at the task's base with the working tree;
+`not_allowed(..., new_units=True)` uses it when verifying a task only (`build integrate`'s check of
+what changed meanwhile keeps the old rule). Conventions built, reported as assumptions: a new unit may
+set only `id`, `include` and `lenses`; an added path must match at least one new file; a rewrite that
+adds no path is refused; reordering units is refused (unit order decides which unit a file is in).
