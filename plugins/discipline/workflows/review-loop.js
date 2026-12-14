@@ -72,6 +72,9 @@ const PROJECT_DEFAULTS = {
   fixGate: 'the project\'s lint and `discipline check`',
   // How the fixer finds and runs the tests affected by its changes.
   affectedTests: 'the test files covering the files you changed, and those of modules importing them',
+  // The project's affected gate as a command ('' for none): the checks affected by the changed files.
+  // When set, the fixer runs it through `discipline gate --affected` in place of fixGate and affectedTests.
+  affectedGate: '',
   // House rules the fixer must follow, in one sentence.
   fixRules: 'Follow CLAUDE.md strictly (tests for every change, property/fuzz tests where applicable, real services instead of mocks for external systems, never weaken lint configs, no unexplained lint suppressions). Update docs/SPEC.md only to describe behaviour the spec, docs/decisions/ or a proposal already settles.',
   // Cheap checks the fixer should prefer while iterating.
@@ -284,6 +287,14 @@ const describe = (f) =>
     : `[${f.id}] (${f.lens}/${f.severity}) ${f.title} @ ${f.file}${f.line ? ':' + f.line : ''}\n  scenario: ${f.scenario}\n  fix: ${f.fix}` +
       (f.verdict ? `\n  verifier: ${f.verdict}` : '')
 
+// The fixer's gate: the project's affected gate as a command when it has one, else its prose. The plan
+// sends `affectedGate` already normalised (`gate.affected_gate_value`: backticks dropped, a `<...>`
+// placeholder sent as ""); the check here only guards a plan that didn't come from `discipline review plan`.
+// `discipline gate --affected` can fall back to the full gate, which outlasts a shell's default timeout.
+const fixerGate = () => (typeof PROJECT.affectedGate === 'string' && PROJECT.affectedGate.trim() && !PROJECT.affectedGate.trim().startsWith('<'))
+  ? '`discipline gate --affected` (the checks affected by the uncommitted changes, yours included; it can run the full gate and take minutes: run it in the foreground with the longest timeout your shell tool allows (600000 ms), never in the background, and wait for it to exit)'
+  : `${PROJECT.fixGate} plus ${PROJECT.affectedTests}`
+
 const fixPrompt = (items, toAssume, waiting) => `You are fixing review findings in the ${PROJECT.name} repo. ${PROJECT.fixRules}
 
 Findings:
@@ -298,7 +309,7 @@ ${waiting.map((q) => `- ${q.title} (${q.file}): ${q.scenario}`).join('\n')}
 Fix each one. Reject a finding only with a concrete written justification (it contradicts the spec, it is already handled, or the fix would be harmful).
 Fix the code, not the tests. Never change an existing test's expected value, loosen or skip a test, or delete one, unless docs/SPEC.md or a decision in docs/decisions/ says the old expectation was wrong; then cite it in the test (the spec section or rule ID) and in your report. If a test seems wrong but nothing written says so, don't touch it: reject the finding with \`question\` set.
 Where a fix would require deciding behaviour that docs/SPEC.md, docs/decisions/ and docs/proposals/ leave open (who may do something, whether a feature should exist, what an edge case should produce): unless it is blocking, build the option you recommend and report the finding in \`assumed\` with the question (what is unclear, the options with the one you built first, your recommendation); people confirm or change it from docs/assumptions/. If it is blocking (${BLOCKING}), don't decide it: reject that finding with \`question\` set. One exception: a real security risk (data of another tenant or user exposed, an action without its permission) may get the most restrictive interim fix, with a test, but say in the justification that the rule is provisional, and still set \`question\`. Never write an assumed or provisional rule into docs/SPEC.md as settled.
-Keep tool output small to save tokens: while iterating run only targeted checks (e.g. ${PROJECT.targetedChecks}). When done, run your gate ONCE: ${PROJECT.fixGate} plus ${PROJECT.affectedTests}. Redirect output to a log file and inspect failures with grep/tail rather than printing whole logs; fix and re-run until it passes. Do NOT run the full \`${PROJECT.gate}\`: it runs once after the loop.
+Keep tool output small to save tokens: while iterating run only targeted checks (e.g. ${PROJECT.targetedChecks}). When done, run your gate ONCE: ${fixerGate()}. Redirect output to a log file and inspect failures with grep/tail rather than printing whole logs; fix and re-run until it passes. Do NOT run the full \`${PROJECT.gate}\`: it runs once after the loop.
 Report the ids fixed (each entry in \`fixed\` must be exactly an id such as \`api-orgs#3\`, nothing else), the ids rejected with justification, whether your gate passes (\`gatePassing\`, with the commands you ran listed in \`gateFailures\` only if they fail), and any remaining failures (concise). Tests you could not run because the environment blocks them (for example unreachable test containers) are not failures of your code: list them in \`gateFailures\` prefixed "not run:".`
 
 // Skeptical batch verification. Confirmed findings are flagged `confirmed` so that, if their fix is

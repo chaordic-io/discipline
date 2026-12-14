@@ -1,13 +1,19 @@
 ---
 title: affectedGate and discipline gate
 proposal: docs/proposals/gate-speed.md
-status: ready                # draft | ready | building | built | blocked | dropped
-owns: [README.md, plugins/discipline/src/discipline/tasks.py, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/src/discipline/check.py, plugins/discipline/workflows/build-loop.js, plugins/discipline/workflows/review-loop.js, plugins/discipline/skills/, plugins/discipline/tests/test_gate_cache.py, plugins/discipline/tests/test_tasks.py, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_plugin.py, plugins/discipline/tests/test_check.py, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
+status: built                # draft | ready | building | built | blocked | dropped
+owns: [plugins/discipline/src/discipline/gate.py, README.md, plugins/discipline/src/discipline/tasks.py, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/src/discipline/check.py, plugins/discipline/workflows/build-loop.js, plugins/discipline/workflows/review-loop.js, plugins/discipline/skills/, plugins/discipline/tests/test_gate_cache.py, plugins/discipline/tests/test_tasks.py, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_plugin.py, plugins/discipline/tests/test_check.py, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [gate-speed/03]  # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: []                     # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_tasks.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-14T13:27:38.243Z'
+base: 3c521850cea5cdfd4267344c6fbae4ff9403fd16
+built: '2026-12-14T13:45:22.919Z'
+built-tree: 2692e7f88ac37f48119dbac08a325e6e78f6ac8f
+units: [cli, gate, method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -42,3 +48,13 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- `discipline gate` (`tasks.gate_main`), `tasks built --affected`, `affectedGate` in `build plan`'s
+  settings and the bootstrap template, `discipline check`'s type check, the builder's and the fixer's
+  prompts, bootstrap batch 2 question 7, the stack capability row, the retro `gates`/`quality` rows.
+- Conventions: docs/decisions/2026-12-14-the-affected-gate-gets-code-files-only-deletions-run-the-ful.md
+  (code files only, deleted files left out, deletions only run the full gate, no changes run nothing,
+  cache rows carry `scope`). Assumptions as reported by the builder, listed in docs/assumptions/gate-speed.md.
+- Known limit: in a parallel build's worktree, `discipline gate --affected` falls back to the full
+  gate, because the worktree inherits `.claude/review/snapshot.index.lock` from the snapshot it starts
+  from and `review.snapshot_tree` then can't take its lock (outside this task's paths).

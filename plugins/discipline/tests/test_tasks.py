@@ -10,7 +10,7 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from discipline import frontmatter, tasks  # noqa: E402
+from discipline import frontmatter, gate, tasks  # noqa: E402
 from test_team import Repo, clean_env  # noqa: E402
 
 PROPOSAL = "---\ntitle: Invoicing\nstatus: {status}             # proposal | accepted | building | built | dropped\ndate: 2026-12-01\narea: [invoicing]\ndecisions: []\n---\n\n## Summary\n"
@@ -346,14 +346,14 @@ class BuildTimeVerificationTest(unittest.TestCase):
         self.assertTrue(all("run" not in g and "loop" not in g for g in (failed, passed)))
 
     def test_a_gate_row(self):
-        row = tasks.gate_row(1_800_000_000_000, 12.345, True, "affected", "abc", ["p/01"], "commit")
+        row = gate.gate_row(1_800_000_000_000, 12.345, True, "affected", "abc", ["p/01"], "commit")
         self.assertEqual(row, {"kind": "gate", "started": 1_800_000_000_000, "seconds": 12.3, "passed": True,
                                "scope": "affected", "tree": "abc", "tasks": ["p/01"], "step": "commit"})
-        self.assertEqual(tasks.gate_row(1, -0.5, False)["seconds"], 0.0)  # a clock that stepped back
-        self.assertEqual((tasks.gate_row(1, 1, True)["scope"], tasks.gate_row(1, 1, True)["step"]), ("full", ""))
+        self.assertEqual(gate.gate_row(1, -0.5, False)["seconds"], 0.0)  # a clock that stepped back
+        self.assertEqual((gate.gate_row(1, 1, True)["scope"], gate.gate_row(1, 1, True)["step"]), ("full", ""))
         for bad in ({"scope": "some"}, {"step": "review"}):
             with self.assertRaises(ValueError):
-                tasks.gate_row(1, 1, True, **bad)
+                gate.gate_row(1, 1, True, **bad)
 
     def test_a_runs_log_that_cannot_be_written_never_decides_the_gate(self):
         r = self.repo
@@ -776,6 +776,269 @@ class RobustnessTest(unittest.TestCase):
         self.assertEqual(res["plan"]["done"], 3)
         self.assertEqual([t["id"] for t in res["plan"]["selected"]], ["invoicing/04"])
         self.assertEqual(res["reads"], 1)
+
+
+class AffectedGateTest(unittest.TestCase):
+    """docs/proposals/gate-speed.md §3.3 and §5: `affectedGate` gets the changed files as `{files}` (space
+    separated, shell quoted) or on standard input; `discipline gate --affected` runs it over the files
+    changed since the task's base (or HEAD, or --since); no changed files, deleted files and no
+    `affectedGate` at all; `tasks built --affected` uses it in place of the full gate."""
+
+    ARGS = ".claude/build/args"  # where the test commands write what they were given (no check reads it)
+
+    def setUp(self):
+        self.repo = TaskRepo()
+
+    def tearDown(self):
+        self.repo.close()
+
+    def settings(self, commit: bool = True, **changes) -> None:
+        r = self.repo
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project.update(changes)
+        r.write(".claude/review/project.json", json.dumps(project))
+        if commit:
+            r.commit("settings")
+
+    def given(self) -> list[str]:
+        return (self.repo.root / self.ARGS).read_text().splitlines()
+
+    def gates(self) -> list[dict]:
+        path = self.repo.root / ".claude/review/runs.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [g for g in rows if g.get("kind") == "gate"]
+
+    def gate(self, *args: str) -> dict:
+        r = self.repo.run("gate", *args, "--json")
+        self.assertIn(r.returncode, (0, 1), r.stderr)
+        return json.loads(r.stdout)
+
+    def test_files_with_spaces_and_quotes_are_shell_quoted_in_place_of_files(self):
+        r = self.repo
+        self.settings(affectedGate=f"mkdir -p .claude/build && printf '%s\\n' {{files}} > {self.ARGS}")
+        names = ["src/billing/a b.py", "src/billing/it's \"quoted\".py", "src/billing/$(echo no).py", "src/billing/-x.py"]
+        for name in names:
+            r.write(name, "x = 1\n")
+        r.write("src/billing/invoice.py", "total = 1\n")
+        out = self.gate("--affected")
+        self.assertTrue(out["passed"], out)
+        self.assertEqual(out["scope"], "affected")
+        expected = sorted(names + ["src/billing/invoice.py"])
+        self.assertEqual(sorted(out["files"]), expected)
+        self.assertEqual(sorted(self.given()), expected, "each name arrives as one argument, unexpanded")
+        self.assertFalse((r.root / "no.py").exists() or (r.root / "src/billing/no.py").exists())
+        self.assertEqual([(g["scope"], g["passed"]) for g in self.gates()], [("affected", True)])
+
+    def test_without_files_the_command_reads_them_on_standard_input(self):
+        r = self.repo
+        self.settings(affectedGate=f"`mkdir -p .claude/build && cat > {self.ARGS}`")  # backticks from prose dropped
+        r.write("src/billing/a b.py", "x = 1\n")
+        r.write("src/new.py", "y = 1\n")
+        out = self.gate("--affected")
+        self.assertTrue(out["passed"], out)
+        self.assertEqual(self.given(), ["src/billing/a b.py", "src/new.py"])
+        self.assertEqual((r.root / self.ARGS).read_text(), "src/billing/a b.py\nsrc/new.py\n")
+
+    def test_with_files_standard_input_is_closed(self):
+        r = self.repo
+        self.settings(affectedGate=f"mkdir -p .claude/build && cat > {self.ARGS}; true {{files}}")
+        r.write("src/new.py", "y = 1\n")
+        self.assertTrue(self.gate("--affected")["passed"])
+        self.assertEqual(self.given(), [])
+
+    def test_no_changed_files_runs_nothing_and_passes(self):
+        r = self.repo
+        self.settings(affectedGate="exit 1")
+        res = r.run("gate", "--affected")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("nothing to check", res.stdout)
+        self.assertEqual(self.gates(), [], "nothing ran, so nothing is timed")
+
+    def test_the_records_are_not_changed_code(self):
+        r = self.repo
+        self.settings(affectedGate="exit 1")
+        r.write(".claude/review/runs.jsonl", "{}\n")
+        r.write(".claude/build/task.json", "{}\n")
+        r.write("docs/SPEC.md", "a rule\n")
+        r.write(".agents/work/main.md", "continuation point\n")
+        out = self.gate("--affected")
+        self.assertTrue(out["passed"], out)
+        self.assertIn("nothing to check", out["note"])
+
+    def test_deleted_files_are_left_out_and_only_deletions_run_the_full_gate(self):
+        r = self.repo
+        self.settings(affectedGate=f"mkdir -p .claude/build && printf '%s\\n' {{files}} > {self.ARGS}",
+                      gate=f"mkdir -p .claude/build && echo full > {self.ARGS}")
+        (r.root / "src/billing/invoice.py").unlink()
+        out = self.gate("--affected")
+        self.assertTrue(out["passed"], out)
+        self.assertEqual(out["scope"], "full")
+        self.assertIn("only deleted files changed", out["note"])
+        self.assertIn("src/billing/invoice.py", out["note"])
+        self.assertEqual(self.given(), ["full"])
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        out = self.gate("--affected")
+        self.assertEqual((out["scope"], out["files"]), ("affected", ["src/billing/numbers.py"]))
+        self.assertEqual(self.given(), ["src/billing/numbers.py"])
+        self.assertEqual([g["scope"] for g in self.gates()], ["full", "affected"])
+
+    def test_unset_runs_the_full_gate_and_says_so(self):
+        r = self.repo
+        self.settings(gate=f"mkdir -p .claude/build && echo full > {self.ARGS}")
+        r.write("src/new.py", "y = 1\n")
+        res = r.run("gate", "--affected")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("no `affectedGate`", res.stdout)
+        self.assertIn("the full gate runs instead", res.stdout)
+        self.assertEqual(self.given(), ["full"])
+        self.assertEqual([g["scope"] for g in self.gates()], ["full"])
+        for placeholder in ("", "<the affected checks>"):
+            self.settings(affectedGate=placeholder)
+            self.assertEqual(self.gate("--affected", "--no-cache")["scope"], "full", placeholder)
+
+    def test_without_affected_the_full_gate_runs_and_a_failure_shows_why(self):
+        r = self.repo
+        self.settings(gate="echo 'lint: 2 problems' && exit 1", affectedGate="true")
+        res = r.run("gate")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("the gate (`echo 'lint: 2 problems' && exit 1`) fails", res.stderr)
+        self.assertIn("lint: 2 problems", res.stderr)
+        self.assertEqual([(g["scope"], g["passed"]) for g in self.gates()], [("full", False)])
+
+    def test_a_failing_affected_gate_fails(self):
+        r = self.repo
+        self.settings(affectedGate="echo 'broken: {files}' && exit 3")
+        r.write("src/new.py", "y = 1\n")
+        res = r.run("gate", "--affected")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("the affected gate (`echo 'broken: src/new.py' && exit 3`) fails", res.stderr)  # a safe name needs no quotes
+        self.assertIn("broken: src/new.py", res.stderr)
+        self.assertEqual([(g["scope"], g["passed"]) for g in self.gates()], [("affected", False)])
+
+    def test_since_compares_with_a_given_revision_and_refuses_an_unknown_one(self):
+        r = self.repo
+        self.settings(affectedGate=f"mkdir -p .claude/build && printf '%s\\n' {{files}} > {self.ARGS}")
+        r.write("src/one.py", "1\n")
+        r.commit("one")
+        r.write("src/two.py", "2\n")
+        self.assertEqual(self.gate("--affected")["files"], ["src/two.py"])  # HEAD: no task is building
+        self.assertEqual(self.gate("--affected", "--since", "HEAD~1")["files"], ["src/one.py", "src/two.py"])
+        res = r.run("gate", "--affected", "--since", "no-such-rev")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("--since no-such-rev", res.stderr)
+
+    def test_since_without_affected_is_refused_not_ignored(self):
+        """Regression: `--since` without `--affected` was ignored and the full gate ran, though the help
+        promises exit 2 for an unknown REV."""
+        r = self.repo
+        self.settings(gate=f"mkdir -p .claude/build && echo full > {self.ARGS}")
+        for rev in ("no-such-rev", "HEAD"):
+            res = r.run("gate", "--since", rev)
+            self.assertEqual(res.returncode, 2, rev)
+            self.assertIn("use it with --affected", res.stderr)
+        self.assertFalse((r.root / self.ARGS).exists(), "nothing ran")
+        self.assertEqual(self.gates(), [])
+
+    def test_too_many_files_for_the_command_line_run_the_full_gate(self):
+        """Regression: thousands of changed files in place of {files} made the command longer than one
+        argument may be (E2BIG), and the gate crashed with a traceback."""
+        r = self.repo
+        self.settings(affectedGate=f"mkdir -p .claude/build && printf '%s\\n' {{files}} > {self.ARGS}",
+                      gate=f"mkdir -p .claude/build && echo full > {self.ARGS}")
+        folder = r.root / "src" / ("vendored_" + "x" * 40)
+        folder.mkdir(parents=True)
+        for i in range(3000):
+            (folder / f"module_{i:05d}_generated.py").write_text("x = 1\n")
+        res = r.run("gate", "--affected", "--json")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual((out["scope"], out["files"]), ("full", []))
+        self.assertIn("too many changed files for {files} (3000", out["note"])
+        self.assertEqual(self.given(), ["full"])
+        self.assertEqual([g["scope"] for g in self.gates()], ["full"])
+        self.settings(commit=False, affectedGate=f"mkdir -p .claude/build && cat > {self.ARGS}")
+        out = self.gate("--affected")  # standard input has no such limit
+        self.assertEqual((out["scope"], len(self.given())), ("affected", 3000))
+
+    def test_the_default_base_is_the_task_being_built(self):
+        r = self.repo
+        self.settings(affectedGate=f"mkdir -p .claude/build && printf '%s\\n' {{files}} > {self.ARGS}")
+        r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+        r.commit("a task")
+        r.write("src/early.py", "1\n")  # changed before the task started: not the task's
+        r.ok("tasks", "start", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        out = self.gate("--affected")
+        self.assertEqual(out["files"], ["src/billing/numbers.py"])
+        self.assertEqual(self.gates()[-1]["tasks"], ["invoicing/01"])
+
+    def test_tasks_built_affected_uses_the_affected_gate_over_the_tasks_changes(self):
+        r = self.repo
+        self.settings(gate="exit 1", affectedGate=f"mkdir -p .claude/build && printf '%s\\n' {{files}} > {self.ARGS}")
+        r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/", "tests/")
+        r.commit("a task")
+        r.ok("tasks", "start", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("tests/test_numbers.py", "def test(): pass\n")
+        self.assertIn("the gate (`exit 1`) fails", r.run("tasks", "built", "invoicing/01").stderr)
+        out = json.loads(r.ok("tasks", "built", "invoicing/01", "--affected", "--json"))
+        self.assertEqual((out["status"], out["gateScope"], out["gateNote"]), ("built", "affected", ""))
+        self.assertIn("src/billing/numbers.py", self.given())
+        self.assertIn("tests/test_numbers.py", self.given())
+        self.assertEqual([(g["scope"], g["step"], g["passed"]) for g in self.gates()],
+                         [("full", "verify", False), ("affected", "verify", True)])
+
+    def test_tasks_built_affected_failing_keeps_the_task_building(self):
+        r = self.repo
+        self.settings(affectedGate="echo nope; exit 1")
+        r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/", "tests/")
+        r.commit("a task")
+        r.ok("tasks", "start", "invoicing/01")
+        r.write("tests/test_numbers.py", "def test(): pass\n")
+        res = r.run("tasks", "built", "invoicing/01", "--affected")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("the affected gate (`echo nope; exit 1`) fails", res.stderr)
+        self.assertEqual(r.meta("docs/tasks/invoicing/01-numbers.md")["status"], "building")
+
+    def test_tasks_built_affected_without_one_runs_the_full_gate_and_says_so(self):
+        r = self.repo
+        r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/", "tests/")
+        r.commit("a task")
+        r.ok("tasks", "start", "invoicing/01")
+        r.write("tests/test_numbers.py", "def test(): pass\n")
+        out = r.ok("tasks", "built", "invoicing/01", "--affected")
+        self.assertIn("no `affectedGate`", out)
+        self.assertEqual([g["scope"] for g in self.gates()], ["full"])
+
+
+class AffectedCommandTest(unittest.TestCase):
+    """The `{files}` substitution: every name, however written, reaches the command as exactly one argument."""
+
+    NAMES = ["a.py", "a b.py", "it's.py", 'say "hi".py', "$(rm -rf x).py", "`x`.py", "-n.py", "*.py", "a\\b.py",
+             "tab\there.py", "ünï.py", "semi;colon.py", "amp&.py", "brace{files}.py", "dollar$HOME.py"]
+
+    def test_round_trip_through_the_shell_parser(self):
+        import random  # noqa: PLC0415
+        import shlex  # noqa: PLC0415
+        rnd = random.Random(4)
+        for n in range(200):
+            files = rnd.sample(self.NAMES, rnd.randint(1, len(self.NAMES)))
+            command, stdin = gate.affected_command("lint --fast {files} --end", files)
+            self.assertIsNone(stdin)
+            self.assertEqual(shlex.split(command), ["lint", "--fast", *files, "--end"], n)
+
+    def test_the_files_reach_a_real_shell_as_one_argument_each(self):
+        command, _ = gate.affected_command("printf '%s\\0' {files}", self.NAMES)
+        out = subprocess.run(command, shell=True, capture_output=True, check=True).stdout.decode()
+        self.assertEqual(out.split("\0")[:-1], self.NAMES)
+
+    def test_without_files_they_go_on_standard_input_one_per_line(self):
+        self.assertEqual(gate.affected_command("check", ["a b.py", "c.py"]), ("check", "a b.py\nc.py\n"))
+        self.assertEqual(gate.affected_command("check", []), ("check", ""))
+
+    def test_a_placeholder_twice_gets_the_files_twice(self):
+        command, _ = gate.affected_command("a {files} && b {files}", ["x y"])
+        self.assertEqual(command, "a 'x y' && b 'x y'")
 
 
 class GuardTest(unittest.TestCase):

@@ -30,8 +30,9 @@
                           of each run
 
 The workflow (`/discipline:build-loop`) runs these; they also work by hand. Settings come from
-.claude/review/project.json: `gate` (a runnable command), `build` ({"concurrency": 1, "maxTasks": 8}) and
-`commits` ({"by": "user" | "agent", "granularity": "task" | "proposal", "since": "<date>"}).
+.claude/review/project.json: `gate` (a runnable command), `affectedGate` (optional: the checks affected
+by the changed files, which builders run through `discipline gate --affected`), `build` ({"concurrency":
+1, "maxTasks": 8}) and `commits` ({"by": "user" | "agent", "granularity": "task" | "proposal", "since": "<date>"}).
 
 Parallel builds need the code committed: only the records (docs/, .agents/, .claude/review/) may be
 uncommitted, and the worktree gets them as they are in the repository (the tree the task started from),
@@ -50,7 +51,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import overlays, review, tasks, trace
+from . import gate as gates, overlays, review, tasks, trace
 
 STATE = review.ROOT / ".claude" / "build"
 WORKTREES = STATE / "worktrees"
@@ -110,7 +111,8 @@ def plan(max_tasks: int | None = None, stop_at: float | None = None, stop_at_5h:
     project = tasks.project()
     for item in queue["selected"]:
         item["brief"] = brief(item["file"])
-    return {**queue, "settings": {**s, "gate": tasks.gate_command(),
+    return {**queue, "settings": {**s, "gate": gates.gate_command(),
+                                  "affectedGate": gates.affected_gate_command(),
                                   "fixGate": project.get("fixGate") or "",
                                   "targetedChecks": project.get("targetedChecks") or ""},
             "quota": review.quota(stop_at, stop_at_5h),
@@ -225,7 +227,7 @@ def new_files_for(ts: list[tasks.Task]) -> tuple[list[str], list[str]]:
     owns = [o for t in ts for o in t.owns]
     seen = set().union(*(verified_new(t) for t in ts)) if ts else set()
     # The local gate cache is nobody's work, even in a repository that doesn't ignore it yet.
-    new = [f for f in git("ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0") if f and f != tasks.GATE_CACHE_FILE]
+    new = [f for f in git("ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0") if f and f != gates.GATE_CACHE_FILE]
     keep = [f for f in new if tasks.owned(f, owns) or f.startswith(tasks.COMMIT_RECORDS) or f in seen]
     return keep, [f for f in new if f not in keep]
 
@@ -234,7 +236,7 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
            cache: bool = True) -> tuple[str, list[str], str]:
     """Commit built tasks through the gate: (the short commit, the new files left out, and when the gate
     passed on this code before, "" when it ran). The gate isn't run again on code it already passed on
-    (`tasks.run_gate`), as after `tasks built` when the review changed no code, unless `cache` is off."""
+    (`gate.run_gate`), as after `tasks built` when the review changed no code, unless `cache` is off."""
     ts = [tasks.find_valid(tid) for tid in tids]
     unfinished = [t.id for t in ts if t.status != "built"]
     if unfinished:
@@ -262,17 +264,17 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
                          "separately, or move it out of the tree)")
     reused = ""
     if gate:
-        passed, tail, reused = tasks.run_gate("full", [t.id for t in ts], "commit", cache=cache)
+        passed, tail, reused = gates.run_gate("full", [t.id for t in ts], "commit", cache=cache)
         if not passed:
-            raise BuildError(f"nothing committed: the gate (`{tasks.gate_command()}`) fails:\n{tail}")
+            raise BuildError(f"nothing committed: the gate (`{gates.gate_command()}`) fails:\n{tail}")
     runs_log = review.RUNS.relative_to(review.ROOT).as_posix()
     # The gate's run, logged in the runs log, may have started that file: it goes in, and nothing else the
     # gate wrote does (generated files, snapshots, reports are not part of the tree it judged).
     if gate and runs_log not in keep and git("ls-files", "--others", "--exclude-standard", "--", runs_log).stdout.strip():
         keep.append(runs_log)
     git("add", "-u")
-    if tasks.gate_cache_tracked():  # committed before it was ignored: its local rows stay out all the same
-        git("reset", "-q", "--", tasks.GATE_CACHE_FILE, check=False)
+    if gates.gate_cache_tracked():  # committed before it was ignored: its local rows stay out all the same
+        git("reset", "-q", "--", gates.GATE_CACHE_FILE, check=False)
     if keep:
         git("add", "--", *keep)
     if not set(git("diff", "--cached", "--name-only").stdout.splitlines()) - {runs_log, ""}:

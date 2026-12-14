@@ -115,4 +115,70 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Other:
   <!-- review: {"file": "plugins/discipline/src/discipline/tasks.py", "lens": "behaviour", "title": "A gate.jsonl that git tracks is still trusted, so one machine's passes skip the gate on another's, and `build commit` keeps committing it", "unit": "records"} -->
 
+- [ ] **A17. Which changed files does the affected gate get?** — built (task gate-speed/04 · plugins/discipline/src/discipline/tasks.py affected_files; docs/SPEC.md §6.1 'The affected gate')
+  Starting a task changes its task file and proposal, and every gate run appends to runs.jsonl. Passing those to `{files}` commands is noise, and would break the cache.
+  - [x] Code files only: everything under docs/, .agents/, .claude/review/ and .claude/build/ is left out, the same as the gate cache's code tree _(recommended, built)_
+  - [ ] Every changed file except the loops' own logs (history, ledger, trees, runs, gate cache, .claude/build/)
+  - [ ] Every changed file
+  - [ ] Other:
+
+- [ ] **A18. What happens to deleted files, and when the only changes are deletions?** — built (task gate-speed/04 · plugins/discipline/src/discipline/tasks.py gate_run / affected_files)
+  Linters and test runners usually fail on paths that no longer exist. With only deletions, nothing would tell the affected tool what depended on the deleted files.
+  - [x] They are not given; if only deletions changed, the full gate runs and says so _(recommended, built)_
+  - [ ] They are given like other files
+  - [ ] They are not given; if only deletions changed, nothing runs
+  - [ ] Other:
+
+- [ ] **A19. What happens when no code files changed?** — built (task gate-speed/04 · plugins/discipline/src/discipline/tasks.py gate_run)
+  An empty `{files}` makes `pytest {files}` run every test and makes `eslint {files}` fail.
+  - [x] Nothing runs, it passes and says 'nothing to check', and nothing is logged _(recommended, built)_
+  - [ ] Run the affected command with an empty list
+  - [ ] Run the full gate
+  - [ ] Other:
+
+- [ ] **A20. What does `--since` default to?** — built (task gate-speed/04 · plugins/discipline/src/discipline/tasks.py default_since)
+  The brief says 'the task's base / HEAD' but not how the task is found when there are several, or none.
+  - [x] The base of the builder's task (.claude/build/task.json), else the one task building, else HEAD _(recommended, built)_
+  - [ ] Always HEAD
+  - [ ] Other:
+
+- [ ] **A21. How is an affected pass cached?** — built (task gate-speed/04 · plugins/discipline/src/discipline/tasks.py record_pass / gate_passed_at)
+  The same code with a different set of files to check is a different run.
+  - [x] The row carries a scope; the key is the command with `{files}` substituted, or the command plus the stdin list; rows without a scope count as full _(recommended, built)_
+  - [ ] Key by the template command only
+  - [ ] Other:
+
+- [ ] **A22. What does the fixer's prompt say when an affectedGate is set?** — built (task gate-speed/04 · plugins/discipline/workflows/review-loop.js fixerGate; build-loop.js fastGate)
+  The brief says to name the command instead of prose. Whether the affected gate includes lint is up to the project's command.
+  - [x] It replaces both fixGate and affectedTests with `discipline gate --affected` _(recommended, built)_
+  - [ ] It names `discipline gate --affected` alongside fixGate (lint)
+  - [ ] Other:
+
+- [ ] **A23. What does the retro `quality` row say about batches?** — built (task gate-speed/04 · plugins/discipline/skills/retro/SKILL.md:34)
+  Follows assumption A10 in docs/assumptions/gate-speed.md: name affectedGate once it exists. build.batch does not exist yet (task 05).
+  - [x] It adds that batches will need an affectedGate, so a project without one may propose it first; it still proposes no batch change _(recommended, built)_
+  - [ ] Leave the quality row unchanged
+  - [ ] Other:
+
+- [ ] **A24. What does the affected gate do when a {files} command is longer than the system's argument limit?** — built (task gate-speed/04 · plugins/discipline/src/discipline/gate.py gate_run; docs/SPEC.md 'The affected gate')
+  The spec says nothing about very long file lists; the operating system rejects an over-long command line.
+  - [x] Run the full gate instead and say so (over 100,000 bytes); a command reading standard input has no limit _(recommended, built)_
+  - [ ] Refuse to run (exit 2)
+  - [ ] Split the files over several runs
+  - [ ] Other:
+
+- [ ] **A25. Is --since accepted without --affected?** — built (task gate-speed/04 · plugins/discipline/src/discipline/gate.py main; docs/SPEC.md 'The affected gate')
+  The full gate doesn't use the changed files, so --since alone would be silently ignored.
+  - [x] Refuse it (argparse error, exit 2): it only sets the affected gate's comparison _(recommended, built)_
+  - [ ] Accept and ignore it
+  - [ ] Other:
+
+- [ ] **A26. `discipline gate --since REV` without `--affected` ignores REV, although the help promises exit 2 for an unknown REV** — built (plugins/discipline/src/discipline/tasks.py:1175)
+  Review (contracts): Neither the spec nor gate-speed.md says what `discipline gate --since REV` should do without `--affected`, where REV has no meaning. The help promised exit 2 for an unknown REV, but the flag was silently ignored.
+  - [x] Refuse `--since` without `--affected` (argparse error, exit 2, nothing runs); usage becomes `discipline gate [--affected [--since REV]]` _(recommended, built)_
+  - [ ] Resolve REV in both scopes (exit 2 when unknown) but otherwise ignore it for the full gate
+  - [ ] Keep ignoring it (current behaviour)
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/src/discipline/tasks.py", "lens": "contracts", "title": "`discipline gate --since REV` without `--affected` ignores REV, although the help promises exit 2 for an unknown REV", "unit": "records"} -->
+
 ## Settled

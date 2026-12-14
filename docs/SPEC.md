@@ -121,6 +121,32 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   would skew gate time); the code tree is a SHA-256 over the snapshot's entries (mode, object, path)
   outside the records, not a git tree object; `tasks built --json` carries `gateReused` (the time of
   the pass reused, "" when the gate ran).
+- **The affected gate** (docs/proposals/gate-speed.md §3.3): `affectedGate` in
+  `.claude/review/project.json` is an optional command that runs only the checks the changed files
+  affect, from the stack's own tools; the plugin never works out what is affected. It gets the changed
+  files in place of `{files}` (space separated, each shell quoted; standard input closed) or, without
+  `{files}`, on standard input, one per line. Backticks around it are dropped, and a value starting
+  with `<` (a template placeholder), `""` or `null` is no affected gate; any other non-string is a
+  `discipline check` problem. `discipline gate [--affected [--since <rev>]] [--no-cache] [--json]` runs
+  the full gate, or with `--affected` the affected one over the files changed between `<rev>` and the
+  working tree; `<rev>` defaults to the base of the task being built (the builder's
+  `.claude/build/task.json`, or else the one task building), else `HEAD`. `--since` without `--affected`
+  is refused (exit 2; assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a25). Without an `affectedGate`, `--affected` runs the full gate and says so; so does a
+  `{files}` command longer than the system's argument limit allows (over 100,000 bytes), while a command
+  reading the files on standard input has no such limit
+  (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a24). `discipline tasks built --affected` uses the affected gate,
+  over the files changed since the task's base, in place of the full one (for batches, §3.4). Both
+  scopes are timed in `runs.jsonl` with their `scope`, and cached in `gate.jsonl` by scope (a row
+  without `scope` is the full gate's); an affected pass is keyed by the command and the files it was
+  given, so it is reused only on the same code with the same files. `discipline build plan` passes the
+  setting to the build loop, whose builders are told to run `discipline gate --affected` as their fast
+  gate; the review loop's fixer is told the same, instead of `fixGate` and `affectedTests`. Exit status:
+  0 passed, 1 failed, 2 not run (no gate command, an unknown `<rev>`, `--since` without
+  `--affected`). Conventions built (assumed 2026-12-14, not confirmed;
+  docs/assumptions/gate-speed.md, task gate-speed/04): the files given are the code files, the records
+  under `docs/`, `.agents/`, `.claude/review/` and `.claude/build/` left out as from the cache's code
+  tree; deleted files are not given, and when the only changes are deletions the full gate runs; with
+  no changed code files nothing runs, it passes and nothing is logged.
 
 **What the records show: `discipline retro [--since YYYY-MM-DD] [--json]`** (docs/proposals/feedback-loop.md
 §3, "Signals"; `plugins/discipline/src/discipline/signals.py`): the signals of the §3 table, computed

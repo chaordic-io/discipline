@@ -130,6 +130,21 @@ class CheckTest(unittest.TestCase):
             self.repo.write(f"evals/answer/{facet}.yaml", "[]\n")
         self.assertEqual(self.repo.check()["rc"], 0)
 
+    def test_affected_gate_must_be_a_command(self):
+        """docs/proposals/gate-speed.md §3.3: `discipline check` validates the setting's type; unset, null and
+        "" are no affected gate."""
+        self.configured()
+        for value in ("", None, "go test ./... {files}"):
+            self.repo.write(".claude/review/project.json", json.dumps({"affectedGate": value}))
+            self.assertEqual(self.repo.check()["rc"], 0, value)
+        for value in (["make", "test"], 3, True, {"cmd": "x"}):
+            self.repo.write(".claude/review/project.json", json.dumps({"affectedGate": value}))
+            out = self.repo.check()
+            self.assertEqual(out["rc"], 1, value)
+            self.assertEqual(len(out["problems"]), 1, out["problems"])
+            self.assertIn("project settings: `affectedGate` in .claude/review/project.json must be a command",
+                          out["problems"][0])
+
     def test_handover_over_budget_warns_but_passes(self):
         self.configured()
         self.repo.write(".agents/STATUS.md", "x\n" * 151)

@@ -92,6 +92,7 @@
         "plugins/discipline/src/discipline/build.py",
         "plugins/discipline/src/discipline/decisions.py",
         "plugins/discipline/src/discipline/frontmatter.py",
+        "plugins/discipline/src/discipline/gate.py",
         "plugins/discipline/src/discipline/tasks.py",
         "plugins/discipline/src/discipline/trace.py",
         "plugins/discipline/src/discipline/work.py",

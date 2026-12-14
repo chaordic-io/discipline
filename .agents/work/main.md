@@ -33,11 +33,10 @@ docs/AGENTS.md, docs/Inbox.md, docs/templates/, docs/views/ are not ours. Git id
 <!-- The step being worked on now and the files it touches: written before the step starts, set back to
 "nothing" when it is done. A session that finds a step here knows the last one stopped in the middle
 of it, and checks those files for half-done edits before going on. -->
-- gate-speed/03 built (gate passed); build run wf_ea5d7a28-1c5 misread it as failed: its runner agent's
-  shell timed out at 2 min on the ~95 s gate + `tasks built`. Review loop wf_c484f9db-53e (cli, method,
-  records, review-loop) running; then build commit gate-speed/03 --reviewed; then fix build-loop.js run()
-  to use a 10-minute timeout (test, separate commit); rerun the loop via scriptPath
-  plugins/discipline/workflows/build-loop.js (maxTasks 10).
+- build loop from plugins/discipline/workflows/build-loop.js (scriptPath, maxTasks 10) over gate-speed/04-13
+  (01 bd4cf55, 02 8b9409e, 03 da1e42f; runner timeout fix 4th commit after). If it stops: `discipline
+  tasks list`, finish the building task by hand (tasks built --strict, review loop on its units, build
+  commit --reviewed), rerun. Tell the maintainer to restart the session when all are committed.
 
 ## Goal of this branch
 

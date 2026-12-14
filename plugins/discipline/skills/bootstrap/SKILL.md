@@ -66,8 +66,9 @@ when they run, designing review units, the gate, the usage guard) and
    themselves are generic and live in the plugin.
 10. **Review units:** replace the example units in `.claude/review/units.json` (see "Designing units"
    in `reference/setup.md`). On existing code, follow its existing structure.
-11. **The workflow's settings:** fill `.claude/review/project.json`: the gate, the fixer's gate, how to
-    find affected tests, files to check by diff. The stack examples show a complete one.
+11. **The workflow's settings:** fill `.claude/review/project.json`: the gate, the affected gate (batch
+    2, or empty), the fixer's gate, how to find affected tests, files to check by diff. The stack
+    examples show a complete one.
 12. **The gate:** create the gate command for the stack ("The gate" in `reference/setup.md`), or on an
     existing project add to the gate it has (batch 0), and make it run `discipline check`, pinned to the
     plugin's version so local runs and CI agree:
@@ -131,8 +132,9 @@ Ask only the rows that apply, naming the files `discipline init --survey` found.
 | 4 | Only if contracts are on: how is each contract written (OpenAPI, protobuf, GraphQL, JSON Schema, a library's exports), which way does generation go, and which consumers stay on old versions? | the contracts section of the review context, `units.json` context, the gate | Generate the contract from the code and the clients from the contract, and commit both; a breaking-change check against the main branch in the gate (E2). |
 | 5 | Which package ecosystems, which CI system, and how is it shipped (container images, app stores, a package registry, static hosting)? | the supply-chain section of the review context, the dependencies unit, the gate | Lockfiles committed; CI installs from them; CI actions and base images pinned by digest (E6). |
 | 6 | Where are tool versions pinned, and what is the gate command called? | `ENVIRONMENT.md`, `CLAUDE.md`, `project.json` (`gate`) | One version file for every tool (e.g. `mise.toml`), used by CI too; `make check`. |
-| 7 | Where do traces, metrics, logs and client error reports go, and who looks at them? | `ENVIRONMENT.md` "Deployment", `CLAUDE.md` | OpenTelemetry from every server process and job to one backend the team already runs or can host where the data may live; client errors through the product's own endpoint (E9). |
-| 8 | Only if `ai` lists a mode: which models and providers, under which data terms (retention, training, processing location), where prompts and eval sets live, which eval runner, and which thresholds block a change? | `profile.aiEvals`, the ai section of the review context, `docs/decisions/`, `CLAUDE.md` | Prompts in `prompts/`, one file each; eval sets in `evals/<prompt>/` with the facets of the mode (E10); models pinned to exact versions behind one client interface; a provider whose terms fit the profile's `data`. |
+| 7 | Can the gate run only the checks a change affects, and what is that command? Builders and fixers run it while building (`discipline gate --affected`); the full gate still runs before every commit. | `project.json` (`affectedGate`) | The stack's own tool, given the changed files as `{files}` or on standard input (the capability checklist in /discipline:stack has examples); none when the stack has no such tool or the full gate is already fast: leave it empty. |
+| 8 | Where do traces, metrics, logs and client error reports go, and who looks at them? | `ENVIRONMENT.md` "Deployment", `CLAUDE.md` | OpenTelemetry from every server process and job to one backend the team already runs or can host where the data may live; client errors through the product's own endpoint (E9). |
+| 9 | Only if `ai` lists a mode: which models and providers, under which data terms (retention, training, processing location), where prompts and eval sets live, which eval runner, and which thresholds block a change? | `profile.aiEvals`, the ai section of the review context, `docs/decisions/`, `CLAUDE.md` | Prompts in `prompts/`, one file each; eval sets in `evals/<prompt>/` with the facets of the mode (E10); models pinned to exact versions behind one client interface; a provider whose terms fit the profile's `data`. |
 
 ### Batch 3: how we work
 

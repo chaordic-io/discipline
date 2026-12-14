@@ -10,6 +10,14 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
 
 ## Open
 
+- [ ] **A3. Spec still gives the old `discipline gate` usage and doesn't mention the new fallback when the file list is too long** — built (docs/SPEC.md:130)
+  Review (contracts): No spec text, decision or proposal settles what the affected gate does when a {files} command is longer than the argument limit, or whether --since is accepted without --affected. The fixer built both. The spec now describes them, marked as assumed (docs/assumptions/gate-speed.md#a24 and #a25).
+  - [x] Over-long {files} command: run the full gate and say so; --since without --affected: refused, exit 2 _(recommended, built)_
+  - [ ] Over-long command: refuse to run, exit 2; --since alone: accepted and ignored
+  - [ ] Over-long command: split the files over several runs
+  - [ ] Other:
+  <!-- review: {"file": "docs/SPEC.md", "lens": "contracts", "title": "Spec still gives the old `discipline gate` usage and doesn't mention the new fallback when the file list is too long", "unit": null} -->
+
 ## Settled
 
 - A2. Bootstrap's recommended commit policy changed to agents committing as the user, with no recorded decision → Keep the new recommendation, and record a product decision (`discipline decisions new ... --kind product`) with the alternatives turned down, so the plugin-level default is explicit and can be revisited. (maintainer, 2026-12-01) → docs/decisions/2026-12-01-bootstrap-recommends-that-agents-commit-as-the-user-and-the-.md

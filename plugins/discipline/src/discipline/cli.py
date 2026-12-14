@@ -15,6 +15,10 @@
     discipline handover               size budgets of the files every session reads
     discipline doc <name>             a guide: engineering, working, stack, bootstrap, upgrade, answers, retro
     discipline work [--list]          this branch's work file (its continuation point)
+    discipline gate [--affected] [--since REV] [--no-cache] [--json]
+                                      run the project's gate, or with --affected only the checks
+                                      affected by the changed files (`affectedGate` in
+                                      .claude/review/project.json; without one, the full gate)
     discipline tasks new|list|plan|start|built|set
                                       the build steps of accepted proposals: what can be built next,
                                       and when a task is done (built, then reviewed)
@@ -51,6 +55,7 @@ COMMANDS = {
     "doc": ("doc", "main"),
     "work": ("work", "main"),
     "decisions": ("decisions", "main"),
+    "gate": ("gate", "main"),
     "tasks": ("tasks", "main"),
     "build": ("build", "main"),
     "trace": ("trace", "main"),

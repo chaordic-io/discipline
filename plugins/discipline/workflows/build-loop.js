@@ -73,7 +73,7 @@ const PLAN = {
     reviewPending: { type: 'array', items: { type: 'object' } },
     done: { type: 'number' },
     assumptions: { type: 'object', description: 'counts: open, blocking, answered, discuss, unclear' },
-    settings: { type: 'object', description: 'build {concurrency, maxTasks}, commits {by, granularity}, gate, fixGate, targetedChecks' },
+    settings: { type: 'object', description: 'build {concurrency, maxTasks}, commits {by, granularity}, gate, affectedGate, fixGate, targetedChecks' },
     quota: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
     now: { type: 'number', description: 'the time of the plan (ms); the first round\'s is when the run started' },
   },
@@ -119,7 +119,15 @@ const run = (label, phase, command, extra = '') => spawn(
   { label, phase, schema: STEP, effort: 'low' },
 )
 
-const builderPrompt = (task, settings, where, fixing) => `You are building task ${task.id} ("${task.title}") of an accepted proposal.
+// The builder's fast gate: the project's affected gate as a command when it has one (`affectedGate`,
+// run over the files changed since the task's base), else the project's prose.
+// `discipline gate --affected` runs the full gate when it has to (only deletions, no usable affectedGate),
+// so the builder gets the same timeout lesson as LONG_RUN.
+const fastGate = (settings) => settings.affectedGate
+  ? '`discipline gate --affected` (the checks affected by the files you changed since the task started; it can run the full gate and take minutes: run it in the foreground with the longest timeout your shell tool allows (600000 ms), never in the background, and wait for it to exit)'
+  : (settings.fixGate || 'the project’s lint and the affected tests')
+
+const builderPrompt = (task, settings, where, fixing) =>`You are building task ${task.id} ("${task.title}") of an accepted proposal.
 ${where ? `Work in ${where} (a git worktree of the repository): cd there first; every path below is relative to it.` : 'Work in the repository root.'}
 
 The task file (${task.file}), your brief:
@@ -129,7 +137,7 @@ ${task.brief}
 
 It owns: ${task.owns.join(', ')} (and you may update docs/). Stay inside those paths.
 ${fixing ? `\nThe task is not verified yet (\`discipline tasks built --strict\`, or the first builder stopped before finishing). Finish or fix what is reported below, then stop:\n${fixing}\n` : ''}
-Follow the builder's rules (CLAUDE.md and /discipline:working: spec first, tests in the same change, assumptions built on and reported, never commit). While iterating run targeted checks (${settings.targetedChecks || 'the tests of what you touched'}); before you finish, run the fast gate: ${settings.fixGate || 'the project’s lint and the affected tests'}. The loop runs the full gate (${settings.gate || 'the project gate'}) itself.
+Follow the builder's rules (CLAUDE.md and /discipline:working: spec first, tests in the same change, assumptions built on and reported, never commit). While iterating run targeted checks (${settings.targetedChecks || 'the tests of what you touched'}); before you finish, run the fast gate: ${fastGate(settings)}. The loop runs the full gate (${settings.gate || 'the project gate'}) itself.
 Return finished=true only when the task is built and your fast gate passes. Report every assumption (question, options with the built one first, where it shows, a line of context). If the brief leaves a blocking question (a very high bar: its wrong answer would take the product or a large piece of work in a different direction, or destroy what can't be recovered), change nothing and return it under \`blocking\`.`
 
 // The JSON line `tasks built --json` printed, from a step's verbatim output (null when there is none).

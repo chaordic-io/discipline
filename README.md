@@ -862,6 +862,17 @@ under `docs/`, `.agents/`, `.claude/review/` and `.claude/build/` left out: the 
 again on the same code, so the commit reuses the verification's pass when the review changed no code.
 Only passes are remembered; `--no-cache` on either command runs the gate anyway.
 
+While building, a project can run only the checks a change affects: `affectedGate` in
+`.claude/review/project.json` is a command from the stack's own tools (Go's test cache, `nx affected`,
+`pytest --testmon` are examples) that gets the changed files in place of `{files}`, shell quoted, or on
+standard input when it has no `{files}`. `discipline gate --affected` runs it over the code files changed
+since the task's base (`--since <rev>` to choose; the records under `docs/`, `.agents/`, `.claude/review/`
+and `.claude/build/` and deleted files aren't given, when only deletions changed the full gate runs, as it
+does when the files are too many for one `{files}` command line, and when nothing changed nothing runs), and the build loop's builders and the review loop's fixers are told to run
+it instead of the project's prose. `discipline tasks built --affected` uses it in place of the full gate.
+Without an `affectedGate`, `--affected` runs the full gate and says so. Every commit still passes the
+full gate.
+
 `discipline check` fails when a file belongs to no review unit (or to two), when the units disagree with
 the profile, when a spec rule has no test that names it (if `specRules` is on), when a prompt lacks its
 eval set and facets (if the product calls models), when an overlay is named after no lens, `builder` or
@@ -877,6 +888,7 @@ trailers, over-budget handover files.
 |---|---|
 | `discipline init [DIR] [--survey]` | Copy the templates into a repository (never overwrites) and enable the plugin; `--survey` copies nothing and lists what already exists. |
 | `discipline check` | The gate checks. |
+| `discipline gate [--affected [--since REV]] [--no-cache] [--json]` | Run the project's gate, or with `--affected` only the checks the changed files affect (`affectedGate`); timed, logged and cached by scope. |
 | `discipline tasks new · list · plan · start · built · set` | Tasks from accepted proposals: create one; every task with its state (`--json` for a tracker); what can start next; mark one building, then built after its checks (records the units the review loop reviews next); block, drop or re-ready one. |
 | `discipline build plan · prepare · integrate · commit · cleanup · record` | The build loop's bookkeeping: what to build with the settings, and each builder's brief (with the `builder` overlay); a builder's place (in place or a worktree) and guard; bringing a worktree's work back; committing through the gate with trailers; clearing what a dead run left; logging the run to `.claude/review/runs.jsonl`. |
 | `discipline assumptions [list] · add · settle` | The checklists in `docs/assumptions/`: what is open, answered, to discuss or unclear; add questions (built on, or `--blocking`; `--json` for several); settle an answer into its decision and, when it asks for a change, a task. |

@@ -7,7 +7,7 @@
                                       every task with its state (done is worked out from the review ledger)
     discipline tasks plan [--max N]   the tasks that can be built now, as JSON (one by default)
     discipline tasks start ID         mark a task building and snapshot the tree it starts from
-    discipline tasks built ID [--strict] [--no-tests REASON] [--json] [--no-cache]
+    discipline tasks built ID [--strict] [--no-tests REASON] [--json] [--no-cache] [--affected]
                                       mark a task built, after checking it: its acceptance tests exist
                                       and changed, code didn't change without a test (unless waived,
                                       with the reason), and the project's gate passes; records the
@@ -16,7 +16,9 @@
                                       that passed with the same command on the same code (the
                                       records under docs/, .agents/, .claude/review/ and
                                       .claude/build/ left out) isn't run again, unless --no-cache
-                                      (.claude/review/gate.jsonl, local)
+                                      (.claude/review/gate.jsonl, local); with --affected, the
+                                      affected gate over the files changed since the task's base in
+                                      place of the full one (`discipline gate --affected`)
     discipline tasks set ID STATUS [--reason R]
                                       draft | ready | blocked (with the reason) | dropped
 
@@ -44,17 +46,19 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import hashlib
 import json
 import re
 import subprocess
 import sys
-import time
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import frontmatter, review
+
+if TYPE_CHECKING:
+    from .gate import GateRun
 
 DIR = review.ROOT / "docs" / "tasks"
 PROPOSALS = review.ROOT / "docs" / "proposals"
@@ -624,145 +628,6 @@ def test_globs() -> list[str]:
     return [g for g in globs if isinstance(g, str)] if isinstance(globs, list) and globs else DEFAULT_TEST_GLOBS
 
 
-def gate_command() -> str:
-    """The project's gate as a command (`gate` in .claude/review/project.json; backticks around it are
-    dropped, as the template's prose sometimes has them)."""
-    return str(project().get("gate") or "").strip().strip("`").strip()
-
-
-GATE_SCOPES = ("full", "affected")
-GATE_STEPS = ("verify", "commit")
-
-
-def gate_row(started: int, seconds: float, passed: bool, scope: str = "full", tree: str = "",
-             for_tasks: list[str] | tuple[str, ...] = (), step: str = "") -> dict:
-    """One gate run, as the runs log keeps it: {kind: "gate", started (ms), seconds (one decimal), passed,
-    scope (full | affected), tree (the working tree it ran on, "" when unknown), tasks (what it verified
-    or committed: one task when verifying, the batch when committing), step (verify | commit | "")}."""
-    if scope not in GATE_SCOPES:
-        raise ValueError(f"scope must be one of {', '.join(GATE_SCOPES)}, not {scope!r}")
-    if step and step not in GATE_STEPS:
-        raise ValueError(f"step must be one of {', '.join(GATE_STEPS)}, not {step!r}")
-    return {"kind": review.GATE_KIND, "started": int(started), "seconds": round(max(0.0, float(seconds)), 1),
-            "passed": bool(passed), "scope": scope, "tree": tree or "", "tasks": list(for_tasks), "step": step}
-
-
-def record_gate(row: dict) -> None:
-    """Append a gate run to the runs log, as its own line: the log stays append-only, and two branches'
-    lines merge with git's union driver. Writing it never decides the gate: a log that can't be written
-    loses the timing, not the result."""
-    try:
-        review.append_jsonl(review.RUNS, [row])
-    except OSError:
-        pass
-
-
-# What the gate cache leaves out of the tree it keys a pass by: the records people and the loops write
-# between a task's verification and its commit (task files, review state, handover files, the build's
-# scratch files). A change only there is not a change to the code the gate judged.
-# RECORDS plus the build's scratch folder (worktrees, prompts), so a record added to RECORDS counts here too.
-CODE_RECORDS = RECORDS + (".claude/build/",)
-
-
-def code_tree(tree: str) -> str:
-    """The code in a snapshot (`review.snapshot_tree`) as one hash: every entry outside `CODE_RECORDS`
-    (mode, object and path, so a renamed or re-moded file counts too). "" when git can't read it."""
-    if not tree:
-        return ""
-    r = subprocess.run(["git", "ls-tree", "-r", "-z", "--full-tree", tree], cwd=review.ROOT, capture_output=True)
-    if r.returncode != 0:
-        return ""
-    h = hashlib.sha256()
-    for entry in r.stdout.split(b"\0"):
-        path = entry.split(b"\t", 1)[1].decode("utf-8", "surrogateescape") if b"\t" in entry else ""
-        if path and not path.startswith(CODE_RECORDS):
-            h.update(entry + b"\0")
-    return h.hexdigest()
-
-
-# The local gate cache (`review.GATE_CACHE`), relative to the root: a repository set up before it existed
-# may not ignore it yet; it is never a task's change, nor part of a commit.
-GATE_CACHE_FILE = review.GATE_CACHE.relative_to(review.ROOT).as_posix()
-
-
-def gate_cache_tracked() -> bool:
-    """Whether git tracks the gate cache (committed in a repository that didn't ignore it yet). Its rows
-    then came from other machines, whose passes say nothing about this one's environment: the cache is
-    treated as absent, neither read nor written (`run_gate`)."""
-    r = subprocess.run(["git", "ls-files", "--error-unmatch", "--", GATE_CACHE_FILE], cwd=review.ROOT,
-                       capture_output=True)
-    return r.returncode == 0
-
-
-def gate_passed_at(command: str, code: str) -> str:
-    """When `command` last passed on the code `code` (`code_tree`), from the local gate cache; "" when it
-    never did, or the cache is missing or unreadable (lines that aren't rows are skipped): a run then."""
-    if not command or not code:
-        return ""
-    try:
-        lines = review.GATE_CACHE.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return ""
-    at = ""
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict) and row.get("tree") == code and row.get("command") == command:
-            at = max(at, str(row.get("at") or "?"))
-    return at
-
-
-def record_pass(command: str, code: str) -> None:
-    """Remember that `command` passed on `code`. Only passes are kept; a cache that can't be written
-    loses time, never decides the gate. A line left unfinished (a crash mid-write) gets its own line,
-    so the new row stays readable."""
-    if not command or not code:
-        return
-    row = {"tree": code, "command": command, "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")}
-    try:
-        path = review.GATE_CACHE
-        path.parent.mkdir(parents=True, exist_ok=True)
-        lead = ""
-        if path.exists() and path.stat().st_size:
-            with path.open("rb") as fh:
-                fh.seek(-1, 2)
-                lead = "" if fh.read(1) == b"\n" else "\n"
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(lead + json.dumps(row, sort_keys=True) + "\n")
-    except OSError:
-        pass
-
-
-def run_gate(scope: str = "full", for_tasks: list[str] | tuple[str, ...] = (), step: str = "",
-             tree: str = "", cache: bool = True) -> tuple[bool, str, str]:
-    """Run the gate in the repository: (passed, the last lines of its output, when it passed before).
-    Each run is timed and logged in the runs log (`gate_row`); `tree` is the working tree it runs on,
-    snapshotted here before the run when the caller hasn't (what the gate itself writes is not what it
-    judged). With `cache`, a gate that already passed with the same command on the same code
-    (`code_tree`: the records left out) isn't run again: (True, "the gate passed on this code at <at>",
-    <at>), and nothing is logged, as nothing ran. Every pass is remembered in the local gate cache."""
-    command = gate_command()
-    if not command or command.startswith("<"):
-        raise TaskError("no gate command: set `gate` in .claude/review/project.json to the command that runs it")
-    if not tree:
-        try:
-            tree = review.snapshot_tree()
-        except (OSError, subprocess.CalledProcessError):
-            tree = ""
-    code = code_tree(tree) if not gate_cache_tracked() else ""  # a committed cache isn't this machine's
-    if cache and (at := gate_passed_at(command, code)):
-        return True, f"the gate passed on this code at {at}", at
-    started, clock = review.now_ms(), time.monotonic()
-    r = subprocess.run(command, shell=True, cwd=review.ROOT, capture_output=True, text=True)
-    record_gate(gate_row(started, time.monotonic() - clock, r.returncode == 0, scope, tree, for_tasks, step))
-    if r.returncode == 0:
-        record_pass(command, code)
-    tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-25:])
-    return r.returncode == 0, tail, ""
-
-
 def is_test(path: str) -> bool:
     return review.matches(path, test_globs())
 
@@ -860,6 +725,7 @@ def not_allowed(t: Task, base: str, changed: list[str], may_own: list[str]) -> l
     """The files changed since `base` that a build of `t` may not change: outside `may_own` and the
     records a build updates (`BUILD_RECORDS`); under .claude/review/, anything but the history and
     the ledger and tree rows of units the task doesn't touch."""
+    from .gate import GATE_CACHE_FILE  # noqa: PLC0415 -- gate imports this module
     units = {u for f in changed if (u := review.unit_of(f))} | set(units_of(t.owns))
     out = []
     for f in changed:
@@ -872,18 +738,20 @@ def not_allowed(t: Task, base: str, changed: list[str], may_own: list[str]) -> l
 
 
 def built(tid: str, strict: bool = False, no_tests: str = "", gate: bool = True,
-          cache: bool = True) -> tuple[Task, list[str], str]:
+          cache: bool = True, affected: bool = False) -> tuple[Task, list[str], GateRun | None]:
     """Mark a task built, once it is verified: its acceptance tests exist and changed, code didn't
     change without a test (unless `no_tests` gives the reason), with `strict` nothing changed outside
     what it owns (`not_allowed`: docs/ and the branch work files aside, and no review state for its own
     units), and the project's gate passes (not run again when it already passed on this code, unless
-    `cache` is off: `run_gate`). Returns the task, the files it changed outside what it owns (the
-    records under docs/, .agents/ and .claude/review/ aside) and when the gate passed before ("" when it
-    ran). On a failed check the task stays building; TaskError says why."""
+    `cache` is off: `gate.gate_run`); with `affected`, the affected gate over the files changed since the
+    task's base, in place of the full one (the full gate when the project has none). Returns the task,
+    the files it changed outside what it owns (the records under docs/, .agents/ and .claude/review/
+    aside) and the gate's run (None without `gate`). On a failed check the task stays building;
+    TaskError says why."""
     t = find_valid(tid)
     if t.status != "building":
         raise TaskError(f"{tid} is {t.status}, not building (`discipline tasks start` it first)")
-    now, reused = "", ""
+    now, run = "", None
     if t.base and review.tree_exists(t.base):
         now = review.snapshot_tree()
         changed = changed_since(t.base, now)
@@ -895,16 +763,19 @@ def built(tid: str, strict: bool = False, no_tests: str = "", gate: bool = True,
     if problems:
         raise TaskError(f"{tid} isn't built yet:\n- " + "\n- ".join(problems))
     if gate:
-        passed, tail, reused = run_gate("full", [t.id], "verify", now, cache)
-        if not passed:
-            raise TaskError(f"{tid} isn't built yet: the gate (`{gate_command()}`) fails:\n{tail}")
+        from .gate import gate_run  # noqa: PLC0415 -- gate imports this module
+        since = t.base if affected and t.base and review.tree_exists(t.base) else ""
+        run = gate_run("affected" if affected else "full", [t.id], "verify", now, cache, since)
+        if not run.passed:
+            what = "the affected gate" if run.scope == "affected" else "the gate"
+            raise TaskError(f"{tid} isn't built yet: {what} (`{run.command}`) fails:\n{run.tail}")
     fields = {"status": "built", "built": now_stamp(), "built-tree": now, "units": units}
     if now:
         review.pin_trees({now})
     if no_tests.strip():
         fields["tests-waived"] = no_tests.strip()
     write(t, **fields)
-    return find(tid), outside, reused
+    return find(tid), outside, run
 
 
 def set_status(tid: str, status: str, reason: str = "") -> Task:
@@ -952,6 +823,8 @@ def main(argv: list[str] | None = None) -> int:
     bt.add_argument("--no-tests", default="", metavar="REASON", help="code changed without a test, and why that is right")
     bt.add_argument("--json", action="store_true", help="print the built task as JSON (one line), with the units it changed")
     bt.add_argument("--no-cache", action="store_true", help="run the gate even when it already passed on this code")
+    bt.add_argument("--affected", action="store_true",
+                    help="run the affected gate (`affectedGate`) on the files changed since the task's base, in place of the full gate")
     st = sub.add_parser("set")
     st.add_argument("id")
     st.add_argument("status", choices=SETTABLE)
@@ -979,12 +852,17 @@ def main(argv: list[str] | None = None) -> int:
             t = start(a.id)
             print(f"building {t.id}: {t.title} (owns {', '.join(t.owns)})")
         elif a.cmd == "built":
-            t, outside, reused = built(a.id, a.strict, a.no_tests, cache=not a.no_cache)
+            t, outside, run = built(a.id, a.strict, a.no_tests, cache=not a.no_cache, affected=a.affected)
+            reused = run.reused if run else ""
             if a.json:
-                print(json.dumps({**as_json(t), "outside": outside, "gateReused": reused}))
+                print(json.dumps({**as_json(t), "outside": outside, "gateReused": reused,
+                                  "gateScope": run.scope if run else "", "gateNote": run.note if run else ""}))
                 return 0
+            if run and run.note:
+                print(run.note)
             if reused:
-                print(f"the gate passed on this code at {reused}; not run again (`--no-cache` runs it)")
+                print(f"the {'affected ' if run.scope == 'affected' else ''}gate passed on this code at {reused}; "
+                      "not run again (`--no-cache` runs it)")
             print(f"built {t.id}; the review loop reviews units {', '.join(t.units) or '(none changed)'} next")
             if outside:
                 print(f"warning: changed files outside what it owns: {', '.join(outside[:20])}")

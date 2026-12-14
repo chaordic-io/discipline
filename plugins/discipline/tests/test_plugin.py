@@ -312,9 +312,83 @@ class TextTest(unittest.TestCase):
         self.assertIn("name: 'review-loop'", workflow)
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class AffectedGatePromptTest(unittest.TestCase):
+    """docs/proposals/gate-speed.md §3.3: with an `affectedGate`, the build loop's builder and the review
+    loop's fixer are told to run `discipline gate --affected` (the command, not prose); without one, the
+    project's prose as before. Run through tests/run_workflow.js with scripted agents."""
+
+    COMMAND = "`discipline gate --affected`"
+    # 8cfd235: a gate that outlasts the shell's default timeout went to the background and its pass was
+    # read as a failure; `discipline gate --affected` can run the full gate, so both prompts say this.
+    LONG = "in the foreground with the longest timeout your shell tool allows (600000 ms), never in the background"
+
+    def prompts(self, script: str, responses: dict, workflows: dict | None = None) -> dict:
+        stdin = json.dumps({"script": str(PLUGIN / "workflows" / script), "args": {}, "responses": responses,
+                            "workflows": workflows or {}})
+        out = subprocess.run(["node", str(PLUGIN / "tests" / "run_workflow.js")], input=stdin, capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)["prompts"]
+
+    def builder(self, **settings) -> str:
+        t = {"id": "invoicing/01", "title": "Numbers", "file": "docs/tasks/invoicing/01-numbers.md",
+             "proposal": "docs/proposals/invoicing.md", "owns": ["src/billing/"], "units": ["billing"], "brief": "## Brief\n"}
+        plan = {"selected": [t], "waiting": [], "blocked": [], "reviewPending": [], "done": 0,
+                "assumptions": {"open": 0, "blocking": 0, "answered": 0, "discuss": 0, "unclear": 0},
+                "settings": {"build": {"concurrency": 1, "maxTasks": 8}, "commits": {"by": "user", "granularity": "task"},
+                             "gate": "make check", "fixGate": "make lint", "targetedChecks": "one module", **settings},
+                "quota": {"ok": True}}
+        ok = {"ok": True, "output": "fine"}
+        responses = {"plan:1": plan, "prepare:invoicing/01": {"ok": True, "path": "/repo"},
+                     "build:invoicing/01": {"finished": True, "assumptions": [], "summary": "s", "problems": []},
+                     "integrate:invoicing/01": ok, "built:invoicing/01": ok,
+                     "plan:2": {**plan, "selected": []}}
+        review = {"reviewed": ["billing"], "failedUnits": [], "stoppedForQuota": False}
+        return self.prompts("build-loop.js", responses, {"discipline:review-loop": review})["build:invoicing/01"]
+
+    def fixer(self, **project) -> str:
+        finding = {"lens": "behaviour", "severity": "medium", "file": "src/a.py", "title": "D1", "type": "defect",
+                   "kind": "off-by-one", "scenario": "s", "fix": "f"}
+        plan = {"lenses": ["behaviour"], "quota": {"ok": True, "known": False}, "open": [], "project": project,
+                "selected": [{"unit": "core", "lenses": ["behaviour"], "reason": "changed"}], "remainingUnits": 0, "uncovered": []}
+        responses = {"plan": plan, "touched": {"files": []},
+                     "review:core": {"findings": [finding], "coverage": [], "skipped": []},
+                     "verify:core": {"verdicts": [{"index": 0, "real": True, "reason": "yes"}]},
+                     "fix": {"fixed": ["core#1"], "rejected": [], "assumed": [], "gatePassing": True, "gateFailures": []},
+                     "delta:1": {"findings": [], "coverage": [], "skipped": []}}
+        return self.prompts("review-loop.js", responses)["fix"]
+
+    def test_the_builder_runs_the_affected_gate_when_there_is_one(self):
+        prompt = self.builder(affectedGate="go test {files}")
+        self.assertIn(f"run the fast gate: {self.COMMAND}", prompt)
+        self.assertNotIn("make lint", prompt)
+        self.assertIn(self.LONG, prompt)
+        prompt = self.builder(affectedGate="")
+        self.assertIn("run the fast gate: make lint", prompt)
+        self.assertNotIn("discipline gate", prompt)
+
+    def test_the_fixer_runs_the_affected_gate_when_there_is_one(self):
+        prompt = self.fixer(fixGate="make lint", affectedTests="the tests you touched", affectedGate="pytest --testmon")
+        self.assertIn(f"run your gate ONCE: {self.COMMAND}", prompt)
+        self.assertNotIn("the tests you touched", prompt)
+        self.assertIn(self.LONG, prompt)
+        for unset in ({}, {"affectedGate": ""}, {"affectedGate": "<the affected checks>"}, {"affectedGate": 3}):
+            prompt = self.fixer(fixGate="make lint", affectedTests="the tests you touched", **unset)
+            self.assertIn("run your gate ONCE: make lint plus the tests you touched", prompt, unset)
+            self.assertNotIn("discipline gate", prompt, unset)
+
+
 class ProjectTemplateTest(unittest.TestCase):
     """The project settings `discipline init` copies keep the generic test globs its comment and the
     CHANGELOG promise: a repository set up fresh and one upgraded count the same files as tests."""
+
+    def test_affected_gate_is_offered_empty(self) -> None:
+        """gate-speed §3.3: the template has the key, empty (no affected gate) until bootstrap fills it."""
+        template = json.loads((PLUGIN / "skills/bootstrap/templates/claude/review/project.json").read_text())
+        self.assertEqual(template["affectedGate"], "")
+        self.assertIn("{files}", template["_comment"])
+        self.assertIn("`discipline gate --affected`", template["_comment"])
+        self.assertIn("affectedGate", template["_adapt"])
 
     def test_test_globs_are_left_to_the_defaults(self) -> None:
         template = json.loads((PLUGIN / "skills/bootstrap/templates/claude/review/project.json").read_text())
@@ -448,6 +522,10 @@ class RetroSkillTest(unittest.TestCase):
         if "affectedGate" not in code:
             self.assertNotIn("affectedGate", text)
             self.assertIn("no affected-checks setting yet", gates)
+        else:  # built (gate-speed/04): the row names the setting and the command that runs it
+            self.assertIn("`affectedGate`", gates)
+            self.assertIn("`discipline gate --affected`", gates)
+            self.assertNotIn("no affected-checks setting yet", gates)
         if '"batch"' not in (PLUGIN / "src" / "discipline" / "build.py").read_text():  # where build settings are read
             self.assertNotIn("build.batch", text)
             self.assertIn("there is no batch-size setting", quality)

@@ -38,8 +38,34 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(plan["settings"]["build"], {"concurrency": 1, "maxTasks": 8})
         self.assertEqual(plan["settings"]["commits"]["by"], "user")
         self.assertEqual(plan["settings"]["gate"], "true")
+        self.assertEqual(plan["settings"]["affectedGate"], "")  # none set: the builder gets the prose
         self.assertIn("ok", plan["quota"])
         self.assertEqual(len(self.json("build", "plan", "--max", "2")["selected"]), 2)
+
+    def set_affected_gate(self, command) -> None:
+        r = self.repo
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project["affectedGate"] = command
+        r.write(".claude/review/project.json", json.dumps(project))
+        r.commit("an affected gate")
+
+    def test_plan_carries_the_affected_gate_for_the_builders_prompt(self):
+        self.set_affected_gate("`go test {files}`")
+        self.assertEqual(self.json("build", "plan")["settings"]["affectedGate"], "go test {files}")
+        self.set_affected_gate(["not", "a", "command"])  # `discipline check` reports it; the loop treats it as none
+        self.assertEqual(self.json("build", "plan")["settings"]["affectedGate"], "")
+
+    def test_a_builder_in_place_runs_the_affected_gate_over_its_own_task(self):
+        r = self.repo
+        self.set_affected_gate("printf '%s\\n' {files} > .claude/build/args")
+        r.write("src/pages/early.py", "x = 1\n")  # in the tree before the task started: not its change
+        r.ok("build", "prepare", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        out = self.json("gate", "--affected", "--json")
+        self.assertEqual((out["scope"], out["files"]), ("affected", ["src/billing/numbers.py"]))
+        self.assertEqual((r.root / ".claude/build/args").read_text(), "src/billing/numbers.py\n")
+        gates = [json.loads(line) for line in (r.root / ".claude/review/runs.jsonl").read_text().splitlines()]
+        self.assertEqual([(g["scope"], g["tasks"]) for g in gates if g.get("kind") == "gate"], [("affected", ["invoicing/01"])])
 
     def test_in_place_the_builder_works_in_the_repository_and_integrate_clears_its_guard(self):
         r = self.repo
@@ -62,7 +88,7 @@ class BuildTest(unittest.TestCase):
         (a / "src/billing/numbers.py").write_text("seq = 1\n")
         (a / "tests/billing").mkdir(parents=True)
         (a / "tests/billing/test_numbers.py").write_text("def test(): pass\n")
-        (b / "src/pages").mkdir(parents=True)
+        (b / "src/pages").mkdir(parents=True, exist_ok=True)
         (b / "src/pages/home.py").write_text("home = 1\n")
         (b / "tests/pages").mkdir(parents=True)
         (b / "tests/pages/test_home.py").write_text("def test(): pass\n")

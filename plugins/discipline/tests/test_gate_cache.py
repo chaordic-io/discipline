@@ -15,7 +15,7 @@ from unittest import mock
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from discipline import review, tasks  # noqa: E402
+from discipline import gate, review, tasks  # noqa: E402
 from test_tasks import TaskRepo  # noqa: E402
 
 REUSED = "the gate passed on this code at "
@@ -211,22 +211,22 @@ class GateCacheTest(unittest.TestCase):
 
     def test_the_cache_file_name_is_the_cache_and_the_ignored_line(self):
         from discipline import init
-        self.assertEqual(tasks.GATE_CACHE_FILE, CACHE)
-        self.assertEqual(review.ROOT / tasks.GATE_CACHE_FILE, review.GATE_CACHE)
-        self.assertIn(tasks.GATE_CACHE_FILE, init.GITIGNORE)
+        self.assertEqual(gate.GATE_CACHE_FILE, CACHE)
+        self.assertEqual(review.ROOT / gate.GATE_CACHE_FILE, review.GATE_CACHE)
+        self.assertIn(gate.GATE_CACHE_FILE, init.GITIGNORE)
 
     def test_code_records_are_the_records_and_the_build_folder(self):
-        self.assertEqual(tasks.CODE_RECORDS, tasks.RECORDS + (".claude/build/",))
+        self.assertEqual(gate.CODE_RECORDS, tasks.RECORDS + (".claude/build/",))
 
 
 def tasks_code_tree(repo: TaskRepo) -> str:
     """The code tree of the repository's working tree as the CLI computes it, in this process."""
     with mock.patch.object(review, "ROOT", repo.root), mock.patch.object(review, "INDEX", repo.root / ".claude/review/snapshot.index"):
-        return tasks.code_tree(review.snapshot_tree())
+        return gate.code_tree(review.snapshot_tree())
 
 
 class CodeTreeTest(unittest.TestCase):
-    """`tasks.code_tree` over real trees: what counts as a change to the code."""
+    """`gate.code_tree` over real trees: what counts as a change to the code."""
 
     def setUp(self):
         self.repo = TaskRepo()
@@ -242,7 +242,7 @@ class CodeTreeTest(unittest.TestCase):
     def tree(self) -> str:
         self.repo.git("add", "-A")
         self.repo.git("commit", "-q", "--allow-empty", "-m", "x")  # .claude/build/ is ignored: nothing to commit
-        return tasks.code_tree(self.repo.git("rev-parse", "HEAD^{tree}").strip())
+        return gate.code_tree(self.repo.git("rev-parse", "HEAD^{tree}").strip())
 
     def test_records_dont_count_and_code_does(self):
         r = self.repo
@@ -268,8 +268,8 @@ class CodeTreeTest(unittest.TestCase):
         self.assertNotEqual(self.tree(), before)
 
     def test_unknown_or_no_tree_gives_nothing(self):
-        self.assertEqual(tasks.code_tree(""), "")
-        self.assertEqual(tasks.code_tree("0" * 40), "")
+        self.assertEqual(gate.code_tree(""), "")
+        self.assertEqual(gate.code_tree("0" * 40), "")
 
 
 class CacheFileTest(unittest.TestCase):
@@ -286,39 +286,112 @@ class CacheFileTest(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def test_round_trip_and_the_latest_pass(self):
-        self.assertEqual(tasks.gate_passed_at("make check", "a" * 64), "")  # no file yet
-        tasks.record_pass("make check", "a" * 64)
-        at = tasks.gate_passed_at("make check", "a" * 64)
+        self.assertEqual(gate.gate_passed_at("make check", "a" * 64), "")  # no file yet
+        gate.record_pass("make check", "a" * 64)
+        at = gate.gate_passed_at("make check", "a" * 64)
         self.assertRegex(at, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
-        self.assertEqual(tasks.gate_passed_at("make test", "a" * 64), "")
-        self.assertEqual(tasks.gate_passed_at("make check", "b" * 64), "")
+        self.assertEqual(gate.gate_passed_at("make test", "a" * 64), "")
+        self.assertEqual(gate.gate_passed_at("make check", "b" * 64), "")
         with self.path.open("a") as fh:
             fh.write(json.dumps({"tree": "a" * 64, "command": "make check", "at": "2999-01-01T00:00:00Z"}) + "\n")
-        self.assertEqual(tasks.gate_passed_at("make check", "a" * 64), "2999-01-01T00:00:00Z")
+        self.assertEqual(gate.gate_passed_at("make check", "a" * 64), "2999-01-01T00:00:00Z")
 
     def test_lines_that_arent_rows_are_skipped(self):
         self.path.parent.mkdir(parents=True)
         good = json.dumps({"tree": "t", "command": "c", "at": "2026-12-01T00:00:00Z"})
         self.path.write_text("\n".join(["not json", "[1, 2]", '"text"', "null", '{"tree": "t"}', "", good]) + "\n")
-        self.assertEqual(tasks.gate_passed_at("c", "t"), "2026-12-01T00:00:00Z")
+        self.assertEqual(gate.gate_passed_at("c", "t"), "2026-12-01T00:00:00Z")
 
     def test_unreadable_bytes_mean_no_pass(self):
         self.path.parent.mkdir(parents=True)
         self.path.write_bytes(b"\xff\xfe\x00 not utf-8")
-        self.assertEqual(tasks.gate_passed_at("c", "t"), "")
+        self.assertEqual(gate.gate_passed_at("c", "t"), "")
 
     def test_nothing_is_recorded_or_found_without_a_command_or_code(self):
-        tasks.record_pass("", "t")
-        tasks.record_pass("c", "")
+        gate.record_pass("", "t")
+        gate.record_pass("c", "")
         self.assertFalse(self.path.exists())
-        self.assertEqual(tasks.gate_passed_at("", "t"), "")
-        self.assertEqual(tasks.gate_passed_at("c", ""), "")
+        self.assertEqual(gate.gate_passed_at("", "t"), "")
+        self.assertEqual(gate.gate_passed_at("c", ""), "")
 
     def test_a_cache_that_cant_be_written_loses_only_time(self):
         self.path.parent.mkdir(parents=True)
         self.path.mkdir()  # a directory where the file should be
-        tasks.record_pass("c", "t")  # no error
-        self.assertEqual(tasks.gate_passed_at("c", "t"), "")
+        gate.record_pass("c", "t")  # no error
+        self.assertEqual(gate.gate_passed_at("c", "t"), "")
+
+    def test_passes_are_keyed_by_scope_and_older_rows_are_the_full_gates(self):
+        """gate-speed §3.3: the cache applies to both scopes, keyed by scope."""
+        gate.record_pass("c", "t", "affected")
+        self.assertEqual(json.loads(self.path.read_text())["scope"], "affected")
+        self.assertNotEqual(gate.gate_passed_at("c", "t", "affected"), "")
+        self.assertEqual(gate.gate_passed_at("c", "t"), "", "an affected pass is not the full gate's")
+        with self.path.open("a") as fh:  # a row from before scopes were recorded
+            fh.write(json.dumps({"tree": "u", "command": "c", "at": "2026-12-01T00:00:00Z"}) + "\n")
+        self.assertEqual(gate.gate_passed_at("c", "u"), "2026-12-01T00:00:00Z")
+        self.assertEqual(gate.gate_passed_at("c", "u", "affected"), "")
+
+
+class AffectedGateCacheTest(unittest.TestCase):
+    """The affected gate through the cache: reused on the same code and the same files, not after a code
+    change, not for the full gate, and run with --no-cache. Real git repositories in temporary folders."""
+
+    def setUp(self):
+        self.repo = TaskRepo()
+        r = self.repo
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project["affectedGate"] = "true {files}"
+        r.write(".claude/review/project.json", json.dumps(project))
+        r.commit("an affected gate")
+
+    def tearDown(self):
+        self.repo.close()
+
+    def gate(self, *args: str) -> dict:
+        return json.loads(self.repo.ok("gate", *args, "--json"))
+
+    def gates(self) -> list[dict]:
+        path = self.repo.root / ".claude/review/runs.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [g for g in rows if g.get("kind") == "gate"]
+
+    def test_reused_on_the_same_code_by_scope(self):
+        r = self.repo
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        first = self.gate("--affected")
+        self.assertEqual((first["scope"], first["reused"]), ("affected", ""))
+        again = self.gate("--affected")
+        self.assertNotEqual(again["reused"], "")
+        self.assertIn("the affected gate passed on this code at", again["tail"])
+        r.write("docs/SPEC.md", "a record changed\n")
+        self.assertNotEqual(self.gate("--affected")["reused"], "", "a records-only change is no code change")
+        self.assertEqual(self.gate()["reused"], "", "the full gate is keyed apart")
+        self.assertEqual(self.gate("--affected", "--no-cache")["reused"], "")
+        r.write("src/billing/numbers.py", "seq = 2\n")
+        self.assertEqual(self.gate("--affected")["reused"], "")
+        self.assertEqual([g["scope"] for g in self.gates()], ["affected", "full", "affected", "affected"])
+        rows = [json.loads(line) for line in (r.root / CACHE).read_text().splitlines()]
+        self.assertEqual({row["scope"] for row in rows}, {"full", "affected"})
+        self.assertIn("true src/billing/numbers.py", {row["command"] for row in rows})
+
+    def test_the_same_code_with_other_files_is_another_run(self):
+        r = self.repo
+        r.write("src/one.py", "a = 1\n")
+        r.commit("one")
+        r.write("src/two.py", "b = 1\n")
+        self.assertEqual(self.gate("--affected")["files"], ["src/two.py"])
+        wider = self.gate("--affected", "--since", "HEAD~1")
+        self.assertEqual((wider["files"], wider["reused"]), (["src/one.py", "src/two.py"], ""))
+        self.assertNotEqual(self.gate("--affected", "--since", "HEAD~1")["reused"], "")
+        for stdin in (False, True):  # without {files} the list given on standard input is part of the key
+            if stdin:
+                project = json.loads((r.root / ".claude/review/project.json").read_text())
+                project["affectedGate"] = "cat >/dev/null"
+                r.write(".claude/review/project.json", json.dumps(project))
+            self.assertEqual(self.gate("--affected", "--since", "HEAD~1")["reused"] != "", not stdin)
+            self.assertEqual(self.gate("--affected", "--since", "HEAD")["reused"] != "", not stdin)
+            self.assertNotEqual(self.gate("--affected", "--since", "HEAD")["reused"], "")
+        self.assertEqual(len(self.gates()), 4)
 
 
 if __name__ == "__main__":

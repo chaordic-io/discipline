@@ -334,6 +334,28 @@ class StateTest(unittest.TestCase):
         self.assertLessEqual(len(plan["selected"]), 1)
         self.assertEqual(json.loads(review.RUN.read_text())["tree"], "tree")
 
+    def test_plan_sends_the_affected_gate_as_the_cli_reads_it(self):
+        """Regression: the review plan sent `affectedGate` raw, so a backticked placeholder counted as set for
+        the fixer but unset for the CLI and the build plan; it now goes through `gate.affected_gate_value`."""
+        import json
+        args = argparse.Namespace(unit=None, lens=None, max_units=1, stop_at=101)
+        for value, sent in (("`<the affected checks>`", ""), ("` pytest --testmon `", "pytest --testmon"),
+                            (3, ""), ("go test {files}", "go test {files}")):
+            path = self.tmp / "project.json"
+            path.write_text(json.dumps({"fixGate": "make lint", "affectedGate": value}))
+            out = io.StringIO()
+            with mock.patch.object(review, "PROJECT_FILE", path), \
+                    mock.patch.object(review, "snapshot_tree", return_value="tree"), redirect_stdout(out):
+                review.cmd_plan(args)
+            project = json.loads(out.getvalue())["project"]
+            self.assertEqual((project["affectedGate"], project["fixGate"]), (sent, "make lint"), value)
+        path.write_text(json.dumps({"fixGate": "make lint"}))
+        out = io.StringIO()
+        with mock.patch.object(review, "PROJECT_FILE", path), \
+                mock.patch.object(review, "snapshot_tree", return_value="tree"), redirect_stdout(out):
+            review.cmd_plan(args)
+        self.assertNotIn("affectedGate", json.loads(out.getvalue())["project"], "an absent key stays absent")
+
     def test_a_plan_stopped_at_the_usage_limit_holds_no_units(self):
         import json
         import time

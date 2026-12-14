@@ -97,6 +97,7 @@ row in common ecosystems, not recommendations: check each against step 4 of "How
 |---|---|---|---|---|---|
 | Strict lint, no warnings (S3) | golangci-lint | ESLint strict-type-checked, `tsc --strict` | ruff + mypy --strict | clippy `-D warnings` | Error Prone, Checkstyle/Spotless |
 | Unit tests + coverage threshold | `go test -cover` + a per-package gate | Vitest `--coverage` thresholds | pytest + coverage `fail_under` | cargo test + cargo-llvm-cov | JUnit + JaCoCo rules |
+| The gate can run only the affected checks, and in parallel (`affectedGate`, while building) | e.g. `go test` (its test cache reruns only packages whose inputs changed; packages run in parallel) | e.g. `nx affected`, turbo `--filter` on changed packages, Vitest `--changed` | e.g. `pytest --testmon`, pytest-xdist `-n auto` | e.g. cargo-nextest, a workspace filter on changed crates | e.g. the Gradle build cache with `--parallel` |
 | Property / fuzz tests (E5) | rapid, `testing.F` | fast-check | hypothesis | proptest, cargo-fuzz | jqwik |
 | Real services in tests (E5) | testcontainers-go | testcontainers-node | testcontainers-python | testcontainers-rs | Testcontainers |
 | Generated code is current (E2) | `sqlc diff`, re-export and diff | regenerate and `git diff --exit-code` | same | same | same |
@@ -113,6 +114,12 @@ row in common ecosystems, not recommendations: check each against step 4 of "How
 | Error logs captured in tests (E9) | a test `slog.Handler` | a pino test destination, or a spy on the logger | pytest `caplog` | `tracing-test` | Logback `ListAppender` |
 | Recorded model responses (E10; ai) | go-vcr | Polly.js, nock recordings | vcrpy, pytest-recording | wiremock with saved fixtures | WireMock record and playback |
 | Eval runner (E10; ai) | promptfoo, Inspect, or the test runner with a project harness | promptfoo, or Vitest with a project harness | Inspect, Ragas (rag facets), DeepEval, or pytest with a project harness | promptfoo, or the test runner with a project harness | promptfoo, or JUnit with a project harness |
+
+The affected-checks row is optional and goes into `affectedGate` in `.claude/review/project.json`, a
+command given the changed files as `{files}` or on standard input; builders and fixers run it through
+`discipline gate --affected`, and the full gate still runs before every commit. The plugin doesn't work
+out what is affected: the stack's tool does, and none of these sees every non-code input (configuration,
+test data, environment), which is why the full gate stays.
 
 Every stack also needs: tool versions pinned in one file (E6), CI actions and base images pinned by
 digest (E6), and `discipline check` in the gate (Python 3.10+ and git are the kit's only

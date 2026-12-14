@@ -16,6 +16,7 @@ don't. Each check reads only the project's own files:
   an Area, a warning);
 - assumptions (docs/assumptions/): open ones, answered ones to process, ones to discuss, unclear answers,
   and spec markers naming no open item (warnings: a question waiting for a person never fails the gate);
+- project settings (`.claude/review/project.json`): `affectedGate`, when set, is a command (a string);
 - tasks (docs/tasks/): readable front matter, a known status, an existing proposal and dependencies, no
   dependency cycle, no two building tasks owning the same paths; blocked tasks and proposals whose
   status disagrees with their tasks are warnings;
@@ -31,7 +32,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import (__version__, ai_evals, assumptions, build, decisions, handover, lenses, overlays, review, spec_rules,
+from . import (__version__, ai_evals, assumptions, build, decisions, gate, handover, lenses, overlays, review, spec_rules,
                tasks, work)
 
 
@@ -116,6 +117,10 @@ def run(root: Path | None = None) -> Result:
     res.section("overlays", *overlays.problems(root / ".agents" / "overlays", profile))
     errs, warns = decisions.problems(root / "docs" / "decisions", root / "docs" / "DECISIONS.md")
     res.section("decisions", errs, warns)
+    try:
+        res.section("project settings", gate.affected_gate_problems(tasks.project()))
+    except tasks.TaskError:
+        pass  # an unreadable project.json is reported once, under commits (`build.settings`)
     res.section("tasks", *tasks.problems())
     try:
         untraced = build.untraced_commits()

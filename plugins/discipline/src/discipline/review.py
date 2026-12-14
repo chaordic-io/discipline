@@ -341,6 +341,9 @@ def cmd_plan(a) -> None:
         run["finished"] = run["started"]
     save(RUN, run)
     project = load(PROJECT_FILE, {})
+    if isinstance(project, dict) and "affectedGate" in project:
+        from . import gate  # noqa: PLC0415  (gate imports this module)
+        project = {**project, "affectedGate": gate.affected_gate_value(project["affectedGate"])}
     from . import lenses as lens_rules  # noqa: PLC0415
     print(json.dumps({
         "lenses": list(UNITS["lenses"]),

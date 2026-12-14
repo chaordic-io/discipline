@@ -16,7 +16,8 @@ stack. It has:
   part with the criteria each rests on, check every tool, record the result;
 - **shapes by product kind**: the parts each kind of product usually needs, and the engineering
   principles the stack must support best for it;
-- the **capability checklist**: what the gate and the review loop need from the stack, with tools that
+- the **capability checklist**: what the gate and the review loop need from the stack (among them, a
+  gate that can run only the affected checks, and in parallel: `affectedGate`), with tools that
   illustrate each row in Go, TypeScript, Python, Rust and the JVM. Illustrations, not recommendations:
   check each tool before adopting it.
 
