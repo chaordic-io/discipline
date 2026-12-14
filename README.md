@@ -426,8 +426,10 @@ flowchart TD
     CM --> AN
 ```
 
-It stops when nothing is ready, when a task still fails verification after one repair, or at the usage
-or task limit, and reports what waits and why. With `build.concurrency` above 1, tasks whose paths
+Tasks built earlier and still awaiting review (`reviewPending` in `discipline build plan`) go first: a
+round reviews and commits them before it builds anything new, and stops, nothing built, when that
+review doesn't complete. It stops when nothing is ready, when a task still fails verification after one
+repair, or at the usage or task limit, and reports what waits and why. With `build.concurrency` above 1, tasks whose paths
 don't overlap are built in parallel git worktrees and brought back one at a time as patches; the
 builders report their assumptions instead of writing them, so nothing races. The build loop only
 commits when `commits.by` in `.claude/review/project.json` is `agent`, and only through the gate. It

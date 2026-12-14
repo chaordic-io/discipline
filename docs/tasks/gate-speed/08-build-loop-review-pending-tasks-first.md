@@ -1,13 +1,19 @@
 ---
 title: 'Build loop: review-pending tasks first'
 proposal: docs/proposals/gate-speed.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/skills/, README.md, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/tasks.py, plugins/discipline/workflows/build-loop.js, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_build_loop.py, plugins/discipline/tests/run_workflow.js] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [gate-speed/07]  # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: []                     # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_build_loop.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-14T15:18:06.026Z'
+base: 8390d0735946aa1efd3b40e8ae3fd23abee7c6fe
+built: '2026-12-14T15:24:16.210Z'
+built-tree: 14a9881dea6ce8ad4c0ecd1b4c363b9a5d8da50c
+units: [method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -35,3 +41,9 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+- `build plan` adds `title`, `file`, `proposal`, `owns`, `units` and `brief` to each `reviewPending`
+  entry (in build.py, so `tasks plan`'s output is unchanged); the loop closes them as a batch of their
+  own through the same path as any batch (review, commit `--reviewed`, the batch repair, the push).
+- Assumed, listed by the build loop in docs/assumptions/gate-speed.md: a task still pending after this
+  run reviewed it stops the loop rather than being reviewed again; with `review: false` pending tasks
+  are left alone; they don't count towards the task limit; units fall back to those of the pending pairs.

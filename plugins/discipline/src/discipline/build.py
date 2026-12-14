@@ -198,13 +198,26 @@ def plan(max_tasks: int | None = None, stop_at: float | None = None, stop_at_5h:
     alone = any(t.alone for t in held)
     full = batch_closes(len(held), lines, limits, alone)
     n = 0 if full else 1 if held else max(1, int(max_tasks or s["build"]["concurrency"] or 1))
-    queue = tasks.plan(n, batch=[t.id for t in held])
+    loaded = tasks.all_tasks()  # once: `tasks.plan` reads them, and the review-pending entries below
+    queue = tasks.plan(n, tasks=loaded, batch=[t.id for t in held])
     quota = review.quota(stop_at, stop_at_5h)
     next_alone = not queue["selected"] and any(w["reason"] == tasks.ALONE_WAIT for w in queue["waiting"])
     close = full or batch_closes(len(held), lines, limits, alone, next_alone, bool(queue["selected"]), bool(quota.get("ok")))
     project = tasks.project()
     for item in queue["selected"]:
         item["brief"] = brief(item["file"])
+    if queue["reviewPending"]:
+        # The loop reviews and commits these before building anything new (gate-speed.md §3.7): their
+        # recorded units, what a batch repair of their commit needs (the paths, the brief), and
+        # `reviewing`, the units of theirs a live review run holds: the loop leaves such a task to that
+        # run this round, so two review loops never work on one unit (assumed: gate-speed.md#a47).
+        by_id = {t.id: t for t in loaded}
+        active = set(review.active_units())
+        for item in queue["reviewPending"]:
+            t = by_id[item["id"]]
+            mine = set(t.units or tasks.units_of(t.owns)) | {p.split(":", 1)[0] for p in item["pairs"]}
+            item.update({"title": t.title, "file": t.rel(), "proposal": t.proposal, "owns": t.owns,
+                         "units": t.units, "brief": brief(t.rel()), "reviewing": sorted(active & mine)})
     return {**queue, "settings": {**s, "gate": gates.gate_command(),
                                   "affectedGate": affected,
                                   "fixGate": project.get("fixGate") or "",
@@ -360,7 +373,9 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
         pending = [f"{t.id} ({', '.join(p[:4])}{' …' if len(p) > 4 else ''})" for t in ts if (p := tasks.unreviewed(t, rows))]
         if pending:
             raise BuildError(f"nothing committed: not reviewed since they were built: {'; '.join(pending)} "
-                             "(run the review loop over their units first)")
+                             "(run the review loop over their units first; if it finds them current, they were "
+                             "reviewed before the task was marked built: requeue the pairs with `discipline review "
+                             "requeue --unit <unit> --lens <lens> --reason <why>`, then review again)")
     keep, left = new_files_for(ts)
     # The gate runs on the working tree, left-out files included: a left-out code file could make it pass
     # on a tree that isn't the one committed. Notes and other Markdown can't, so they just stay out.

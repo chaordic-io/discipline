@@ -178,7 +178,9 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
   (`discipline build push`, never forced, never the default branch unless `commits.pushDefault`) when
   `commits.push` is `agent`. It stops when nothing is ready, when a task still fails verification after
   one repair, when a push fails (the commit stays), or at the usage or task limit. Before each round it
-  processes answered assumptions (`discipline doc answers`). With `build.concurrency` above 1, tasks
+  processes answered assumptions (`discipline doc answers`), then reviews and commits tasks built
+  earlier and still awaiting review (`reviewPending`) before building anything new; when that review
+  doesn't complete it stops with nothing built. With `build.concurrency` above 1, tasks
   whose paths don't overlap are built in parallel worktrees (the code must be committed first). With
   `build.batch` above one task and an `affectedGate`, it builds a batch before it reviews: each task
   verified with `discipline tasks built --strict --affected` (a task depending on one in the batch may

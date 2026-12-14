@@ -212,6 +212,23 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   docs/assumptions/gate-speed.md, task gate-speed/07): `discipline check` compares `commits.by` as
   well as `commits.push`; a branch tracking the default branch under another name counts as the
   default branch; a `WORKING.md` stating more than one policy is not compared.
+- **Review-pending tasks first** (docs/proposals/gate-speed.md §3.7): `discipline build plan` lists the
+  tasks built but not yet reviewed in `reviewPending`, each with its `pairs` still due and, for the build
+  loop, its `title`, `file`, `proposal`, `owns`, recorded `units`, `brief` and `reviewing` (the units of
+  these a live review run holds). When a round's plan lists
+  any (outside the loop's open batch), the build loop closes them as a batch of their own before building
+  anything new: the review loop over their recorded units (the units of their pending pairs when none
+  are recorded), then, when agents commit, `discipline build commit <ids> --reviewed` (the batch repair
+  when its gate fails) and `discipline build push` when agents push; then it plans again. A review that
+  doesn't complete stops the loop with nothing built, saying why. Conventions built (assumed 2026-12-14,
+  not confirmed; docs/assumptions/gate-speed.md, task gate-speed/08): a task still pending after this
+  run reviewed it stops the loop (named in `reviewPending` of the result) rather than being reviewed
+  again, and the stop names `discipline review requeue` for its pending pairs (they may have been
+  reviewed before the task was marked built, so the review loop finds them current); with the review
+  off (`review: false`) they are left as they are; they don't count towards the task limit. A task whose
+  units a live review run holds (`reviewing`) is left to that run for the round, and the loop builds on;
+  when the loop stops in a round that held any, the result names them in `reviewHeld` and the stop says
+  which review run each awaits (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a47).
 
 **What the records show: `discipline retro [--since YYYY-MM-DD] [--json]`** (docs/proposals/feedback-loop.md
 §3, "Signals"; `plugins/discipline/src/discipline/signals.py`): the signals of the §3 table, computed

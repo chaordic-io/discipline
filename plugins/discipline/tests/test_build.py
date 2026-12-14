@@ -49,6 +49,34 @@ class BuildTest(unittest.TestCase):
         self.assertIn("ok", plan["quota"])
         self.assertEqual(len(self.json("build", "plan", "--max", "2")["selected"]), 2)
 
+    def test_plan_gives_review_pending_tasks_with_their_recorded_units_paths_and_brief(self):
+        """docs/proposals/gate-speed.md §3.7: the build loop reviews and commits them before anything new."""
+        r = self.repo
+        self.assertEqual(self.json("build", "plan")["reviewPending"], [])
+        r.ok("tasks", "start", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.ok("tasks", "built", "invoicing/01", "--no-tests", "fixture code; these tests are about the plan")
+        pending = self.json("build", "plan")["reviewPending"]
+        self.assertEqual([p["id"] for p in pending], ["invoicing/01"])
+        p = pending[0]
+        self.assertEqual((p["units"], p["owns"], p["file"], p["proposal"], p["title"]),
+                         (["billing"], ["src/billing/", "tests/billing/"], "docs/tasks/invoicing/01-numbers.md",
+                          "docs/proposals/invoicing.md", "Numbers"))
+        self.assertTrue(p["pairs"])
+        self.assertIn("## Brief", p["brief"])
+        self.assertEqual(p["reviewing"], [])
+
+    def test_a_review_pending_task_on_units_a_live_review_run_holds_is_tagged_until_the_run_marks(self):
+        """Regression (review-loop#1): the build loop started a second review over units a live run held."""
+        r = self.repo
+        r.ok("tasks", "start", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.ok("tasks", "built", "invoicing/01", "--no-tests", "fixture code; these tests are about the plan")
+        r.ok("review", "plan", "--unit", "billing")
+        self.assertEqual(self.json("build", "plan")["reviewPending"][0]["reviewing"], ["billing"])
+        r.ok("review", "mark")
+        self.assertEqual(self.json("build", "plan")["reviewPending"][0]["reviewing"], [])
+
     def set_affected_gate(self, command) -> None:
         r = self.repo
         project = json.loads((r.root / ".claude/review/project.json").read_text())
@@ -333,6 +361,8 @@ class BuildTest(unittest.TestCase):
         out = r.run("build", "commit", "invoicing/01", "--reviewed")
         self.assertEqual(out.returncode, 2)
         self.assertIn("not reviewed since they were built: invoicing/01 (billing:", out.stderr)
+        # Reviewed before it was marked built, the review loop finds the pairs current: the requeue is named.
+        self.assertIn("`discipline review requeue --unit <unit> --lens <lens> --reason <why>`", out.stderr)
         r.review_all("billing")
         r.ok("build", "commit", "invoicing/01", "--reviewed")
 

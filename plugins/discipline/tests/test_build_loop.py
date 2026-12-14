@@ -450,6 +450,120 @@ class BuildLoopTest(unittest.TestCase):
         self.assertNotIn("confine:1", out["prompts"])
         self.assertEqual(out["result"]["stopped"], "commit failed")
 
+    # Review-pending tasks first (docs/proposals/gate-speed.md §3.7, task gate-speed/08). Regression: the loop
+    # stopped at once ("nothing ready") when an earlier run left tasks built but not reviewed.
+    @staticmethod
+    def pending(tid="invoicing/01", units=("billing",)) -> dict:
+        """A `reviewPending` entry as `discipline build plan` gives it: the task with its recorded units."""
+        return {**task(tid, units), "pairs": [f"{u}:correctness" for u in units]}
+
+    def with_pending(self, pending, selected=(), **kw) -> dict:
+        return {**plan(list(selected), **kw), "reviewPending": list(pending)}
+
+    def test_review_pending_tasks_are_reviewed_committed_and_pushed_before_anything_new_is_built(self):
+        waits = [{"id": "invoicing/02", "reason": "depends on invoicing/01 (built, review pending)"}]
+        responses = self.happy("invoicing/02", **{
+            "plan:1": self.with_pending([self.pending()], waiting=waits, push="agent"), "commit:1": OK, "push:1": OK,
+            "plan:2": plan([task("invoicing/02", ("pages",))], push="agent"), "commit:2": OK, "push:2": OK, "plan:3": plan([])})
+        out = self.run_loop(responses)
+        r, p = out["result"], out["prompts"]
+        self.assertEqual((r["committed"], r["pushed"], r["built"], r["stopped"]),
+                         (["invoicing/01", "invoicing/02"], ["invoicing/01", "invoicing/02"], ["invoicing/02"], "nothing left to build"))
+        self.assertIn("`discipline build commit invoicing/01 --reviewed`", p["commit:1"])
+        labels = list(p)
+        self.assertLess(labels.index("push:1"), labels.index("plan:2"))  # committed and pushed before the next plan
+        self.assertEqual(out["calls"][0], {"name": "discipline:review-loop", "args": {"units": ["billing"]}})
+        self.assertEqual(r["run"]["tasks"], ["invoicing/02"])  # the task limit counts what this run started
+        self.assertTrue(any("invoicing/01 built earlier and awaiting review" in line for line in out["logs"]), out["logs"])
+
+    def test_review_pending_tasks_go_first_even_when_another_task_is_ready(self):
+        responses = self.happy("invoicing/02", **{
+            "plan:1": self.with_pending([self.pending()], [task("invoicing/02", ("pages",))]), "commit:1": OK,
+            "plan:2": plan([task("invoicing/02", ("pages",))]), "commit:2": OK, "plan:3": plan([])})
+        out = self.run_loop(responses)
+        labels = list(out["prompts"])
+        self.assertLess(labels.index("commit:1"), labels.index("prepare:invoicing/02"))
+        self.assertEqual(out["result"]["committed"], ["invoicing/01", "invoicing/02"])
+        self.assertIn("build commit invoicing/02 --reviewed", out["prompts"]["commit:2"])
+
+    def test_a_review_of_pending_tasks_that_does_not_complete_stops_the_loop_without_building(self):
+        responses = {"plan:1": self.with_pending([self.pending()], [task("invoicing/02", ("pages",))]), "plan:2": plan([])}
+        for workflows in ({"discipline:review-loop": {**CLEAN_REVIEW, "failedUnits": ["billing"]}}, {}):  # failed; can't run
+            out = self.run_loop(responses, workflows=workflows)
+            r, p = out["result"], out["prompts"]
+            self.assertEqual(r["stopped"], "the review of invoicing/01 did not complete; nothing committed")
+            self.assertEqual((r["built"], r["committed"], r["uncommitted"]), ([], [], ["invoicing/01"]))
+            for label in ("prepare:invoicing/02", "build:invoicing/02", "commit:1", "plan:2"):
+                self.assertNotIn(label, p)
+        stopped = self.run_loop(responses, workflows={"discipline:review-loop": {**CLEAN_REVIEW, "stoppedForQuota": True}})["result"]
+        self.assertEqual(stopped["stopped"], "usage limit reached during the review")
+        self.assertEqual(stopped["built"], [])
+
+    def test_when_the_user_commits_review_pending_tasks_are_reviewed_and_not_committed(self):
+        responses = self.happy("invoicing/02", **{
+            "plan:1": self.with_pending([self.pending()], by="user"), "plan:2": plan([task("invoicing/02", ("pages",))], by="user")})
+        out = self.run_loop(responses)
+        self.assertEqual([c["args"] for c in out["calls"]], [{"units": ["billing"]}, {"units": ["pages"]}])
+        self.assertEqual((out["result"]["committed"], out["result"]["built"]), ([], ["invoicing/02"]))
+        self.assertNotIn("commit:1", out["prompts"])
+
+    def test_units_come_from_the_pending_pairs_when_none_are_recorded(self):
+        entry = {**self.pending(units=("billing", "pages")), "units": []}
+        out = self.run_loop({"plan:1": self.with_pending([entry]), "commit:1": OK, "plan:2": plan([])})
+        self.assertEqual(out["calls"], [{"name": "discipline:review-loop", "args": {"units": ["billing", "pages"]}}])
+        self.assertEqual(out["result"]["committed"], ["invoicing/01"])
+
+    def test_a_task_still_pending_after_its_review_stops_the_loop_instead_of_reviewing_again(self):
+        out = self.run_loop({"plan:1": self.with_pending([self.pending()], by="user"),
+                             "plan:2": self.with_pending([self.pending()], [task("invoicing/02")], by="user")})
+        r = out["result"]
+        self.assertEqual(len(out["calls"]), 1)
+        self.assertEqual(r["reviewPending"], ["invoicing/01"])
+        self.assertIn("invoicing/01 still awaits review after this run reviewed it", r["stopped"])
+        self.assertNotIn("prepare:invoicing/02", out["prompts"])
+
+    def test_a_task_still_pending_after_a_clean_review_names_the_requeue_of_its_pairs(self):
+        """Regression (review-loop#2): reviewed before it was marked built, its pairs are current, so the
+        review loop finds nothing to do and running it again changes nothing: the stop names the requeue."""
+        entry = {**self.pending(units=("billing", "pages")), "pairs": ["billing:correctness", "billing:security", "pages:correctness"]}
+        out = self.run_loop({"plan:1": self.with_pending([entry], by="user"), "plan:2": self.with_pending([entry], by="user")})
+        stopped = out["result"]["stopped"]
+        self.assertIn('`discipline review requeue --unit billing --lens correctness --lens security --reason "<why>"`', stopped)
+        self.assertIn('`discipline review requeue --unit pages --lens correctness --reason "<why>"`', stopped)
+
+    def test_a_pending_task_whose_units_a_live_review_run_holds_is_not_reviewed(self):
+        """Regression (review-loop#1): the loop started a second review loop over units a live run held."""
+        held = {**self.pending(), "reviewing": ["billing"]}
+        out = self.run_loop(self.happy("invoicing/02", **{
+            "plan:1": self.with_pending([held], [task("invoicing/02", ("pages",))]), "commit:1": OK, "plan:2": plan([])}))
+        self.assertEqual(out["calls"], [{"name": "discipline:review-loop", "args": {"units": ["pages"]}}])
+        self.assertEqual(out["result"]["committed"], ["invoicing/02"])
+        self.assertTrue(any("invoicing/01 (billing) awaiting review, left to the review run" in line for line in out["logs"]), out["logs"])
+
+    def test_a_held_pending_task_is_named_in_the_result_when_nothing_else_is_ready(self):
+        """Regression (delta1#1): the loop stopped with "nothing left to build" and a result that never named
+        the held task, still built and uncommitted."""
+        held = {**self.pending(), "reviewing": ["billing"]}
+        out = self.run_loop({"plan:1": self.with_pending([held])})
+        r = out["result"]
+        self.assertEqual(out["calls"], [])
+        self.assertEqual(r["reviewHeld"], ["invoicing/01"])
+        self.assertEqual(r["stopped"], "nothing left to build; invoicing/01 awaits the review run on billing")
+        self.assertNotIn("reviewPending", r)
+
+    def test_with_the_review_off_or_a_batch_open_pending_tasks_are_left_alone(self):
+        out = self.run_loop(self.happy("invoicing/02", **{"plan:1": self.with_pending([self.pending()], [task("invoicing/02")])}),
+                            args={"review": False})
+        self.assertEqual(out["result"]["committed"], ["invoicing/02"])
+        self.assertEqual(out["calls"], [])
+        self.assertNotIn("--reviewed", out["prompts"]["commit:1"])
+        # The open batch's own tasks are built and unreviewed, so the plan lists them too: not reviewed twice.
+        batch = self.batch_of_two()
+        batch["plan:2"] = {**batch["plan:2"], "reviewPending": [self.pending()]}
+        out = self.run_loop(batch)
+        self.assertEqual(out["result"]["committed"], ["invoicing/01", "invoicing/02"])
+        self.assertEqual(out["calls"], [{"name": "discipline:review-loop", "args": {"units": ["billing", "pages"]}}])
+
     def test_nothing_ready_reports_what_waits(self):
         waits = [{"id": "invoicing/03", "reason": "waits on blocking assumptions docs/assumptions/invoicing.md#a1"}]
         r = self.run_loop({"plan:1": plan([], waiting=waits)})["result"]

@@ -3,7 +3,7 @@ export const meta = {
   description: 'Build accepted proposals: plan ready tasks → builder per task → verify (tests, gate) → list assumptions → review loop → commit, a task or a batch at a time, until nothing is ready',
   whenToUse: 'To build the tasks of accepted proposals unattended. Each round plans what can start (`discipline build plan`), builds it, verifies it with `discipline tasks built`, and lists the builders’ assumptions; when the batch closes (`build.batch`, one task by default), it runs the review loop over what the batch built, and commits it when the commit policy lets agents commit. Args: { maxTasks?: number (default build.maxTasks, 8), concurrency?: number (default build.concurrency, 1; more builds tasks whose paths don’t overlap in parallel worktrees), review?: boolean (default true), stopAt?: number, stopAt5h?: number (usage limits, as in the review loop) }. Progress: `discipline tasks list`.',
   phases: [
-    { title: 'Plan', detail: 'process answered assumptions; pick the tasks that can start, or close the open batch' },
+    { title: 'Plan', detail: 'process answered assumptions; review and commit tasks built earlier and awaiting review; pick the tasks that can start, or close the open batch' },
     { title: 'Build', detail: 'one builder per task, inside its paths; in parallel worktrees when concurrency > 1 and no batch is open' },
     { title: 'Verify', detail: 'bring the work back, then `discipline tasks built --strict` (with `--affected` in batches): acceptance tests, tests with code, the gate; one repair attempt' },
     { title: 'Review', detail: 'the review loop over the units the batch built, once' },
@@ -51,6 +51,16 @@ export const meta = {
 // - When agents push (`commits.push` is `agent`, docs/proposals/gate-speed.md §3.6), every successful
 //   commit is followed by `discipline build push` (the branch to its upstream, never forced, never the
 //   default branch unless `commits.pushDefault`); a failed push is reported and stops the loop, the commit stays.
+// - Review-pending tasks first (docs/proposals/gate-speed.md §3.7): when the plan lists tasks built but not
+//   yet reviewed (`reviewPending`, built by another run or a person; `build plan` gives their recorded units,
+//   paths and briefs), the round closes them as a batch of their own before building anything new: the
+//   review loop over their units, then `build commit <ids> --reviewed` and the push when agents commit and
+//   push (the batch repair too, when its gate fails). A review that doesn't complete stops the loop, nothing
+//   built. Each is reviewed once per run: still pending after that, the loop stops and says so, naming the
+//   requeue of its pending pairs for when they were reviewed before it was marked built. One whose units a
+//   live review run holds (`reviewing`) is left to that run; a stop in that round names it (`reviewHeld` in
+//   the result). With the review off (`review: false`) they are
+//   left as they are.
 // - A builder that reports it didn't finish gets the repair attempt with its own problems as the brief.
 // - A failure stops the loop rather than being worked around: a task that can't be verified after one
 //   repair stays `building`, for a person or the next session, and the result says why.
@@ -213,6 +223,7 @@ let answersTried = -1 // the answered count last processed: never retried while 
 let runStarted = null // the first plan's `now`: when this run started
 const tasksStarted = []
 let repairs = 0
+const pendingTried = new Set() // review-pending tasks this run reviewed: never reviewed twice
 // The open batch: tasks verified and not yet reviewed and committed, with the lines of code they changed.
 let open = []
 let openLines = 0
@@ -362,6 +373,40 @@ for (let round = 1; ; round++) {
     if (done && done.ok) { log(`processed ${answered} answered assumption(s)`); continue }
     log('could not process the answered assumptions; building on')
   }
+  // Tasks built earlier (another run, a person) and awaiting review: reviewed and committed first, as a
+  // batch of their own, before anything new is built (docs/proposals/gate-speed.md §3.7). Not with the
+  // review off, and not the open batch's own tasks (built, so listed too).
+  // A task whose units a live review run holds (`reviewing`) is left to that run this round: two review
+  // loops never work on one unit.
+  const listed = doReview && !open.length ? (plan.reviewPending || []).filter((t) => t && t.id) : []
+  const held = listed.filter((t) => Array.isArray(t.reviewing) && t.reviewing.length)
+  if (held.length) log(`round ${round}: ${held.map((t) => `${t.id} (${t.reviewing.join(', ')})`).join(', ')} awaiting review, left to the review run working on ${held.length === 1 ? 'its' : 'their'} units`)
+  const pending = listed.filter((t) => !held.includes(t))
+  if (pending.length) {
+    const again = pending.filter((t) => pendingTried.has(t.id))
+    if (again.length) {
+      // Reviewed in this run already and still pending: the review left pairs for a later run, or found
+      // them current because they were reviewed before the task was marked built (then running the review
+      // loop again changes nothing, so the stop names the requeue of the pending pairs). No retrying.
+      const lensesOf = {}
+      again.flatMap((t) => t.pairs || []).forEach((p) => {
+        const [u, l] = String(p).split(':')
+        if (u && l) lensesOf[u] = [...new Set([...(lensesOf[u] || []), l])]
+      })
+      const requeue = Object.entries(lensesOf).map(([u, ls]) => `\`discipline review requeue --unit ${u} ${ls.map((l) => `--lens ${l}`).join(' ')} --reason "<why>"\``).join(', ')
+      stopped = `${again.map((t) => t.id).join(', ')} still await${again.length === 1 ? 's' : ''} review after this run reviewed ${again.length === 1 ? 'it' : 'them'}: run /discipline:review-loop over ${again.length === 1 ? 'its' : 'their'} units, then build again${requeue ? `; if that review finds every pair current (reviewed before the task was marked built), requeue the pending pairs first: ${requeue}` : ''}`
+      results.reviewPending = again.map((t) => t.id)
+      break
+    }
+    pending.forEach((t) => pendingTried.add(t.id))
+    log(`round ${round}: ${pending.map((t) => t.id).join(', ')} built earlier and awaiting review: reviewing ${settings.commits && settings.commits.by === 'agent' ? 'and committing ' : ''}${pending.length === 1 ? 'it' : 'them'} before building anything new`)
+    // Their recorded units (`tasks built`), else the units of the pairs still pending.
+    open = pending.map((t) => ({ owns: [], brief: '', title: t.id, file: '', ...t,
+      units: Array.isArray(t.units) && t.units.length ? t.units : [...new Set((t.pairs || []).map((p) => String(p).split(':')[0]))] }))
+    await closeBatch(round, 'built earlier, awaiting review')
+    if (stopped) break
+    continue
+  }
   const picked = plan.selected.slice(0, Math.max(0, limit - started))
   if (!picked.length && open.length) {
     // The open batch can take no more: close it, then plan again (its review makes its tasks done, so the
@@ -373,6 +418,12 @@ for (let round = 1; ; round++) {
   }
   if (!picked.length) {
     stopped = started >= limit ? `task limit reached (${limit})` : (plan.waiting.length ? 'nothing ready: every remaining task waits (see waiting)' : 'nothing left to build')
+    // Held review-pending tasks are built and uncommitted: the result names them, so a stop that says
+    // nothing is left doesn't read as all work done.
+    if (held.length) {
+      results.reviewHeld = held.map((t) => t.id)
+      stopped += `; ${held.map((t) => `${t.id} awaits the review run on ${t.reviewing.join(', ')}`).join('; ')}`
+    }
     results.waiting = plan.waiting
     results.blocked = plan.blocked || []
     break

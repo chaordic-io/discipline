@@ -287,4 +287,52 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Other:
   <!-- review: {"file": "plugins/discipline/skills/bootstrap/SKILL.md", "lens": "ai", "title": "E10: bootstrap question 1 says to set commits.pushDefault 'only if the user lets agents push the default branch' but never asks that", "unit": "method"} -->
 
+- [ ] **A43. What does the loop do when a review-pending task is still pending after this run's review completed (for example, the review loop's maxUnits cap left pairs for later, and the user commits)?** — built (task gate-speed/08 · plugins/discipline/workflows/build-loop.js (pendingTried); docs/SPEC.md Review-pending tasks first)
+  The spec says to review them first but not what happens when a completed review leaves pairs due. Stopping rules out an endless loop.
+  - [x] Stop the loop and name the task in the result's reviewPending, rather than reviewing it again _(recommended, built)_
+  - [ ] Review it again each round until no pairs remain
+  - [ ] Ignore it and build on
+  - [ ] Other:
+
+- [ ] **A44. With the review off (args.review false), what happens to review-pending tasks?** — built (task gate-speed/08 · plugins/discipline/workflows/build-loop.js (pending computed only when doReview))
+  Committing work from an earlier run unreviewed just because this run skips review seemed too far.
+  - [x] Leave them as they are and build on, as before this change _(recommended, built)_
+  - [ ] Commit them without review when agents commit
+  - [ ] Other:
+
+- [ ] **A45. Do review-pending tasks count towards this run's task limit (maxTasks)?** — built (task gate-speed/08 · plugins/discipline/workflows/build-loop.js)
+  They were built earlier; the limit and the runs log's tasks list cover what this run started.
+  - [x] No: the limit counts only tasks this run starts _(recommended, built)_
+  - [ ] Yes
+  - [ ] Other:
+
+- [ ] **A46. Which units are reviewed when a pending task has no recorded units?** — built (task gate-speed/08 · plugins/discipline/workflows/build-loop.js)
+  Normally the recorded units from `tasks built` are used; this fallback only covers a missing record.
+  - [x] The units of its pending (unit:lens) pairs _(recommended, built)_
+  - [ ] The units of its owned paths (units_of(owns))
+  - [ ] Other:
+
+- [ ] **A47. When a review-pending task's units are held by a live review run, what does the build loop do with it that round?** — built (task gate-speed/08 · plugins/discipline/workflows/build-loop.js (held); plugins/discipline/src/discipline/tasks.py (pending_entry))
+  review-loop#1: two review loops must not work on one unit; the spec doesn't say whether the round waits or builds on. Ready tasks on held units wait already.
+  - [x] Leave it to that run (tagged reviewing in build plan) and build on with tasks on other units _(recommended, built)_
+  - [ ] Stop the loop until the review run marks
+  - [ ] Leave it out of reviewPending entirely
+  - [ ] Other:
+
+- [ ] **A48. Review-pending tasks are reviewed even while another review run holds their units, so two review loops run on the same units** — built (plugins/discipline/workflows/build-loop.js:376)
+  Review (behaviour): When a review-pending task's units are held by a live review run, the spec doesn't say whether the build loop's round waits for that run or builds on. Filed as docs/assumptions/gate-speed.md#a47.
+  - [x] Leave the task to that run (build plan tags it with `reviewing`) and build on with tasks on other units _(recommended, built)_
+  - [ ] Stop the loop until the review run marks
+  - [ ] Leave it out of reviewPending entirely
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/workflows/build-loop.js", "lens": "behaviour", "title": "Review-pending tasks are reviewed even while another review run holds their units, so two review loops run on the same units", "unit": "review-loop"} -->
+
+- [ ] **A49. Held review-pending tasks are missing from the result when the loop ends with nothing to build** — built (plugins/discipline/workflows/build-loop.js:383)
+  Review (behaviour): How should the build loop's result report review-pending tasks it skipped because a live review run holds their units, when the loop stops in that round? The spec only says such a task is left to that run (assumption gate-speed#a47).
+  - [x] A separate `reviewHeld` list of ids in the result, plus the stop message naming each held task and the units its review run holds (e.g. "nothing left to build; invoicing/01 awaits the review run on billing") _(recommended, built)_
+  - [ ] Add them to the existing `reviewPending` list in the result. That list currently means "still pending after this run reviewed it", so the two cases would be mixed together.
+  - [ ] Name them only in the stop message, with no field in the result
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/workflows/build-loop.js", "lens": "behaviour", "title": "Held review-pending tasks are missing from the result when the loop ends with nothing to build", "unit": "review-loop"} -->
+
 ## Settled
