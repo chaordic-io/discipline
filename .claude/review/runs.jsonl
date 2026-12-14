@@ -46,3 +46,4 @@
 {"kind": "gate", "passed": true, "scope": "full", "seconds": 192.8, "started": 1797272882206, "step": "verify", "tasks": ["gate-speed/06"], "tree": "700511e17973b5b87d03943e754d03ba8616db9c"}
 {"agents": 10, "finished": 1797273556006, "flakes": [], "loop": "review", "repairs": 0, "run": "review-2026-12-14T18:31:21.448Z", "started": 1797273081448, "units": ["cli", "method"]}
 {"kind": "gate", "passed": true, "scope": "full", "seconds": 197.2, "started": 1797273561667, "step": "commit", "tasks": ["gate-speed/06"], "tree": "110859d458c2389b4b4a694817db4a72ece44389"}
+{"agents": 65, "finished": 1797273770441, "flakes": [], "loop": "build", "repairs": 0, "run": "build-2026-12-14T14:10:48.440Z", "started": 1797257448440, "tasks": ["gate-speed/05", "gate-speed/07", "gate-speed/08", "gate-speed/09", "gate-speed/10", "gate-speed/11", "gate-speed/12", "gate-speed/13", "gate-speed/06"]}

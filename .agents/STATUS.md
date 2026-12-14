@@ -77,6 +77,11 @@ review questions`). Answers become decisions in docs/decisions/. -->
   hand-kept map from modules to test modules is what the proposal turned down (§4: it can pass broken
   code). Options: a dev-only `pytest --testmon` (a third-party tool, outside the plugin itself), or a
   faster full gate (parallel test modules). The maintainer's call.
+- From the gate-speed build: the guard doesn't refuse `discipline build approve` to the read-only
+  reviewers or the review loop's fixer (only the working skill's rule stops them); an invalid
+  `units.json` crashes every command on import (review.py loads it at module level); the `quality`
+  signal can take a `scope: smoke` row as a task's first verify row; `discipline gate` can't run the
+  smoke by hand; the `(assumed …)` marker check misses markers wrapped over two lines.
 - The builder's guard blocked feedback-loop/03's builder from
   writing its own task file's Built section (treated as workflow state); builders should be able to.
 - The Stop hook counts untracked files another tool created (docs/templates/...)
