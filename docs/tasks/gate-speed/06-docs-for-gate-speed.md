@@ -3,7 +3,7 @@ title: Docs for gate speed
 proposal: docs/proposals/gate-speed.md
 status: ready                # draft | ready | building | built | blocked | dropped
 owns: [docs/SPEC.md, README.md, CHANGELOG.md, CLAUDE.md, plugins/discipline/skills/, plugins/discipline/README.md, .agents/, .claude/review/project.json, plugins/discipline/tests/test_plugin.py] # the paths this task changes; nobody else edits them meanwhile
-depends-on: [gate-speed/01, gate-speed/02, gate-speed/03, gate-speed/04, gate-speed/05] # task ids (<proposal>/<NN>) that must be done first
+depends-on: [gate-speed/01, gate-speed/02, gate-speed/03, gate-speed/04, gate-speed/05, gate-speed/07, gate-speed/08, gate-speed/09] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: []                     # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_plugin.py] # the tests or spec rules that show it works
@@ -23,6 +23,12 @@ Build step 6 of docs/proposals/gate-speed.md (§Q-a): documentation, consistent 
 - WORKING template and skills (working, build-loop guidance) mention batches and review context.
 - This repository: `.claude/review/project.json` `build.batch` 3 (tasks) per §Q-a 3, with an
   `affectedGate` for this repo's tests if one fits (else note why not in STATUS).
+- README and SPEC also cover `commits.push` (task 07), the build loop reviewing review-pending tasks
+  first (08) and units.json for new files (09); CHANGELOG migration notes for `commits.push`. README:
+  git is required, Subversion works through git-svn (clone with an authors file, keep one local branch
+  name, `git svn rebase`, `dcommit` is the user's).
+- This repository's `.claude/review/project.json`: `commits.push: "user"`; move the two follow-ups 08
+  and 09 fixed out of STATUS.
 - `tests/test_plugin.py`: pin the claims the docs make to the CLI where possible.
 
 ## Tests

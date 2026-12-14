@@ -1,5 +1,5 @@
 ---
-title: Gate speed - measured, cached, affected-only while building, and batched commits
+title: Gate speed - measured, cached, affected-only while building, and batched commits; build-loop follow-ups
 status: accepted             # proposal | accepted | building | built | dropped
 date: 2026-12-14
 area: [build, review]
@@ -45,7 +45,14 @@ changes".
   brief, acceptance criteria, proposal and the assumptions their builders listed), or, for changes made
   outside the build loop, the commits' messages and the tasks and proposals their trailers name. Built
   first; it helps single tasks as much as batches.
-- About five days, in six build steps; release 0.8.0.
+- **Who pushes, read by the tools:** `commits.push` (`user` | `agent`) in `project.json`, kept in line
+  with `.agents/WORKING.md` as `commits.by` is; the build loop pushes after a commit only when it is
+  `agent` (never force, never the default branch without permission).
+- **Build-loop follow-ups from building 0.7.0** (`.agents/STATUS.md`): the loop reviews and commits
+  tasks already built and waiting for review at the start of a round; a task that adds files can add
+  them to `units.json` without owning it.
+- **The README says git is required**, with Subversion through git-svn.
+- About six days, in nine build steps; release 0.8.0.
 
 ## Assumptions
 
@@ -163,6 +170,24 @@ against that intent (does it do what the task asked, and nothing more) as well a
 and don't raise the listed assumptions as questions again. A change no record explains is itself worth
 a look: reviewers say so in a finding when it changes behaviour.
 
+### 3.6 Who pushes *(step 7)*
+
+`project.json` `commits.push`: `user` (default) or `agent`. `discipline check` fails when it disagrees
+with the policy in `.agents/WORKING.md` "Git" (agents commit and push ↔ `agent`), as for `commits.by`.
+When `agent`, the build loop pushes the branch after each commit (`git push` of the current branch to
+its upstream; never `--force`; never the default branch unless `commits.pushDefault: true`); a failed
+push is reported and stops the loop, the commit stays. Bootstrap's batch 3 question 1 writes it.
+
+### 3.7 Build-loop follow-ups *(steps 8 and 9)*
+
+- **Review-pending tasks first (step 8):** at the start of a round, when `build plan` lists tasks in
+  `reviewPending`, the loop runs the review loop over their recorded units and commits them (when
+  agents commit) before building anything new. Today it stops at once when it finds them.
+- **New files and units.json (step 9):** `tasks built --strict` accepts a change to
+  `.claude/review/units.json` outside the task's paths when the change only adds paths that cover files
+  the task itself added (a new path in an existing unit's `paths`, or a new unit made only of them). Any
+  other change to it still needs the task to own it.
+
 ## 4. Options considered
 
 - **Per-task commits with the full gate on the batch head only** (the merge-queue way). Turned down by
@@ -203,9 +228,12 @@ a look: reviewers say so in a finding when it changes behaviour.
 | 3 | Gate cache keyed by the code tree; `build commit` reuses `tasks built`'s pass | 0.5 d |
 | 4 | `affectedGate` and `discipline gate`; builder and fixer prompts name it; bootstrap and `/discipline:stack` | 1 d |
 | 5 | Batches in `build plan` and the build loop: limits, `alone`, one review, one full gate, one commit, batch repair | 1.5 d |
-| 6 | Spec, README, CHANGELOG (0.8.0, migration note for `project.json`), WORKING template, CLAUDE.md | 0.5 d |
+| 6 | Spec, README (git required, Subversion through git-svn), CHANGELOG (0.8.0, migration notes for `project.json` and `alone`), WORKING template, CLAUDE.md | 0.5 d |
+| 7 | `commits.push`, its check against WORKING.md, the build loop pushing, bootstrap | 0.5 d |
+| 8 | The build loop reviews and commits review-pending tasks at the start of a round | 0.5 d |
+| 9 | `tasks built --strict` accepts units.json changes that only cover the task's new files | 0.5 d |
 
-Step 1 comes first (fundamental, and the batches rely on it); 5 needs 1, 3 and 4.
+Step 1 comes first (fundamental, and the batches rely on it); 5 needs 1, 3 and 4; 6 comes last.
 
 ## Q. Questions for the user
 
@@ -235,6 +263,8 @@ keep your recommendations." So: 1 (a) default batch 1, retro proposes raising it
 may share a batch; 3 (a) this repository tries `build.batch` 3 on the next proposal first; 4 (a) retro
 may propose a larger batch after 10 healthy batches; 5 (a) one repair over a failing batch, then stop;
 6 (a) gate timing stays in 0.8.0. Review context is built first and covers changes made outside the
-build loop too. Decision: `docs/decisions/2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md`.
+build loop too. Then, on the push setting and the follow-ups: "Let's build everything we have discussed
+now, it will be 0.8.0": steps 7 to 9 added the same day (the push setting makes the existing bootstrap
+choice readable by the tools; the follow-ups are the two recommended before a release in STATUS). Decision: `docs/decisions/2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md`.
 
 ## Built
