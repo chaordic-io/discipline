@@ -5,9 +5,9 @@ export const meta = {
   phases: [
     { title: 'Plan', detail: 'process answered assumptions; review and commit tasks built earlier and awaiting review; pick the tasks that can start, or close the open batch' },
     { title: 'Build', detail: 'one builder per task, inside its paths; in parallel worktrees when concurrency > 1 and no batch is open' },
-    { title: 'Verify', detail: 'bring the work back, then `discipline tasks built --strict` (with `--affected` in batches): acceptance tests, tests with code, the gate; one repair attempt' },
+    { title: 'Verify', detail: 'bring the work back, then `discipline tasks built --strict` (with `--affected` in batches): acceptance tests, tests with code, the gate, then the smoke command when the project has one; one repair attempt' },
     { title: 'Review', detail: 'the review loop over the units the batch built, once' },
-    { title: 'Commit', detail: 'when agents commit: the full gate, then one commit with every task’s Task and Proposal trailers and a Verified line saying what ran; one repair over the batch when that gate fails; the branch pushed after it when agents push' },
+    { title: 'Commit', detail: 'when agents commit: the full gate (and the smoke command, if any), then one commit with every task’s Task and Proposal trailers and a Verified line saying what ran; one repair over the batch when that gate fails; the branch pushed after it when agents push' },
     { title: 'Record', detail: 'log the run in .claude/review/runs.jsonl (`discipline build record`)' },
   ],
 }
@@ -47,7 +47,8 @@ export const meta = {
 //   repair changed (`build repair --end` prints them and adds them to the tasks; incremental: only what
 //   the repair changed is stale) and the commit again. Still failing: nothing is committed, the tasks go back to building
 //   (`build reopen`, so the tasks that depend on them don't start on code failing the gate), and the loop
-//   stops.
+//   stops. The project's smoke command (`smoke`, docs/proposals/gate-speed.md §3.8), when it has one, runs
+//   after the gate in `tasks built --strict` and `build commit`; a failing one is handled as a failing gate.
 // - When agents push (`commits.push` is `agent`, docs/proposals/gate-speed.md §3.6), every successful
 //   commit is followed by `discipline build push` (the branch to its upstream, never forced, never the
 //   default branch unless `commits.pushDefault`); a failed push is reported and stops the loop, the commit stays.
@@ -104,7 +105,7 @@ const PLAN = {
     reviewPending: { type: 'array', items: { type: 'object' } },
     done: { type: 'number' },
     assumptions: { type: 'object', description: 'counts: open, blocking, answered, discuss, unclear' },
-    settings: { type: 'object', description: 'build {concurrency, maxTasks, batch}, commits {by, push, pushDefault, granularity}, gate, affectedGate, fixGate, targetedChecks' },
+    settings: { type: 'object', description: 'build {concurrency, maxTasks, batch}, commits {by, push, pushDefault, granularity}, gate, affectedGate, smoke, fixGate, targetedChecks' },
     batch: { type: 'object', description: 'limits {tasks, lines}, open (task ids), lines, close (why the open batch closes now, "" while a task may join it)' },
     quota: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
     now: { type: 'number', description: 'the time of the plan (ms); the first round\'s is when the run started' },
@@ -178,13 +179,15 @@ ${task.brief}
 
 It owns: ${task.owns.join(', ')} (and you may update docs/). Stay inside those paths.
 ${fixing ? `\nThe task is not verified yet (\`discipline tasks built --strict\`, or the first builder stopped before finishing). Finish or fix what is reported below, then stop:\n${fixing}\n` : ''}
-Follow the builder's rules (CLAUDE.md and /discipline:working: spec first, tests in the same change, assumptions built on and reported, never commit). While iterating run targeted checks (${settings.targetedChecks || 'the tests of what you touched'}); before you finish, run the fast gate: ${fastGate(settings)}. The loop runs the full gate (${settings.gate || 'the project gate'}) itself.
+Follow the builder's rules (CLAUDE.md and /discipline:working: spec first, tests in the same change, assumptions built on and reported, never commit). While iterating run targeted checks (${settings.targetedChecks || 'the tests of what you touched'}); before you finish, run the fast gate: ${fastGate(settings)}. The loop runs the full gate (${settings.gate || 'the project gate'})${settings.smoke ? ` and then the project's smoke command (${settings.smoke}), which starts the product and checks it from outside,` : ''} itself.
 Return finished=true only when the task is built and your fast gate passes. Report every assumption (question, options with the built one first, where it shows, a line of context). If the brief leaves a blocking question (a very high bar: its wrong answer would take the product or a large piece of work in a different direction, or destroy what can't be recovered), change nothing and return it under \`blocking\`.`
 
 // The one repair of a batch whose full gate fails before its commit: every task's brief, their joint paths.
 const batchRepairPrompt = (batch, settings, output) => {
   const owns = [...new Set(batch.flatMap((t) => t.owns))]
-  return `You are repairing a batch of tasks of accepted proposals, built, verified and reviewed together: the project's full gate (${settings.gate || 'the project gate'}) fails on them, so nothing is committed.
+  // The commit was refused by the smoke command, not the gate: the repair is told so, and to run it.
+  const smoke = Boolean(settings.smoke) && smokeFailed(output)
+  return `You are repairing a batch of tasks of accepted proposals, built, verified and reviewed together: the project's full gate (${settings.gate || 'the project gate'})${settings.smoke ? `, or the smoke command run after it (${settings.smoke}),` : ''} fails on them, so nothing is committed.
 Work in the repository root.
 
 The tasks, each with its brief:
@@ -193,11 +196,11 @@ ${batch.map((t) => `----- ${t.id} ("${t.title}"), ${t.file}\n${t.brief}`).join('
 
 Together they own: ${owns.join(', ')} (and you may update docs/). Stay inside those paths.
 
-The gate's output:
+${smoke ? `The full gate passed; the smoke command (${settings.smoke}) fails. Its output:` : "The gate's output:"}
 ${output}
 
-Find why the gate fails and fix it within what the briefs ask for: fix the code, not the tests or the checks. Follow the builder's rules (CLAUDE.md and /discipline:working: spec first, tests in the same change, assumptions built on and reported, never commit). While iterating run the checks that failed (${settings.targetedChecks || 'the tests of what you touched'}); before you finish, run the fast gate: ${fastGate(settings)}. The loop runs the full gate again itself.
-Return finished=true only when the failure is fixed and your fast gate passes. Report every assumption (question, options with the built one first, where it shows, a line of context, and in \`task\` the id of the task above it belongs to).`
+${smoke ? 'Find why the smoke command fails' : 'Find why the gate fails'} and fix it within what the briefs ask for: fix the code, not the tests or the checks. Follow the builder's rules (CLAUDE.md and /discipline:working: spec first, tests in the same change, assumptions built on and reported, never commit). While iterating run the checks that failed (${settings.targetedChecks || 'the tests of what you touched'}); before you finish, run the fast gate: ${fastGate(settings)}${smoke ? `, and then the smoke command itself (${settings.smoke})` : ''}. The loop runs the full gate${settings.smoke ? ' and the smoke command' : ''} again itself.
+Return finished=true only when the failure is fixed and your fast gate passes${smoke ? ', and the smoke command passes too' : ''}. Report every assumption (question, options with the built one first, where it shows, a line of context, and in \`task\` the id of the task above it belongs to).`
 }
 
 // Whether the open batch is full after a verification: the first three rules of build.py `batch_closes`,
@@ -206,8 +209,18 @@ const full = (batch, lines, limits) => batch.some((t) => t.alone) ? 'a task in i
   : batch.length >= (limits.tasks || 1) ? `it holds ${batch.length} task${batch.length === 1 ? '' : 's'}, the limit`
     : limits.lines && lines >= limits.lines ? `it changed ${lines} lines, the limit is ${limits.lines}` : ''
 
-// `discipline build commit` says this when the gate fails (build.py GATE_FAILS): the batch repair starts on it.
+// `discipline build commit` says this when the gate fails (build.py GATE_FAILS), or the smoke command after it
+// (SMOKE_FAILS): the batch repair starts on either.
 const GATE_FAILS = 'nothing committed: the gate'
+const SMOKE_FAILS = 'nothing committed: the smoke command'
+// Whether `build commit` was refused by the smoke command rather than the gate: the refusal that comes first
+// decides, since a failing gate's output (its tail) may itself quote the smoke refusal, in a test of it.
+const smokeFailed = (output) => {
+  const s = String(output || '')
+  const i = s.indexOf(SMOKE_FAILS)
+  const g = s.indexOf(GATE_FAILS)
+  return i >= 0 && (g < 0 || i < g)
+}
 
 // The JSON line `tasks built --json` printed, from a step's verbatim output (null when there is none).
 const builtJson = (output) => {
@@ -314,14 +327,15 @@ const closeBatch = async (round, why, unverified = [], quota = false) => {
   phase('Commit')
   const command = `${RP} build commit ${ids(batch)}${doReview ? ' --reviewed' : ''}`
   let c = await run('commit:' + round, 'Commit', command)
-  if (c && !c.ok && String(c.output || '').includes(GATE_FAILS)) {
-    log(`the full gate fails for ${batch.map((t) => t.id).join(', ')}: one repair over the batch`)
+  if (c && !c.ok && (String(c.output || '').includes(GATE_FAILS) || String(c.output || '').includes(SMOKE_FAILS))) {
+    log(`${smokeFailed(c.output) ? 'the smoke command' : 'the full gate'} fails for ${batch.map((t) => t.id).join(', ')}: one repair over the batch`)
     c = await repairBatch(round, batch, units, command, c)
     if (c === null) { stopped = stopped || 'the review of the batch repair did not complete; nothing committed'; return }
     if (!c || !c.ok) {
       await run(`reopen:${round}`, 'Commit', `${RP} build reopen ${ids(batch)}`)
-      results.failures.push({ id: batch.map((t) => t.id).join(','), why: `the full gate still fails after one repair: ${c ? String(c.output || '').slice(-400) : 'the step failed'}` })
-      stopped = stopped || `the full gate fails for ${batch.map((t) => t.id).join(', ')} after one repair: nothing committed, the tasks are building again`
+      const what = c && smokeFailed(c.output) ? 'the smoke command' : 'the full gate'
+      results.failures.push({ id: batch.map((t) => t.id).join(','), why: `${what} still fails after one repair: ${c ? String(c.output || '').slice(-400) : 'the step failed'}` })
+      stopped = stopped || `${what} fails for ${batch.map((t) => t.id).join(', ')} after one repair: nothing committed, the tasks are building again`
       return
     }
   }

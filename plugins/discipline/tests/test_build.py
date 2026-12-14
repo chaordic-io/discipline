@@ -463,6 +463,73 @@ class BuildTest(unittest.TestCase):
         r.git("add", "-f", ".claude/review/gate.jsonl")  # a tracked cache: no code tree is read
         self.assertEqual(r.ok("build", "stamp").strip(), "Verified: none")
 
+    def set_smoke(self, value, commit: bool = True) -> None:
+        r = self.repo
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project["smoke"] = value
+        r.write(".claude/review/project.json", json.dumps(project))
+        if commit:
+            r.commit("a smoke command")
+
+    def test_the_commit_runs_the_smoke_command_after_the_gate_and_names_it(self):
+        """gate-speed.md §3.8, build step 12: `build commit` runs `smoke` after the gate, every time (its pass
+        is never reused: the product is started and checked again), timed with scope `smoke` and the
+        batch; `Verified:` names it. Unset, the line is what it was."""
+        r = self.repo
+        self.set_smoke("mkdir -p .claude/build && echo ran >> .claude/build/smoke-ran")
+        self.json("build", "prepare", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("tests/billing/test_numbers.py", "def test(): pass\n")
+        self.json("build", "integrate", "invoicing/01")
+        r.ok("tasks", "built", "invoicing/01", "--strict")
+        r.ok("build", "commit", "invoicing/01")
+        self.assertEqual(self.verified(), "gate (cached), smoke")
+        self.assertEqual((r.root / ".claude/build/smoke-ran").read_text(), "ran\nran\n")  # tasks built, then the commit
+        smoke = [(g["step"], g["tasks"], g["passed"]) for g in self.runs() if g.get("scope") == "smoke"]
+        self.assertEqual(smoke, [("verify", ["invoicing/01"], True), ("commit", ["invoicing/01"], True)])
+        self.assertNotIn(".claude/build/smoke-ran", r.git("show", "--name-only", "--format=", "HEAD").split())
+        self.assertEqual(self.json("build", "plan")["settings"]["smoke"], "mkdir -p .claude/build && echo ran >> .claude/build/smoke-ran")
+        self.set_smoke("")
+        self.assertEqual(self.json("build", "plan")["settings"]["smoke"], "")
+        self.json("build", "prepare", "invoicing/02")
+        r.write("src/pages/home.py", "home = 1\n")
+        r.write("tests/pages/test_home.py", "def test(): pass\n")
+        self.json("build", "integrate", "invoicing/02")
+        r.ok("tasks", "built", "invoicing/02", "--strict")
+        r.ok("build", "commit", "invoicing/02")
+        self.assertEqual(self.verified(), "gate (cached)")
+
+    def test_a_failing_smoke_command_commits_nothing(self):
+        """A failure fails like the gate: nothing committed, the tail of its output, and the first line the
+        build loop's batch repair starts on (`SMOKE_FAILS`)."""
+        r = self.repo
+        self.build_numbers()  # verified without --strict: no smoke ran yet
+        head = r.git("rev-parse", "HEAD").strip()
+        self.set_smoke({"command": "echo 'GET /health: 503'; exit 1", "timeout": 30}, commit=False)
+        out = r.run("build", "commit", "invoicing/01")
+        self.assertEqual(out.returncode, 2)
+        self.assertTrue(out.stderr.startswith(build_module().SMOKE_FAILS), out.stderr)
+        self.assertIn("the smoke command (`echo 'GET /health: 503'; exit 1`) fails:\nGET /health: 503", out.stderr)
+        self.assertEqual(r.git("rev-parse", "HEAD").strip(), head)
+        self.assertIn("src/billing/numbers.py", r.git("status", "--porcelain"))
+        self.set_smoke({"command": "sleep 30", "timeout": 1}, commit=False)
+        out = r.run("build", "commit", "invoicing/01")
+        self.assertIn("nothing committed: the smoke command (`sleep 30`) didn't finish within 1 s", out.stderr)
+
+    def test_stamp_names_smoke_when_it_passed_on_this_code(self):
+        """`discipline build stamp` reads a smoke pass from the gate cache: the project's command, on this code."""
+        r = self.repo
+        self.set_smoke("true")
+        self.build_numbers()
+        r.ok("gate")
+        self.assertEqual(r.ok("build", "stamp").strip(), "Verified: gate")  # `tasks built` without --strict: no smoke
+        r.ok("tasks", "set", "invoicing/01", "ready")
+        r.ok("tasks", "start", "invoicing/01")
+        r.ok("tasks", "built", "invoicing/01", "--strict")
+        self.assertEqual(r.ok("build", "stamp").strip(), "Verified: gate, smoke")
+        self.set_smoke("true && true")  # another command passed nothing
+        self.assertEqual(r.ok("build", "stamp").strip(), "Verified: gate")
+
     def test_a_worktree_has_the_uncommitted_records_and_its_patch_applies_on_them(self):
         r = self.repo
         r.write("docs/SPEC.md", "# Spec\n\n## Numbers\nOne sequence.\n")  # uncommitted, as after the answers step
@@ -606,6 +673,7 @@ class BatchRulesTest(unittest.TestCase):
         for words in ("a task in it stands alone", "the limit", "lines, the limit is"):
             self.assertIn(words, script)
         self.assertIn(f"const GATE_FAILS = '{build_module().GATE_FAILS}'", script)
+        self.assertIn(f"const SMOKE_FAILS = '{build_module().SMOKE_FAILS}'", script)
 
 
 class BatchTest(unittest.TestCase):

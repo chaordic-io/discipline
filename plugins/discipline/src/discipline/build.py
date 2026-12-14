@@ -30,10 +30,12 @@
                           run the gate (timed and logged in the runs log with the tasks it commits, the
                           batch; not run again when it already passed with the same command on the
                           same code, as after `tasks built` when the review changed no code, unless
-                          --no-cache), then commit with `Task:` and `Proposal:` trailers and a
+                          --no-cache), then the smoke command when the project has one (`smoke`; run
+                          every time, a failure refuses the commit as the gate's does), then commit
+                          with `Task:` and `Proposal:` trailers and a
                           `Verified:` line (`gate`, or `gate (cached)` when its pass was reused;
-                          `review` with --reviewed; `affected` when the tasks were verified with the
-                          affected checks): changes to
+                          `review` with --reviewed; `smoke` when it ran; `affected` when the tasks
+                          were verified with the affected checks): changes to
                           tracked files, and new files only under the tasks' paths, the records, or
                           seen by the tasks' verification; other new files are left out and named, and
                           a left-out code file refuses the commit (the gate would pass on a tree that
@@ -42,7 +44,7 @@
     discipline build stamp [--none REASON]
                           print the `Verified:` line for a person's own commit, running nothing: what
                           the records show ran on the working tree as it is (`gate`, `review`,
-                          `affected`), or `none` (`none (REASON)` with --none) when nothing did
+                          `smoke`, `affected`), or `none` (`none (REASON)` with --none) when nothing did
     discipline build push
                           push the current branch to its upstream (to the remote branch it tracks,
                           never forced); refused on the default branch unless `commits.pushDefault`
@@ -57,7 +59,9 @@
 
 The workflow (`/discipline:build-loop`) runs these; they also work by hand. Settings come from
 .claude/review/project.json: `gate` (a runnable command), `affectedGate` (optional: the checks affected
-by the changed files, which builders run through `discipline gate --affected`), `build` ({"concurrency":
+by the changed files, which builders run through `discipline gate --affected`), `smoke` (optional: a
+command, or {"command": C, "timeout": seconds, 300 by default}, that starts the product and checks it
+from outside; `tasks built --strict` and `build commit` run it after the gate), `build` ({"concurrency":
 1, "maxTasks": 8, "batch": {"tasks": 1, "lines": M}}) and `commits` ({"by": "user" | "agent",
 "push": "user" | "agent", "pushDefault": false, "granularity": "task" | "proposal", "since": "<date>"}).
 `commits.by` and `commits.push` say as settings what `.agents/WORKING.md` "Git" says in words, and
@@ -228,6 +232,7 @@ def plan(max_tasks: int | None = None, stop_at: float | None = None, stop_at_5h:
                          "units": t.units, "brief": brief(t.rel()), "reviewing": sorted(active & mine)})
     return {**queue, "settings": {**s, "gate": gates.gate_command(),
                                   "affectedGate": affected,
+                                  "smoke": tasks.smoke_command(),
                                   "fixGate": project.get("fixGate") or "",
                                   "targetedChecks": project.get("targetedChecks") or ""},
             "batch": {"limits": limits, "open": [t.id for t in held], "lines": lines, "close": close},
@@ -365,8 +370,8 @@ def affected_verified(ts: list[tasks.Task]) -> bool:
     latest: dict[str, str] = {}
     for g in review.gates():
         named = g.get("tasks") if isinstance(g.get("tasks"), list) else []
-        if g.get("step") != "verify" or g.get("passed") is not True:
-            continue
+        if g.get("step") != "verify" or g.get("passed") is not True or g.get("scope") == "smoke":
+            continue  # the smoke command runs after the gate: it says nothing about which gate verified
         for tid in named:
             if tid in ids and (g.get("started") or 0) >= ids[tid]:
                 latest[tid] = str(g.get("scope") or "full")
@@ -431,6 +436,11 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
         passed, tail, reused = gates.run_gate("full", [t.id for t in ts], "commit", cache=cache)
         if not passed:
             raise BuildError(f"nothing committed: the gate (`{gates.gate_command()}`) fails:\n{tail}")
+    # After the gate, the product started and checked from outside, when the project has a smoke command
+    # (gate-speed.md §3.8): run every time, never reused, and a failure refuses the commit like the gate's.
+    smoke = tasks.run_smoke([t.id for t in ts], "commit") if gate else None
+    if smoke and not smoke.passed:
+        raise BuildError(f"nothing committed: {smoke.failure()}")
     runs_log = review.RUNS.relative_to(review.ROOT).as_posix()
     # The gate's run, logged in the runs log, may have started that file: it goes in, and nothing else the
     # gate wrote does (generated files, snapshots, reports are not part of the tree it judged).
@@ -443,8 +453,10 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
         git("add", "--", *keep)
     if not set(git("diff", "--cached", "--name-only").stdout.splitlines()) - {runs_log, ""}:
         raise BuildError("nothing to commit")  # the gate's own line in the runs log is not the tasks' work
-    # What ran on the tree committed: the gate (run, or its pass reused), the review when `reviewed` checked it.
-    verified = verified_value(gate=gate, cached=bool(reused), reviewed=reviewed, affected=affected_verified(ts))
+    # What ran on the tree committed: the gate (run, or its pass reused), the review when `reviewed` checked
+    # it, the smoke command when the project has one.
+    verified = verified_value(gate=gate, cached=bool(reused), reviewed=reviewed, smoke=smoke is not None,
+                              affected=affected_verified(ts))
     r = subprocess.run(["git", "commit", "-q", "-F", "-"], cwd=review.ROOT, input=message(ts, text, verified),
                        capture_output=True, text=True)
     if r.returncode != 0:
@@ -452,8 +464,10 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
     return git("rev-parse", "--short", "HEAD").stdout.strip(), left, reused
 
 
-# The first line `build commit` prints when the gate fails: the build loop's batch repair starts on it.
+# The first line `build commit` prints when the gate fails, and when the smoke command does after it: the
+# build loop's batch repair starts on either.
 GATE_FAILS = "nothing committed: the gate"
+SMOKE_FAILS = "nothing committed: the smoke command"
 
 
 def repair(tids: list[str]) -> dict:
@@ -545,14 +559,16 @@ def stamp(reason: str = "") -> tuple[str, list[str]]:
     """The `Verified:` line for a person's own commit, from what the records show ran on the working tree
     as it is now, running nothing: `gate` when the full gate passed on this code (the local gate cache),
     `review` when every unit the tree changes since HEAD is reviewed at its current content (each of its
-    lenses current in the ledger; a baseline is not a review), `affected` when the affected checks passed
-    on this code; `none` (`none (<reason>)` with `reason`) when none of them did. Returns the line and
+    lenses current in the ledger; a baseline is not a review), `smoke` when the project's smoke command
+    passed on this code, `affected` when the affected checks passed on this code; `none` (`none (<reason>)` with `reason`) when none of them did. Returns the line and
     notes for the person: what the records don't show, and a reason given though checks ran (the records
     win: the line says what ran)."""
     tree = review.snapshot_tree()
     code = "" if gates.gate_cache_tracked() else gates.code_tree(tree)
     gate_ok = bool(gates.gate_passed_at(gates.gate_command(), code, "full"))
     affected_ok = bool(gates.gate_passed_at(None, code, "affected"))
+    smoke_command = tasks.smoke_command()
+    smoke_ok = bool(smoke_command and gates.gate_passed_at(smoke_command, code, "smoke"))
     head = review.head_tree()
     changed = tasks.changed_since(head, tree) if head else review.repo_files()
     units = sorted({u for f in changed if (u := review.unit_of(f))})
@@ -568,7 +584,7 @@ def stamp(reason: str = "") -> tuple[str, list[str]]:
         notes.append("the full gate has not passed on this code (`discipline gate` runs it)")
     if units and not reviewed_ok:
         notes.append(f"not every lens of {', '.join(units)} is reviewed at its current content")
-    value = verified_value(gate=gate_ok, reviewed=reviewed_ok, affected=affected_ok, reason=reason)
+    value = verified_value(gate=gate_ok, reviewed=reviewed_ok, smoke=smoke_ok, affected=affected_ok, reason=reason)
     if reason.strip() and not value.startswith(trace.NONE):
         notes.append("the records show checks ran on this tree, so the line names them rather than the reason")
     return f"Verified: {value}", notes

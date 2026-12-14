@@ -19,7 +19,13 @@ stack. It has:
 - the **capability checklist**: what the gate and the review loop need from the stack (among them, a
   gate that can run only the affected checks, and in parallel: `affectedGate`), with tools that
   illustrate each row in Go, TypeScript, Python, Rust and the JVM. Illustrations, not recommendations:
-  check each tool before adopting it.
+  check each tool before adopting it;
+- the **smoke command** (`smoke`), for products with something to run: a command that starts the
+  product and checks it from outside, run after the gate before a task counts as built and before each
+  commit. Examples, to adapt, not to copy: an HTTP health check after start-up (start the server in
+  the background, wait for its port, `curl --fail` its health endpoint), a browser script (one
+  Playwright journey against the started app), a run of the CLI (`./bin/tool --version` and one real
+  command on a sample input). Lint and tests stay the gate.
 
 Worked examples from one project, illustrating the reasoning (copy the reasoning, not the list):
 [`reference/examples/webapp-libraries.md`](reference/examples/webapp-libraries.md),

@@ -387,6 +387,65 @@ class BuildLoopTest(unittest.TestCase):
                 self.assertIn("after one repair: nothing committed, the tasks are building again", r["stopped"])
                 self.assertNotIn("plan:4", out["prompts"])
 
+    SMOKE = "curl --fail localhost:8080/health"
+    SMOKE_FAILED = {"ok": False, "output": "nothing committed: the smoke command (`curl --fail localhost:8080/health`) fails:\n503"}
+
+    def with_smoke(self, responses: dict) -> dict:
+        """The responses, with the project's smoke command in every plan's settings."""
+        for key, value in responses.items():
+            if key.startswith("plan:"):
+                responses[key] = {**value, "settings": {**value["settings"], "smoke": self.SMOKE}}
+        return responses
+
+    def test_a_commit_refused_by_the_smoke_command_gets_the_batch_repair_told_to_run_the_smoke_command(self):
+        # Built on assumption gate-speed#a74: a failing smoke command starts the batch repair, as the gate does.
+        out = self.run_loop(self.with_smoke(self.batch_of_two(**{"commit:3": self.SMOKE_FAILED, "confine:3": OK, "batch-repair:3": BUILT,
+                                                                 "unconfine:3": OK, "commit-again:3": OK})))
+        r, p = out["result"], out["prompts"]
+        self.assertEqual((r["committed"], r["run"]["repairs"]), (["invoicing/01", "invoicing/02"], 1))
+        self.assertIn("build commit invoicing/01 invoicing/02 --reviewed", p["commit-again:3"])
+        repair = p["batch-repair:3"]
+        for text in ("The full gate passed; the smoke command (curl --fail localhost:8080/health) fails. Its output:", "503",
+                     "Find why the smoke command fails", "and then the smoke command itself (curl --fail localhost:8080/health)",
+                     "the smoke command passes too"):
+            self.assertIn(text, repair)
+        self.assertNotIn("Find why the gate fails", repair)
+        self.assertIn("the smoke command fails for invoicing/01, invoicing/02: one repair over the batch", out["logs"])
+        self.assertIn("the project's smoke command (curl --fail localhost:8080/health)", p["build:invoicing/01"])
+
+    def test_a_gate_failure_with_a_smoke_command_set_keeps_the_gate_wording(self):
+        out = self.run_loop(self.with_smoke(self.batch_of_two(**{"commit:3": self.GATE_FAILED, "confine:3": OK, "batch-repair:3": BUILT,
+                                                                 "unconfine:3": OK, "commit-again:3": OK})))
+        repair = out["prompts"]["batch-repair:3"]
+        self.assertIn("Find why the gate fails", repair)
+        self.assertNotIn("the smoke command passes too", repair)
+        self.assertIn("the full gate fails for invoicing/01, invoicing/02: one repair over the batch", out["logs"])
+
+    def test_a_gate_failure_whose_output_quotes_the_smoke_refusal_keeps_the_gate_wording(self):
+        # Regression: a failing test of the smoke refusal prints its needle in the gate's tail, and the
+        # loop took the gate failure for a smoke failure (in the repair prompt, the log and the stop reason).
+        quoted = {"ok": False, "output": "nothing committed: the gate (`make check`) fails:\nAssertionError: "
+                                         "'nothing committed: the smoke command (`sleep 30`) didn't finish within 1 s' not found"}
+        for smoke in (True, False):
+            with self.subTest(smoke=smoke):
+                loop = self.batch_of_two(**{"commit:3": quoted, "confine:3": OK, "batch-repair:3": BUILT,
+                                            "unconfine:3": OK, "commit-again:3": quoted, "reopen:3": OK})
+                out = self.run_loop(self.with_smoke(loop) if smoke else loop)
+                r = out["result"]
+                self.assertIn("Find why the gate fails", out["prompts"]["batch-repair:3"])
+                self.assertNotIn("Find why the smoke command fails", out["prompts"]["batch-repair:3"])
+                self.assertIn("the full gate fails for invoicing/01, invoicing/02: one repair over the batch", out["logs"])
+                self.assertTrue(r["stopped"].startswith("the full gate fails for invoicing/01, invoicing/02 after one repair"), r["stopped"])
+                self.assertTrue(r["failures"][-1]["why"].startswith("the full gate still fails after one repair"), r["failures"])
+
+    def test_a_smoke_command_that_still_fails_after_the_repair_is_named_in_the_stop_reason(self):
+        out = self.run_loop(self.with_smoke(self.batch_of_two(**{"commit:3": self.SMOKE_FAILED, "confine:3": OK, "batch-repair:3": BUILT,
+                                                                 "unconfine:3": OK, "commit-again:3": self.SMOKE_FAILED, "reopen:3": OK})))
+        r = out["result"]
+        self.assertEqual(r["committed"], [])
+        self.assertTrue(r["stopped"].startswith("the smoke command fails for invoicing/01, invoicing/02 after one repair"), r["stopped"])
+        self.assertTrue(r["failures"][-1]["why"].startswith("the smoke command still fails after one repair"), r["failures"])
+
     def test_the_review_after_a_batch_repair_covers_the_units_the_repair_changed(self):
         # Regression: the repair changed a shared helper in a unit no task of the batch had changed, and
         # that unit was never handed to the review before the commit.

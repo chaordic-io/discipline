@@ -81,7 +81,9 @@ Guidelines:
 The workflow runs `fixGate` (from `project.json`) after fixing and expects the caller to run `gate` after the
 loop. With an `affectedGate` (a command that runs only the checks the changed files affect, given them as
 `{files}` or on standard input), builders and fixers run `discipline gate --affected` instead of the
-prose of `fixGate`; the full gate still runs before every commit. The gate must fail on any problem. A
+prose of `fixGate`; the full gate still runs before every commit. A product with something to run may
+add a `smoke` command (it starts the product and checks it from outside; batch 2 question 7b), which
+runs after the gate when a task is verified and before each commit. The gate must fail on any problem. A
 good model:
 
 - lint and type checks, with no warnings allowed;

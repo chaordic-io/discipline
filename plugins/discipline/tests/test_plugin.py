@@ -367,6 +367,40 @@ class AffectedGatePromptTest(unittest.TestCase):
         self.assertIn("run the fast gate: make lint", prompt)
         self.assertNotIn("discipline gate", prompt)
 
+    def test_the_builder_is_told_the_loop_runs_the_smoke_command_when_there_is_one(self):
+        """gate-speed.md §3.8, build step 12: `build plan` passes `smoke`; unset, the prompt is as before."""
+        prompt = self.builder(smoke="make smoke")
+        self.assertIn("The loop runs the full gate (make check) and then the project's smoke command (make smoke), "
+                      "which starts the product and checks it from outside, itself.", prompt)
+        prompt = self.builder(smoke="")
+        self.assertIn("The loop runs the full gate (make check) itself.", prompt)
+        self.assertNotIn("smoke", prompt)
+
+    def test_a_commit_refused_by_the_smoke_command_gets_the_batch_repair(self):
+        """`build commit` refused by the smoke command (build.SMOKE_FAILS) is handled as a failing gate: one
+        repair over the batch, told the smoke command failed, then the commit again."""
+        t = {"id": "invoicing/01", "title": "Numbers", "file": "docs/tasks/invoicing/01-numbers.md",
+             "proposal": "docs/proposals/invoicing.md", "owns": ["src/billing/"], "units": ["billing"], "brief": "## Brief\n"}
+        plan = {"selected": [t], "waiting": [], "blocked": [], "reviewPending": [], "done": 0,
+                "assumptions": {"open": 0, "blocking": 0, "answered": 0, "discuss": 0, "unclear": 0},
+                "settings": {"build": {"concurrency": 1, "maxTasks": 8}, "commits": {"by": "agent", "push": "user"},
+                             "gate": "make check", "smoke": "make smoke", "fixGate": "make lint", "targetedChecks": "one module"},
+                "quota": {"ok": True}}
+        ok = {"ok": True, "output": "fine"}
+        built = {"ok": True, "output": json.dumps({"id": "invoicing/01", "units": ["billing"], "lines": 3})}
+        refused = {"ok": False, "output": f"{build.SMOKE_FAILS} (`make smoke`) fails:\nGET /health: 503"}
+        done = {"finished": True, "assumptions": [], "summary": "s", "problems": []}
+        responses = {"plan:1": plan, "prepare:invoicing/01": {"ok": True, "path": "/repo"}, "build:invoicing/01": done,
+                     "integrate:invoicing/01": ok, "built:invoicing/01": built, "commit:1": refused, "confine:1": ok,
+                     "batch-repair:1": done, "unconfine:1": ok, "commit-again:1": ok, "plan:2": {**plan, "selected": []}}
+        review = {"reviewed": ["billing"], "failedUnits": [], "stoppedForQuota": False}
+        prompts = self.prompts("build-loop.js", responses, {"discipline:review-loop": review})
+        self.assertIn("batch-repair:1", prompts)
+        repair = prompts["batch-repair:1"]
+        self.assertIn("the project's full gate (make check), or the smoke command run after it (make smoke), fails on them", repair)
+        self.assertIn("GET /health: 503", repair)
+        self.assertIn("commit-again:1", prompts)
+
     def test_the_fixer_runs_the_affected_gate_when_there_is_one(self):
         prompt = self.fixer(fixGate="make lint", affectedTests="the tests you touched", affectedGate="pytest --testmon")
         self.assertIn(f"run your gate ONCE: {self.COMMAND}", prompt)
@@ -389,6 +423,32 @@ class ProjectTemplateTest(unittest.TestCase):
         self.assertIn("{files}", template["_comment"])
         self.assertIn("`discipline gate --affected`", template["_comment"])
         self.assertIn("affectedGate", template["_adapt"])
+
+    def test_smoke_is_offered_empty_and_bootstrap_asks_only_where_something_runs(self) -> None:
+        """gate-speed §3.8, build step 12: the template has `smoke`, empty (nothing changes) until bootstrap
+        fills it, and documents it; bootstrap asks for it only for products with something to run, and
+        /discipline:stack gives examples marked as examples. The template's empty value is no smoke command."""
+        template = json.loads((PLUGIN / "skills/bootstrap/templates/claude/review/project.json").read_text())
+        self.assertEqual(template["smoke"], "")
+        self.assertEqual(tasks.smoke_settings(template["smoke"]), ("", tasks.SMOKE_TIMEOUT))
+        self.assertEqual(tasks.smoke_problems(template), [])
+        for words in ("`smoke`", "`discipline tasks built --strict`", "`discipline build commit`", "300 seconds",
+                      "\"timeout\": seconds", "lint and tests stay the gate"):
+            self.assertIn(words, template["_comment"])
+        self.assertIn("smoke", template["_adapt"])
+        self.assertEqual(tasks.SMOKE_TIMEOUT, 300.0)  # the 300 seconds the copy promises
+        bootstrap = (PLUGIN / "skills/bootstrap/SKILL.md").read_text()
+        row = next(line for line in bootstrap.splitlines() if line.startswith("| 7b |"))
+        self.assertIn("Only when the product has something to run", row)
+        for kind in ("`web-app`", "`backend-service`", "`mobile-app`", "`desktop-app`"):
+            self.assertIn(kind, row)
+            self.assertIn(kind.strip("`"), lenses.KINDS)
+        self.assertIn("`project.json` (`smoke`", row)
+        stack = (PLUGIN / "skills/stack/SKILL.md").read_text()
+        self.assertIn("**smoke command** (`smoke`)", stack)
+        self.assertIn("Examples, to adapt, not to copy: an HTTP health check after start-up", stack)
+        for example in ("a browser script", "a run of the CLI"):
+            self.assertIn(example, stack)
 
     def test_who_pushes_is_offered_with_who_commits(self) -> None:
         """gate-speed §3.6: `commits.push` next to `commits.by`, the user by default, as `build.settings` reads it;

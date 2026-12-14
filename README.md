@@ -903,6 +903,17 @@ it instead of the project's prose. `discipline tasks built --affected` uses it i
 Without an `affectedGate`, `--affected` runs the full gate and says so. Every commit still passes the
 full gate.
 
+A product with something to run (a web app, a service, a mobile or desktop app) can add a smoke
+command: `smoke` in `.claude/review/project.json`, a command that starts the product and checks it from
+outside (an HTTP health check after start-up, a browser script, a run of the CLI). Unset, nothing
+changes. Set, `discipline tasks built --strict` and `discipline build commit` run it after the gate
+passes, every time (a pass is never reused), and a failure refuses the task or the commit as the gate's
+does, with the end of its output; the commit's `Verified:` line names it. It gets 300 seconds unless it
+is written `{"command": "...", "timeout": <seconds>}`. It runs in a process group of its own, which is
+stopped when it ends or times out; what it starts outside that group (containers, daemons that detach
+into a session of their own) the command stops itself, for example with a `trap` that runs `docker
+compose down`. Lint and tests stay the gate; `discipline check` fails on a `smoke` of the wrong type.
+
 `discipline check` fails when a file belongs to no review unit (or to two), when the units disagree with
 the profile, when a spec rule has no test that names it (if `specRules` is on), when a prompt lacks its
 eval set and facets (if the product calls models), when an overlay is named after no lens, `builder` or

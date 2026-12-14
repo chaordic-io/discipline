@@ -34,7 +34,7 @@ docs/AGENTS.md, docs/Inbox.md, docs/templates/, docs/views/ are not ours. Git id
 "nothing" when it is done. A session that finds a step here knows the last one stopped in the middle
 of it, and checks those files for half-done edits before going on. -->
 - build loop from plugins/discipline/workflows/build-loop.js (scriptPath, maxTasks 9) over gate-speed/05-13
-  (01-04 done: bd4cf55, 8b9409e, da1e42f, 7e4a7cc; fixes 8cfd235 runner timeout, 37a1f77 snapshot lock). If it stops: `discipline
+  (01-05 and 07-11 done and committed; 12 building, then 13 and 06). If it stops: `discipline
   tasks list`, finish the building task by hand (tasks built --strict, review loop on its units, build
   commit --reviewed), rerun. Tell the maintainer to restart the session when all are committed.
 

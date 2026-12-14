@@ -91,7 +91,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   last step, with the first `discipline build plan`'s `now` as the start. A review run that ends before
   its Record step (nothing to review, the usage guard at the plan) is not logged.
 - Every gate run gets a line of its own in `runs.jsonl` (docs/proposals/gate-speed.md §3.1):
-  `{kind: "gate", started, seconds, passed, scope: "full" | "affected", tree, tasks, step}`, where
+  `{kind: "gate", started, seconds, passed, scope: "full" | "affected" | "smoke", tree, tasks, step}`, where
   `tree` is the working tree the gate ran on (snapshotted before it runs), `tasks` what it verified or
   committed and `step` `verify` (`discipline tasks built`: the one task) or `commit` (`discipline build
   commit`: every task of the commit, the batch). Failing runs are logged too. The line is appended when
@@ -248,12 +248,14 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   command, gate-speed/12), `affected` (the affected checks a batch's tasks were verified with), in that
   order and comma separated; or `none`, `none (<reason>)` with a reason. `discipline build commit` writes
   it after the `Task:` and `Proposal:` trailers: `gate` or `gate (cached)` always (nothing is committed
-  without the gate), `review` with `--reviewed`, `affected` when the latest passing verification of any
+  without the gate), `review` with `--reviewed`, `smoke` when the project's smoke command ran (and
+  passed) before the commit, `affected` when the latest passing verification of any
   of its tasks since it started ran the affected gate (its line in `runs.jsonl`). `discipline build stamp
   [--none "<reason>"]` prints the line for a person's own commit, running nothing: from the records about
   the working tree as it is, `gate` when the full gate (the project's `gate` command) passed on this code
   (the gate cache), `review` when every unit the tree changes since HEAD has every lens current in the
-  ledger at its content (a baseline is not a review), `affected` when the affected gate passed on this
+  ledger at its content (a baseline is not a review), `smoke` when the project's smoke command passed
+  on this code (the gate cache, scope `smoke`), `affected` when the affected gate passed on this
   code; `none (<reason>)` when none did. Reading a line, the key and the names are case-insensitive and
   extra spaces don't matter; a reason may hold commas and parentheses; a name the plugin doesn't know is
   kept (a project may add its own); a line naming nothing is no line. `discipline check` warns (never
@@ -267,6 +269,34 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   one line, its parentheses made brackets; the retro counts commits from the first one carrying a line
   (history from before a project stamped says nothing), while `discipline check` warns from
   `commits.since` like the trailer warning.
+- **The smoke command** (docs/proposals/gate-speed.md §3.8, build step 12): `smoke` in
+  `.claude/review/project.json` is an optional command that starts the product and checks it from
+  outside (an HTTP health check after start-up, a browser script, a run of the CLI), for products with
+  something to run; lint and tests stay the gate. Unset (absent, `null`, `""`, or a template
+  placeholder starting with `<`), nothing changes. It is a command (a string; backticks around it
+  dropped, as for `gate`) or `{"command": "<command>", "timeout": <seconds>}`; the timeout is 300 seconds
+  unless set to a positive number. `discipline check` fails on any other type, a `command` that isn't a
+  string, a `timeout` that isn't a positive number, or another key. Set, `discipline tasks built
+  --strict` runs it after the gate passes (the `smoke` of the task's base, §6.3), and `discipline build
+  commit` after the gate (the working tree's); a failure, or a run past its timeout, refuses the task
+  (it stays building) or the commit (`nothing committed: the smoke command (`<command>`) fails:` or
+  `didn't finish within <n> s:`, then the last 25 lines of its output, standard error included). The
+  build loop treats a commit refused by it as one refused by the gate: the batch repair, told which of
+  them failed (for the smoke command, to run it before it finishes); a stop after the repair names it too. Each run is timed in `runs.jsonl` as a gate run with `scope: smoke`
+  (its step, its tasks, the tree it ran on), and a pass is remembered in the gate cache with scope
+  `smoke` and the command, for `discipline build stamp`; `tasks built --json` carries `smoke`
+  (`{passed, command, seconds, timeout, timedOut}`, null when none ran); `discipline build plan`
+  passes it to the build loop as `settings.smoke`, whose builder and batch-repair prompts name it.
+  Bootstrap asks for it (batch 2 question 7b) only for products with something to run, and
+  /discipline:stack gives examples. Conventions built (assumed 2026-12-14, not confirmed;
+  docs/assumptions/gate-speed.md, task gate-speed/12): `smoke.timeout` is read from the object form, a
+  plain string taking the default; a smoke pass is never reused (the product is started and checked
+  again at the commit, unlike the gate's cached pass); `tasks built` runs it only with `--strict` (and
+  with `--affected` too); it runs in a process group of its own, its standard input closed and its
+  output in a temporary file (a server it starts may hold pipes open), the whole group is killed at the
+  timeout, and what is left of the group is stopped when it ends (what it starts outside the group,
+  such as containers or detached daemons, the command stops itself); its runs keep their `step` (verify or
+  commit) in the runs log, while the affected-gate check of `Verified:` ignores them.
 
 **What the records show: `discipline retro [--since YYYY-MM-DD] [--json]`** (docs/proposals/feedback-loop.md
 §3, "Signals"; `plugins/discipline/src/discipline/signals.py`): the signals of the §3 table, computed
@@ -445,8 +475,8 @@ it; a change to them applies from the next change.
   under its lenses and lens context; once all are, the working tree's checks apply, so a lens a change
   adds is due next and a unit never waits on checks nothing judges it by.
 - **Verifying a task:** `discipline tasks built` runs the gate commands of the task's base: a task that
-  edits `gate` or `affectedGate` is verified by the old ones. `discipline build commit` runs the working
-  tree's gate.
+  edits `gate`, `affectedGate` or `smoke` is verified by the old ones. `discipline build commit` runs the
+  working tree's gate and smoke command.
 - **Reviewing:** `discipline review plan` reviews each unit under the lenses and lens context of its
   base, saves them with the base in `run.json` for `mark`, `diff` and `touched`, gives each selected unit
   its `checksBase` and `checksEdited`, and gives the fixer the gate commands of the base of the task that

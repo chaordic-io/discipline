@@ -2,8 +2,10 @@
 then reviewed); assumptions built on and kept visible until a person confirms or reverses them. Real git
 repositories, through the `discipline` command."""
 import json
+import os
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -388,6 +390,10 @@ class BuildTimeVerificationTest(unittest.TestCase):
         for bad in ({"scope": "some"}, {"step": "review"}):
             with self.assertRaises(ValueError):
                 gate.gate_row(1, 1, True, **bad)
+        # The smoke command's runs are gate rows too (review records#2), but gate_run never runs one.
+        self.assertEqual(gate.gate_row(1, 1, False, "smoke", "t", ["p/01"], "verify")["scope"], "smoke")
+        with self.assertRaises(ValueError):
+            gate.gate_run("smoke")
 
     def test_a_runs_log_that_cannot_be_written_never_decides_the_gate(self):
         r = self.repo
@@ -1260,6 +1266,185 @@ class AffectedCommandTest(unittest.TestCase):
     def test_a_placeholder_twice_gets_the_files_twice(self):
         command, _ = gate.affected_command("a {files} && b {files}", ["x y"])
         self.assertEqual(command, "a 'x y' && b 'x y'")
+
+
+class SmokeTest(unittest.TestCase):
+    """docs/proposals/gate-speed.md §3.8, build step 12: `smoke` in project.json, a command that starts the
+    product and checks it from outside. Unset, nothing changes; set, `tasks built --strict` runs it after
+    the gate passes, a failure (or a run past `smoke.timeout`, 300 s by default) refuses the task with the
+    tail of its output, and each run is timed in the runs log as a gate run of scope `smoke`."""
+
+    def setUp(self):
+        self.repo = TaskRepo()
+        self.repo.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/", "tests/billing/")
+
+    def tearDown(self):
+        self.repo.close()
+
+    def start(self, smoke=None, gate_command: str = "true") -> None:
+        """Set the gate and `smoke` (None leaves it out), then start the task: its base holds them."""
+        r = self.repo
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project["gate"] = gate_command
+        project.pop("smoke", None)
+        if smoke is not None:
+            project["smoke"] = smoke
+        r.write(".claude/review/project.json", json.dumps(project))
+        r.ok("tasks", "start", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("tests/billing/test_numbers.py", "def test(): pass\n")
+
+    def built(self, *extra: str):
+        return self.repo.run("tasks", "built", "invoicing/01", *extra)
+
+    def status(self) -> str:
+        return self.repo.meta("docs/tasks/invoicing/01-numbers.md")["status"]
+
+    def gates(self) -> list[dict]:
+        path = self.repo.root / ".claude/review/runs.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [g for g in rows if g.get("kind") == "gate"]
+
+    def test_unset_nothing_changes(self):
+        for unset in (None, "", "<the smoke command>", {"command": ""}):
+            with self.subTest(smoke=unset):
+                self.repo.ok("tasks", "set", "invoicing/01", "ready")
+                self.start(unset)
+                out = self.built("--strict", "--json")
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertIsNone(json.loads(out.stdout)["smoke"])
+                self.assertNotIn("smoke", [g["scope"] for g in self.gates()])
+
+    def test_a_passing_smoke_runs_after_the_gate_and_is_timed(self):
+        r = self.repo
+        self.start("mkdir -p .claude/build && echo ran >> .claude/build/smoke-ran && echo product up")
+        out = self.built("--strict", "--json")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        smoke = json.loads(out.stdout)["smoke"]
+        self.assertEqual((smoke["passed"], smoke["timedOut"], smoke["timeout"]), (True, False, 300.0))
+        self.assertEqual(self.status(), "built")
+        self.assertEqual((r.root / ".claude/build/smoke-ran").read_text(), "ran\n")
+        rows = [(g["scope"], g["step"], g["tasks"], g["passed"]) for g in self.gates()]
+        self.assertEqual(rows, [("full", "verify", ["invoicing/01"], True), ("smoke", "verify", ["invoicing/01"], True)])
+        self.assertIsInstance(self.gates()[-1]["seconds"], float)
+        self.assertTrue(self.gates()[-1]["tree"])
+
+    def test_without_strict_it_does_not_run(self):
+        r = self.repo
+        self.start("mkdir -p .claude/build && touch .claude/build/smoke-ran")
+        out = self.built()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertFalse((r.root / ".claude/build/smoke-ran").exists())
+
+    def test_it_runs_only_after_the_gate_passes(self):
+        r = self.repo
+        self.start("mkdir -p .claude/build && touch .claude/build/smoke-ran", gate_command="exit 1")
+        out = self.built("--strict")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("the gate (`exit 1`) fails", out.stderr)
+        self.assertFalse((r.root / ".claude/build/smoke-ran").exists())
+
+    def test_a_failing_smoke_refuses_the_task_with_the_tail_of_its_output(self):
+        self.start("echo starting; for i in $(seq 1 40); do echo line $i; done; echo 'health check: 503' >&2; exit 3")
+        out = self.built("--strict", "--json")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("invoicing/01 isn't built yet: the smoke command (`echo starting;", out.stderr)
+        self.assertIn(") fails:\n", out.stderr)
+        self.assertIn("health check: 503", out.stderr)  # its standard error too
+        self.assertNotIn("starting", out.stderr.split("fails:\n", 1)[1])  # only the tail
+        self.assertEqual(self.status(), "building")
+        self.assertEqual([(g["scope"], g["passed"]) for g in self.gates()], [("full", True), ("smoke", False)])
+
+    def test_a_smoke_that_hangs_past_its_timeout_fails_and_leaves_nothing_running(self):
+        """A command that never ends, with a child holding its output open (a server it started), is killed
+        at `smoke.timeout`, child and all; the task stays building."""
+        r = self.repo
+        self.start({"command": "echo waiting for the port; sleep 60 & sleep 60", "timeout": 1})
+        clock = time.monotonic()
+        out = self.built("--strict")
+        self.assertLess(time.monotonic() - clock, 30, "the timeout stops it, children included")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("the smoke command (`echo waiting for the port; sleep 60 & sleep 60`) didn't finish within 1 s:\n"
+                      "waiting for the port", out.stderr)
+        self.assertEqual(self.status(), "building")
+        self.assertEqual([(g["scope"], g["passed"]) for g in self.gates()], [("full", True), ("smoke", False)])
+        self.assertTrue((r.root / "src/billing/numbers.py").exists())  # the task's work is kept, to fix
+
+    def test_what_a_passing_smoke_started_is_stopped_when_it_ends(self):
+        r = self.repo
+        self.start("mkdir -p .claude/build && (sleep 60 & echo $! > .claude/build/server.pid; wait) & "
+                   "while [ ! -s .claude/build/server.pid ]; do sleep 0.05; done; echo checked")
+        out = self.built("--strict")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        pid = int((r.root / ".claude/build/server.pid").read_text())
+        for _ in range(50):
+            if not _alive(pid):
+                break
+            time.sleep(0.1)
+        self.assertFalse(_alive(pid), "the server the smoke command started outlived it")
+
+    def test_the_smoke_command_comes_from_the_tasks_base(self):
+        """A task that changes `smoke` is checked by the one it started with (docs/SPEC.md §6.3)."""
+        r = self.repo
+        r.ok("tasks", "set", "invoicing/01", "ready")
+        text = (r.root / "docs/tasks/invoicing/01-numbers.md").read_text()
+        r.write("docs/tasks/invoicing/01-numbers.md", text.replace("owns: [src/billing/, tests/billing/]",
+                                                                    "owns: [src/billing/, tests/billing/, .claude/review/project.json]"))
+        self.start("echo the old smoke; exit 1")
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project["smoke"] = "true"
+        r.write(".claude/review/project.json", json.dumps(project))
+        out = self.built("--strict")
+        self.assertEqual(out.returncode, 2, out.stdout)
+        self.assertIn("the smoke command (`echo the old smoke; exit 1`) fails", out.stderr)
+
+    def test_settings_read_a_string_or_an_object(self):
+        default = tasks.SMOKE_TIMEOUT
+        self.assertEqual(default, 300.0)
+        cases = [(None, ("", default)), ("", ("", default)), ("  `make smoke`  ", ("make smoke", default)),
+                 ("<an HTTP check>", ("", default)), (3, ("", default)), (["make", "smoke"], ("", default)),
+                 ({"command": "make smoke"}, ("make smoke", default)), ({"command": "x", "timeout": 20}, ("x", 20.0)),
+                 ({"command": "x", "timeout": 2.5}, ("x", 2.5)), ({"command": "x", "timeout": 0}, ("x", default)),
+                 ({"command": "x", "timeout": -1}, ("x", default)), ({"command": "x", "timeout": True}, ("x", default)),
+                 ({"command": "x", "timeout": "60"}, ("x", default)), ({"timeout": 5}, ("", 5.0)),
+                 ({"command": 3}, ("", default))]
+        for value, want in cases:
+            with self.subTest(value=value):
+                self.assertEqual(tasks.smoke_settings(value), want)
+
+    def test_problems_name_values_of_the_wrong_type(self):
+        for ok in ({}, {"smoke": None}, {"smoke": ""}, {"smoke": "make smoke"}, {"smoke": {"command": "x"}},
+                   {"smoke": {"command": "x", "timeout": 60}}, {"smoke": {"command": "x", "timeout": 0.5}},
+                   {"smoke": {}}, {"smoke": {"command": ""}}, {"smoke": {"command": "", "timeout": 60}}):
+            self.assertEqual(tasks.smoke_problems(ok), [], ok)
+        for bad, words in (({"smoke": 3}, "must be a command (a string) or"), ({"smoke": ["make", "smoke"]}, "not list"),
+                           ({"smoke": True}, "not bool"), ({"smoke": {"command": 3}}, "`smoke.command`"),
+                           ({"smoke": {"command": "x", "timeout": "60"}}, "`smoke.timeout`"),
+                           ({"smoke": {"command": "x", "timeout": 0}}, "positive number of seconds, not 0"),
+                           ({"smoke": {"command": "x", "timeout": False}}, "`smoke.timeout`"),
+                           ({"smoke": {"cmd": "x"}}, "keys it doesn't know: cmd"),
+                           # Regression (review gate#1): a timeout with no command turned smoke off silently.
+                           ({"smoke": {"timeout": 600}}, "has `timeout` but no `command`"),
+                           ({"smoke": {"command": None, "timeout": 600}}, "but no `command`")):
+            with self.subTest(bad=bad):
+                problems = tasks.smoke_problems(bad)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(words, problems[0])
+
+
+def _alive(pid: int) -> bool:
+    """Whether a process runs (a zombie, ended and not yet reaped, counts as ended)."""
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            return fh.read().split(") ", 1)[1][:1] != "Z"
+    except OSError:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
 
 
 class GuardTest(unittest.TestCase):

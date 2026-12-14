@@ -145,6 +145,24 @@ class CheckTest(unittest.TestCase):
             self.assertIn("project settings: `affectedGate` in .claude/review/project.json must be a command",
                           out["problems"][0])
 
+    def test_smoke_must_be_a_command_or_a_command_with_a_timeout(self):
+        """docs/proposals/gate-speed.md §3.8 (build step 12): `discipline check` validates `smoke`'s type;
+        unset, null and "" are no smoke command."""
+        self.configured()
+        for value in ("", None, "make smoke", {"command": "make smoke"}, {"command": "make smoke", "timeout": 120}):
+            self.repo.write(".claude/review/project.json", json.dumps({"smoke": value}))
+            self.assertEqual(self.repo.check()["rc"], 0, value)
+        for value, words in ((["make", "smoke"], "`smoke` in .claude/review/project.json must be a command"),
+                             (3, "`smoke` in .claude/review/project.json must be a command"),
+                             ({"command": "x", "timeout": "5m"}, "`smoke.timeout` in .claude/review/project.json must be a positive number"),
+                             ({"command": ["x"]}, "`smoke.command` in .claude/review/project.json must be a command"),
+                             ({"timeout": 600}, "`smoke` in .claude/review/project.json has `timeout` but no `command`")):
+            self.repo.write(".claude/review/project.json", json.dumps({"smoke": value}))
+            out = self.repo.check()
+            self.assertEqual(out["rc"], 1, value)
+            self.assertEqual(len(out["problems"]), 1, out["problems"])
+            self.assertIn(f"project settings: {words}", out["problems"][0])
+
     def test_handover_over_budget_warns_but_passes(self):
         self.configured()
         self.repo.write(".agents/STATUS.md", "x\n" * 151)

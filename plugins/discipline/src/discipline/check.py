@@ -17,6 +17,7 @@ don't. Each check reads only the project's own files:
 - assumptions (docs/assumptions/): open ones, answered ones to process, ones to discuss, unclear answers,
   and spec markers naming no open item (warnings: a question waiting for a person never fails the gate);
 - project settings (`.claude/review/project.json`): `affectedGate`, when set, is a command (a string);
+  `smoke`, when set, is a command or {"command": a string, "timeout": a positive number of seconds};
 - tasks (docs/tasks/): readable front matter, a known status, an existing proposal and dependencies, no
   dependency cycle, no two building tasks owning the same paths; blocked tasks and proposals whose
   status disagrees with their tasks are warnings;
@@ -133,7 +134,8 @@ def run(root: Path | None = None) -> Result:
     errs, warns = decisions.problems(root / "docs" / "decisions", root / "docs" / "DECISIONS.md")
     res.section("decisions", errs, warns)
     try:
-        res.section("project settings", gate.affected_gate_problems(tasks.project()))
+        project_settings = tasks.project()
+        res.section("project settings", gate.affected_gate_problems(project_settings) + tasks.smoke_problems(project_settings))
     except tasks.TaskError:
         pass  # an unreadable project.json is reported once, under commits (`build.settings`)
     res.section("tasks", *tasks.problems())

@@ -462,4 +462,54 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Only from the first stamped commit on
   - [ ] Other:
 
+- [ ] **A70. How is `smoke.timeout` set, when `smoke` is a command?** — built (task gate-speed/12 · plugins/discipline/src/discipline/tasks.py smoke_settings/smoke_problems; template project.json _comment; docs/SPEC.md "The smoke command")
+  The brief says `smoke` is a command and also names `smoke.timeout`. Accepting both forms keeps a plain string valid.
+  - [x] `smoke` is a string (default 300 s) or an object {"command", "timeout"} _(recommended, built)_
+  - [ ] A sibling key `smokeTimeout` next to a string `smoke`
+  - [ ] `smoke` must always be an object
+  - [ ] Other:
+
+- [ ] **A71. Is a smoke pass reused on the same code, like the gate's cached pass?** — built (task gate-speed/12 · tasks.run_smoke; build.commit; docs/SPEC.md "The smoke command")
+  The smoke checks the started product, which depends on more than the code. The brief says the commit runs it after the gate. The cost is that it runs twice per task (verify and commit).
+  - [x] Never reused: it runs at every `tasks built --strict` and every `build commit` _(recommended, built)_
+  - [ ] Reused on the same code tree and command, like the gate
+  - [ ] Other:
+
+- [ ] **A72. Does `tasks built` run the smoke without `--strict`?** — built (task gate-speed/12 · tasks.built)
+  The build loop always uses --strict. A person's own `tasks built` skips the smoke, but the commit still runs it.
+  - [x] Only with --strict (the brief's words); with or without --affected _(recommended, built)_
+  - [ ] Always when the gate runs
+  - [ ] Other:
+
+- [ ] **A73. What happens to processes the smoke command leaves running?** — built (task gate-speed/12 · tasks.run_smoke / _stop_group)
+  A server left running would hold its port and break the next run. Daemons that detach (docker compose -d) escape the group and are the project's to clean up.
+  - [x] Its whole process group is killed when it ends (and at the timeout) _(recommended, built)_
+  - [ ] Leave them running
+  - [ ] Other:
+
+- [ ] **A74. Is a commit refused by the smoke command repaired like a failing gate in the build loop?** — built (task gate-speed/12 · plugins/discipline/workflows/build-loop.js closeBatch, batchRepairPrompt; build.SMOKE_FAILS)
+  The brief says a smoke failure fails like the gate. The repair prompt says the gate or the smoke command failed.
+  - [x] Yes: the same one batch repair, triggered by `nothing committed: the smoke command` _(recommended, built)_
+  - [ ] No repair: the loop stops as for other commit failures
+  - [ ] Other:
+
+- [ ] **A75. Which kinds of product does bootstrap ask about smoke for?** — built (task gate-speed/12 · plugins/discipline/skills/bootstrap/SKILL.md batch 2 row 7b)
+  The brief lists web apps, services, mobile and desktop apps. A CLI run is one of the stack examples, but cli is not in the bootstrap list. This is wording and easy to change.
+  - [x] web-app, backend-service, public-api, internal-tool, mobile-app, desktop-app (not library, static-site, data-pipeline, cli) _(recommended, built)_
+  - [ ] Also cli
+  - [ ] Other:
+
+- [ ] **A76. Do smoke rows in runs.jsonl keep their step (verify or commit)?** — built (task gate-speed/12 · tasks.run_smoke; build.affected_verified; signals.quality (not changed))
+  With the step kept, retro's first-time quality (signals.py, outside this task) can count a smoke row as a task's first verify or commit row when the gate's pass was reused and logged nothing.
+  - [x] Keep the step; build.affected_verified ignores smoke rows _(recommended, built)_
+  - [ ] Log them with step "" so step-based signals never see them
+  - [ ] Other:
+
+- [ ] **A77. A `smoke` object with a timeout but no command passes `discipline check` and silently turns the smoke command off** — built (plugins/discipline/src/discipline/tasks.py:737)
+  Review (behaviour): Should `discipline check` reject a `smoke` object that has settings (a `timeout`) but no `command`? The spec only says an absent, null or empty `smoke` means no smoke command.
+  - [x] Report it as a problem. `{}`, `{"command": ""}` and an absent `smoke` stay the explicit ways to have no smoke. A misspelt key is already reported as unknown, so it is not reported twice. _(recommended, built)_
+  - [ ] Accept it silently, which turns smoke off (the current behaviour).
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/src/discipline/tasks.py", "lens": "behaviour", "title": "A `smoke` object with a timeout but no command passes `discipline check` and silently turns the smoke command off", "unit": "gate"} -->
+
 ## Settled

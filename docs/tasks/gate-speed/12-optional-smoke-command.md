@@ -1,13 +1,19 @@
 ---
 title: Optional smoke command
 proposal: docs/proposals/gate-speed.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [README.md, plugins/discipline/src/discipline/tasks.py, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/check.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/workflows/build-loop.js, plugins/discipline/skills/, plugins/discipline/tests/test_tasks.py, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_check.py, plugins/discipline/tests/test_plugin.py, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [gate-speed/11]  # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: []                     # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_tasks.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-14T17:03:27.287Z'
+base: f1d8aef14af955f5c944cb9738249fabf129fc8a
+built: '2026-12-14T17:19:58.301Z'
+built-tree: 799cf7e8ade52a0eb041bd63365e7dcb7a9f4e38
+units: [cli, gate, method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -38,3 +44,14 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+- `smoke` is a string or `{"command", "timeout"}` (the brief's `smoke.timeout`); `discipline check`
+  validates both forms (`tasks.smoke_problems`).
+- Runner `tasks.run_smoke`: own process group, stdin closed, output to a temporary file, group killed at
+  the timeout and anything left running stopped when it ends; never reused; timed as a gate row of scope
+  `smoke` with its step; a pass is cached (scope `smoke`) so `build stamp` names it. Decision:
+  docs/decisions/2026-12-14-the-smoke-command-runs-in-its-own-process-group-is-never-reu.md.
+- `tasks built` runs it only with `--strict`; `build commit` refuses with `build.SMOKE_FAILS`, which the
+  build loop repairs like a failing gate.
+- Tests: tests/test_tasks.py `SmokeTest` (unset, passing, failing, hanging past the timeout, leftovers
+  stopped, the base's command, settings and problems), tests/test_build.py (commit, refusal, stamp,
+  the workflow constant), tests/test_check.py, tests/test_plugin.py (template, skills, workflow prompts).

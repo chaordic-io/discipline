@@ -29,14 +29,15 @@ def gate_command() -> str:
     return str(project().get("gate") or "").strip().strip("`").strip()
 
 
-GATE_SCOPES = ("full", "affected")
+GATE_SCOPES = ("full", "affected", "smoke")  # smoke: the smoke command's run (tasks.run_smoke)
+RUN_SCOPES = ("full", "affected")  # the scopes gate_run runs
 GATE_STEPS = ("verify", "commit")
 
 
 def gate_row(started: int, seconds: float, passed: bool, scope: str = "full", tree: str = "",
              for_tasks: list[str] | tuple[str, ...] = (), step: str = "") -> dict:
     """One gate run, as the runs log keeps it: {kind: "gate", started (ms), seconds (one decimal), passed,
-    scope (full | affected), tree (the working tree it ran on, "" when unknown), tasks (what it verified
+    scope (full | affected | smoke), tree (the working tree it ran on, "" when unknown), tasks (what it verified
     or committed: one task when verifying, the batch when committing), step (verify | commit | "")}."""
     if scope not in GATE_SCOPES:
         raise ValueError(f"scope must be one of {', '.join(GATE_SCOPES)}, not {scope!r}")
@@ -258,8 +259,8 @@ def gate_run(scope: str = "full", for_tasks: list[str] | tuple[str, ...] = (), s
     and passes are cached by scope, command and code (`code_tree`); for the affected gate the files
     given are part of the command it is keyed by. A `{files}` command longer than `MAX_COMMAND` (thousands
     of changed files) runs the full gate instead, saying so."""
-    if scope not in GATE_SCOPES:
-        raise ValueError(f"scope must be one of {', '.join(GATE_SCOPES)}, not {scope!r}")
+    if scope not in RUN_SCOPES:
+        raise ValueError(f"scope must be one of {', '.join(RUN_SCOPES)}, not {scope!r}")
     if not tree:
         try:
             tree = review.snapshot_tree()

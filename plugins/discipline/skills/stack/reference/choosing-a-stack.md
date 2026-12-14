@@ -121,6 +121,17 @@ command given the changed files as `{files}` or on standard input; builders and 
 out what is affected: the stack's tool does, and none of these sees every non-code input (configuration,
 test data, environment), which is why the full gate stays.
 
+A product with something to run (a web app, a service, a mobile or desktop app) can also have a smoke
+command, `smoke` in `.claude/review/project.json`: it starts the product and checks it from outside, and
+`discipline tasks built --strict` and `discipline build commit` run it after the gate passes (300 seconds
+unless `{"command": ..., "timeout": seconds}` says otherwise; its own process group is stopped when it
+ends, and what it starts outside that group, such as containers or daemons that detach, it must stop
+itself, for example with a `trap` that runs `docker compose down`). Examples, not recommendations: an HTTP health check after start-up (start the server in the
+background, wait for its port, `curl --fail` its health endpoint); a browser script (one Playwright
+journey against the started app); a CLI invocation (the built binary run on a sample input, its output
+compared). Keep it short: lint and tests stay the gate, and a library, a static site or a pipeline with
+nothing to start leaves it empty.
+
 Every stack also needs: tool versions pinned in one file (E6), CI actions and base images pinned by
 digest (E6), and `discipline check` in the gate (Python 3.10+ and git are the kit's only
 own requirements). A capability the chosen stack can't provide is a gap to record in

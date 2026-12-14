@@ -20,7 +20,8 @@
                                       .claude/build/ left out) isn't run again, unless --no-cache
                                       (.claude/review/gate.jsonl, local); with --affected, the
                                       affected gate over the files changed since the task's base in
-                                      place of the full one (`discipline gate --affected`)
+                                      place of the full one (`discipline gate --affected`); with
+                                      --strict, then the project's smoke command (`smoke`), if any
     discipline tasks set ID STATUS [--reason R]
                                       draft | ready | blocked (with the reason) | dropped
 
@@ -53,9 +54,13 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import re
+import signal
 import subprocess
 import sys
+import tempfile
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -707,6 +712,134 @@ def checks_tasks(units: list[str] | None = None, all_tasks_: list[Task] | None =
     return sorted(out, key=lambda t: stamp_ms(t.started))
 
 
+# The smoke command (docs/proposals/gate-speed.md §3.8, build step 12): `smoke` in project.json, optional,
+# a command that starts the product and checks it from outside. How long it may run, unless it says.
+SMOKE_TIMEOUT = 300.0
+SMOKE_KEYS = ("command", "timeout")
+
+
+def smoke_settings(value: object) -> tuple[str, float]:
+    """A `smoke` setting as (the command, its timeout in seconds): a string is the command with the default
+    timeout (`SMOKE_TIMEOUT`); an object gives `command` and `timeout` (a positive number of seconds).
+    The command is "" (no smoke) when unset, not a string, empty or a template placeholder (`<...>`), and
+    backticks around it are dropped, as for `gate`; a timeout that isn't a positive number is the default.
+    `discipline check` reports the values of the wrong type (`smoke_problems`)."""
+    command, timeout = value, None
+    if isinstance(value, dict):
+        command, timeout = value.get("command"), value.get("timeout")
+    command = command.strip().strip("`").strip() if isinstance(command, str) else ""
+    if command.startswith("<"):
+        command = ""
+    ok = isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0
+    return command, float(timeout) if ok else SMOKE_TIMEOUT
+
+
+def smoke_problems(project_settings: dict) -> list[str]:
+    """What is wrong with the `smoke` setting, for `discipline check`: absent, null, "" or {} is unset; a
+    string is the command; an object holds only `command` (a string) and `timeout` (a positive number of
+    seconds), and an object with other keys but no `command` is reported (it would turn smoke off silently)."""
+    value = project_settings.get("smoke")
+    where = "in .claude/review/project.json"
+    if value is None or isinstance(value, str):
+        return []
+    if not isinstance(value, dict):
+        return [f"`smoke` {where} must be a command (a string) or {{\"command\": ..., \"timeout\": seconds}}, not "
+                f"{type(value).__name__}: the command that starts the product and checks it from outside"]
+    out = [f"`smoke` {where} has keys it doesn't know: {', '.join(sorted(k for k in value if k not in SMOKE_KEYS))} "
+           "(only `command` and `timeout`)"] if any(k not in SMOKE_KEYS for k in value) else []
+    command, timeout = value.get("command"), value.get("timeout")
+    if command is not None and not isinstance(command, str):
+        out.append(f"`smoke.command` {where} must be a command (a string), not {type(command).__name__}")
+    elif command is None and value and not out:
+        # Settings with no command would turn the smoke run off without a word: `{"command": ""}` says so.
+        # (A misspelt key is reported as unknown above, which already names the problem.)
+        out.append(f"`smoke` {where} has {', '.join(f'`{k}`' for k in sorted(value))} but no `command`, so no smoke "
+                   "command runs; give the command, or `{\"command\": \"\"}` (or no `smoke`) for none")
+    if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0):
+        out.append(f"`smoke.timeout` {where} must be a positive number of seconds, not {json.dumps(timeout)}")
+    return out
+
+
+def smoke_command() -> str:
+    """The project's smoke command ("" when it has none), from the tree `checks_from` names, if any."""
+    return smoke_settings(project().get("smoke"))[0]
+
+
+@dataclass
+class SmokeRun:
+    """One run of the smoke command: whether it passed, the last lines of its output, the command, its
+    timeout and whether it hit it, and how long it took."""
+    passed: bool
+    tail: str
+    command: str
+    timeout: float
+    timed_out: bool = False
+    seconds: float = 0.0
+
+    def failure(self) -> str:
+        """Why it failed, for the refusal of `tasks built` and `build commit`, the tail of its output after it."""
+        why = f"didn't finish within {self.timeout:g} s" if self.timed_out else "fails"
+        return f"the smoke command (`{self.command}`) {why}:\n{self.tail}"
+
+    def as_json(self) -> dict:
+        return {"passed": self.passed, "command": self.command, "seconds": self.seconds,
+                "timeout": self.timeout, "timedOut": self.timed_out}
+
+
+def _stop_group(proc, sig) -> None:
+    """Send `sig` to what is left of the smoke command's process group (it runs in a session of its own);
+    nothing when the group is gone or the system has no process groups."""
+    if not hasattr(os, "killpg"):
+        if proc.poll() is None:
+            proc.kill()
+        return
+    try:
+        os.killpg(proc.pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def run_smoke(for_tasks: list[str] | tuple[str, ...] = (), step: str = "", tree: str = "") -> SmokeRun | None:
+    """Run the project's smoke command (`smoke` in project.json, from the tree `checks_from` names) in the
+    repository, None when it has none. It runs in a process group of its own, its standard input closed
+    and its output in a temporary file (a server it starts may keep pipes open); past its timeout the
+    whole group is killed and it fails, and what is left of the group is killed when it ends, so a
+    product it started doesn't outlive the check (what it starts outside its group, such as containers
+    or detached daemons, the command stops itself). Each run is timed and logged in the runs log as a gate
+    run with scope `smoke` (`tree` is the working tree it ran on, snapshotted here when not given), and a
+    pass is remembered in the local gate cache (scope `smoke`, so `discipline build stamp` can name it);
+    a pass is never reused: the product is started and checked every time."""
+    from .gate import code_tree, gate_cache_tracked, gate_row, record_gate, record_pass  # noqa: PLC0415 -- gate imports this module
+    command, timeout = smoke_settings(project().get("smoke"))
+    if not command:
+        return None
+    if not tree:
+        try:
+            tree = review.snapshot_tree()
+        except (OSError, subprocess.CalledProcessError):
+            tree = ""
+    started, clock, timed_out = review.now_ms(), time.monotonic(), False
+    with tempfile.TemporaryFile() as out:
+        proc = subprocess.Popen(command, shell=True, cwd=review.ROOT, stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=subprocess.STDOUT, start_new_session=hasattr(os, "killpg"))
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _stop_group(proc, signal.SIGKILL)
+            code = proc.wait()
+        _stop_group(proc, getattr(signal, "SIGKILL", signal.SIGTERM))  # what it left running
+        out.seek(0)
+        text = out.read().decode("utf-8", "replace")
+    seconds = round(time.monotonic() - clock, 1)
+    passed = code == 0 and not timed_out
+    record_gate(gate_row(started, seconds, passed, "smoke", tree, for_tasks, step))
+    if passed and not gate_cache_tracked():
+        record_pass(command, code_tree(tree), "smoke")
+    tail = "\n".join(text.strip().splitlines()[-25:])
+    return SmokeRun(passed, tail, command, timeout, timed_out, seconds)
+
+
 def test_globs() -> list[str]:
     globs = project().get("testGlobs")
     return [g for g in globs if isinstance(g, str)] if isinstance(globs, list) and globs else DEFAULT_TEST_GLOBS
@@ -950,21 +1083,22 @@ def may_own_of(t: Task) -> list[str]:
 
 
 def built(tid: str, strict: bool = False, no_tests: str = "", gate: bool = True,
-          cache: bool = True, affected: bool = False) -> tuple[Task, list[str], GateRun | None]:
+          cache: bool = True, affected: bool = False) -> tuple[Task, list[str], GateRun | None, SmokeRun | None]:
     """Mark a task built, once it is verified: its acceptance tests exist and changed, code didn't
     change without a test (unless `no_tests` gives the reason), with `strict` nothing changed outside
     what it owns (`not_allowed`: docs/ and the branch work files aside, and no review state for its own
     units; for a task of a reopened batch, what its batch-mates own too: `may_own_of`), and the project's gate passes (not run again when it already passed on this code, unless
     `cache` is off: `gate.gate_run`); with `affected`, the affected gate over the files changed since the
-    task's base, in place of the full one (the full gate when the project has none). The gate commands
-    are those of the task's base (`checks_from`): a task that edits them is judged by the old ones. Returns the task,
-    the files it changed outside what it owns (the records under docs/, .agents/ and .claude/review/
-    aside) and the gate's run (None without `gate`). On a failed check the task stays building;
-    TaskError says why."""
+    task's base, in place of the full one (the full gate when the project has none); with `strict` and
+    `gate`, then the project's smoke command when it has one (`run_smoke`, never reused). The gate
+    commands are those of the task's base (`checks_from`): a task that edits them is judged by the old
+    ones. Returns the task, the files it changed outside what it owns (the records under docs/, .agents/
+    and .claude/review/ aside), the gate's run (None without `gate`) and the smoke command's (None when
+    none ran). On a failed check the task stays building; TaskError says why."""
     t = find_valid(tid)
     if t.status != "building":
         raise TaskError(f"{tid} is {t.status}, not building (`discipline tasks start` it first)")
-    now, run = "", None
+    now, run, smoke = "", None, None
     may_own = may_own_of(t)
     if t.base and review.tree_exists(t.base):
         now = review.snapshot_tree()
@@ -985,13 +1119,19 @@ def built(tid: str, strict: bool = False, no_tests: str = "", gate: bool = True,
         if not run.passed:
             what = "the affected gate" if run.scope == "affected" else "the gate"
             raise TaskError(f"{tid} isn't built yet: {what} (`{run.command}`) fails:\n{run.tail}")
+        if strict:
+            # After the gate passed, the product started and checked from outside (gate-speed.md §3.8).
+            with checks_from(t.base):
+                smoke = run_smoke([t.id], "verify", now)
+            if smoke and not smoke.passed:
+                raise TaskError(f"{tid} isn't built yet: {smoke.failure()}")
     fields = {"status": "built", "built": now_stamp(), "built-tree": now, "units": units}
     if now:
         review.pin_trees({now})
     if no_tests.strip():
         fields["tests-waived"] = no_tests.strip()
     write(t, **fields)
-    return find(tid), outside, run
+    return find(tid), outside, run, smoke
 
 
 def set_status(tid: str, status: str, reason: str = "") -> Task:
@@ -1037,7 +1177,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("start").add_argument("id")
     bt = sub.add_parser("built")
     bt.add_argument("id")
-    bt.add_argument("--strict", action="store_true", help="refuse files changed outside what the task owns")
+    bt.add_argument("--strict", action="store_true",
+                    help="refuse files changed outside what the task owns; then run the smoke command (`smoke`) after the gate")
     bt.add_argument("--no-tests", default="", metavar="REASON", help="code changed without a test, and why that is right")
     bt.add_argument("--json", action="store_true", help="print the built task as JSON (one line), with the units it changed")
     bt.add_argument("--no-cache", action="store_true", help="run the gate even when it already passed on this code")
@@ -1070,17 +1211,20 @@ def main(argv: list[str] | None = None) -> int:
             t = start(a.id)
             print(f"building {t.id}: {t.title} (owns {', '.join(t.owns)})")
         elif a.cmd == "built":
-            t, outside, run = built(a.id, a.strict, a.no_tests, cache=not a.no_cache, affected=a.affected)
+            t, outside, run, smoke = built(a.id, a.strict, a.no_tests, cache=not a.no_cache, affected=a.affected)
             reused = run.reused if run else ""
             if a.json:
                 print(json.dumps({**as_json(t), "outside": outside, "gateReused": reused, "lines": task_lines(t),
-                                  "gateScope": run.scope if run else "", "gateNote": run.note if run else ""}))
+                                  "gateScope": run.scope if run else "", "gateNote": run.note if run else "",
+                                  "smoke": smoke.as_json() if smoke else None}))
                 return 0
             if run and run.note:
                 print(run.note)
             if reused:
                 print(f"the {'affected ' if run.scope == 'affected' else ''}gate passed on this code at {reused}; "
                       "not run again (`--no-cache` runs it)")
+            if smoke:
+                print(f"the smoke command passed (`{smoke.command}`, {smoke.seconds:g} s)")
             print(f"built {t.id}; the review loop reviews units {', '.join(t.units) or '(none changed)'} next")
             if outside:
                 print(f"warning: changed files outside what it owns: {', '.join(outside[:20])}")
