@@ -111,8 +111,11 @@ const STEP = {
   required: ['ok', 'output'],
 }
 
+// Steps that run the project's gate can take minutes: a shell timeout that sends the command to the
+// background leaves the agent without its exit status, and a passed verification was read as failed.
+const LONG_RUN = 'It can take many minutes (it may run the project\'s gate): run it in the foreground with the longest timeout your shell tool allows (600000 ms), never in the background, and wait for it to exit. If it still does not finish, return ok=false with "timed out" in the output. '
 const run = (label, phase, command, extra = '') => spawn(
-  `From the repository root, run exactly \`${command}\` and nothing else. ${extra}Return ok=true only if it exited 0, and its output verbatim (the last 40 lines) as \`output\`.`,
+  `From the repository root, run exactly \`${command}\` and nothing else. ${extra}${LONG_RUN}Return ok=true only if it exited 0, and its output verbatim (the last 40 lines) as \`output\`.`,
   { label, phase, schema: STEP, effort: 'low' },
 )
 

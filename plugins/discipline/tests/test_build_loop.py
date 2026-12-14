@@ -59,6 +59,10 @@ class BuildLoopTest(unittest.TestCase):
         self.assertIn('"task":"invoicing/01"', listed)
         self.assertIn('"proposal":"docs/proposals/invoicing.md"', listed)
         self.assertIn("tasks built invoicing/01 --strict", out["prompts"]["built:invoicing/01"])
+        # Regression: the gate outlasted the runner's default shell timeout, the command went to the
+        # background, and a passed verification was reported as failed.
+        for label in ("built:invoicing/01", "commit:1"):
+            self.assertIn("600000 ms), never in the background", out["prompts"][label], label)
         self.assertEqual(out["calls"], [{"name": "discipline:review-loop", "args": {"units": ["billing"]}}])
         self.assertIn("build commit invoicing/01", out["prompts"]["commit:1"])
 
