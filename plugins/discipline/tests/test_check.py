@@ -281,6 +281,132 @@ class UntracedCommitsTest(unittest.TestCase):
         self.since("<YYYY-MM-DD>")  # the template's placeholder: not set yet
         self.assertFalse([w for w in self.check()["warnings"] if w.startswith("commits")])
 
+    def policy(self, name: str) -> None:
+        """.agents/WORKING.md "Git" with the one policy chosen, as bootstrap leaves it."""
+        self.repo.write(".agents/WORKING.md", "# How we work\n\n## Git\n\n- **Never commit broken code, whoever commits.** "
+                        "Not one of the choices.\n\n<!-- ADAPT: keep one: **The user commits.** -->\n"
+                        f"- **{name}** (chosen 2026-12-01). More words.\n\n## Lessons learned in this project\n\n"
+                        "- **The user commits.** a lesson's bold text, outside the Git section\n")
+
+    def commits(self, **values) -> None:
+        path = self.repo.root / ".claude/review/project.json"
+        project = json.loads(path.read_text())
+        project["commits"] = values
+        path.write_text(json.dumps(project))
+
+    def policy_problems(self) -> list:
+        return [p for p in self.check()["problems"] if p.startswith("commits")]
+
+    def test_commits_by_and_push_agree_with_the_policy_in_working_md(self):
+        """docs/proposals/gate-speed.md §3.6: the agreement table; `commits.push` absent means user."""
+        table = {"The user commits.": ("user", "user"),
+                 "Agents commit as the user; the user pushes.": ("agent", "user"),
+                 "Agents commit and push": ("agent", "agent")}
+        for name, (by, push) in table.items():
+            self.policy(name)
+            for b in ("user", "agent"):
+                for p in ("user", "agent", None):
+                    self.commits(by=b, **({"push": p} if p else {}))
+                    problems = self.policy_problems()
+                    agree = (b, p or "user") == (by, push)
+                    self.assertEqual(problems == [], agree, (name, b, p, problems))
+                    if not agree:
+                        said = name.split(";")[0].rstrip(".")  # the policy, named by the start of its bold text
+                        self.assertTrue(all(f'says "{said}"' in x for x in problems), problems)
+            self.commits(by=by, push=push)
+            self.assertEqual(self.policy_problems(), [])
+        self.policy("Agents commit and push")
+        self.commits(by="agent")
+        [problem] = self.policy_problems()
+        self.assertIn('`commits.push` in .claude/review/project.json should be "agent", but it is "user" (absent means user)', problem)
+
+    def test_nothing_to_compare_means_no_problem(self):
+        r = self.repo
+        # The template's WORKING.md before bootstrap keeps all three policies: no single one to compare with.
+        self.commits(by="agent", push="agent")
+        self.assertEqual(self.policy_problems(), [])
+        r.write(".agents/WORKING.md", "# How we work\n\nNo Git section.\n- **Agents commit and push**\n")
+        self.commits(by="user")
+        self.assertEqual(self.policy_problems(), [])
+        (r.root / ".agents/WORKING.md").unlink()
+        self.assertEqual(self.policy_problems(), [])
+        self.policy("Agents commit and push")  # a policy, but no `commits` setting: the tools read none
+        path = r.root / ".claude/review/project.json"
+        project = json.loads(path.read_text())
+        project.pop("commits", None)
+        path.write_text(json.dumps(project))
+        self.assertEqual(self.policy_problems(), [])
+
+    def test_an_unreadable_working_md_states_no_policy(self):
+        """Review finding gate#2: undecodable bytes in WORKING.md are no policy, never a traceback."""
+        r = self.repo
+        (r.root / ".agents/WORKING.md").write_bytes(b"## Git\n- **Agents commit and push** \xff\n")
+        self.commits(by="user")
+        out = r.run("check", "--json")
+        self.assertNotIn("Traceback", out.stderr)
+        result = json.loads(out.stdout)
+        self.assertFalse([p for p in result["problems"] if p.startswith("commits")])
+        self.assertFalse([w for w in result["warnings"] if w.startswith("commits")])
+
+    def test_a_policy_letting_agents_commit_without_a_commits_setting_is_a_warning(self):
+        """Without `commits` the tools read user and user: a stated policy that lets agents commit is a
+        warning, not a problem, so repositories set up before `commits` existed keep passing (assumed
+        2026-12-14, not confirmed; docs/assumptions/gate-speed.md, review finding gate#1)."""
+        path = self.repo.root / ".claude/review/project.json"
+        project = json.loads(path.read_text())
+        project.pop("commits", None)
+        path.write_text(json.dumps(project))
+        for name, warned in (("Agents commit and push", True), ("Agents commit as the user; the user pushes.", True),
+                             ("The user commits.", False)):
+            self.policy(name)
+            out = self.check()
+            self.assertFalse([p for p in out["problems"] if p.startswith("commits")], name)
+            warns = [w for w in out["warnings"] if w.startswith("commits")]
+            self.assertEqual(len(warns), int(warned), (name, warns))
+            if warned:
+                said = name.split(";")[0].rstrip(".")
+                self.assertIn(f'says "{said}", but .claude/review/project.json has no `commits` setting', warns[0])
+                self.assertIn("the build loop never commits", warns[0])
+        self.commits(by="agent", push="agent")  # once set, the comparison is a problem again, never a warning
+        self.policy("Agents commit and push")
+        self.assertFalse([w for w in self.check()["warnings"] if w.startswith("commits")])
+
+    def test_commit_settings_must_be_one_of_their_values(self):
+        for values, why in [({"by": "agents"}, '`commits.by` in .claude/review/project.json must be "user" or "agent", not "agents"'),
+                            ({"push": True}, '`commits.push` in .claude/review/project.json must be "user" or "agent", not true'),
+                            ({"pushDefault": "yes"}, '`commits.pushDefault` in .claude/review/project.json must be true or false, not "yes"')]:
+            self.commits(**values)
+            out = self.check()
+            self.assertIn(f"commits: {why}", out["problems"])
+        self.commits(by="user", push="user", pushDefault=False)
+        self.assertEqual(self.policy_problems(), [])
+
+    def test_the_policy_parser_over_tricky_texts(self):
+        from discipline import build  # noqa: PLC0415  (the module reads the repository root on import)
+        cases = {
+            "## Git\n- **Agents commit and push**, as above\n": "agents commit and push",
+            "## Git\n\n* **agents commit as the user; the user pushes.**\n": "agents commit as the user",
+            "## Git  \n  - **The user commits.** Agents leave work uncommitted.\n## Next\n": "the user commits",
+            "## Git\n- **The user commits.**\n- **Agents commit and push**\n": None,  # two: the unadapted template
+            "## Git\n<!-- - **Agents commit and push** -->\n- **The user commits.**\n": "the user commits",
+            "## Git\n<!--\n- **Agents commit and push**\n-->\n": None,
+            "## Github\n- **Agents commit and push**\n": None,
+            "## Other\n- **Agents commit and push**\n## Git\n- **Never commit broken code**\n": None,
+            "## Git\nAgents commit and push, said in prose only.\n": None,
+            "## Git\n### Policy\n- **Agents commit and push**\n": "agents commit and push",  # a subsection stays inside
+            "# Git\n- **Agents commit and push**\n": None,
+            "": None,
+        }
+        for text, want in cases.items():
+            got = build.working_policy(text)
+            self.assertEqual(got[0] if got else None, want, text)
+        self.assertEqual(build.working_policy("## Git\n- **Agents commit and push**\n")[1:], ("agent", "agent"))
+        # the template bootstrap copies keeps all three until bootstrap picks one
+        template = (PLUGIN / "skills/bootstrap/templates/agents-folder/WORKING.md").read_text()
+        self.assertIsNone(build.working_policy(template))
+        for phrase, _, _ in build.POLICIES:
+            self.assertIn(f"**{phrase[0].upper() + phrase[1:]}", template)
+
     def test_an_unreadable_project_file_is_a_problem_not_a_crash(self):
         r = self.repo
         path = r.root / ".claude/review/project.json"

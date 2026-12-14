@@ -189,6 +189,29 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   uncommitted, to be reviewed and committed before building on (assumed 2026-12-14, not confirmed;
   docs/assumptions/gate-speed.md, review finding review-loop#3). A batch repair's assumptions name the
   task they belong to and are listed under its proposal (the batch's first task when they name none).
+- **Who pushes** (docs/proposals/gate-speed.md §3.6): `commits.push` in `.claude/review/project.json`
+  is `user` (also when absent) or `agent`; `commits.pushDefault` is false unless set to `true`.
+  `discipline check` fails when `commits.by` or `commits.push` disagrees with the policy
+  `.agents/WORKING.md` "Git" states (the bold name of a bullet in that section, outside HTML comments):
+  "The user commits" is `by` user and `push` user, "Agents commit as the user" agent and user, "Agents
+  commit and push" agent and agent; and when either is not `user` or `agent`, or `pushDefault` not a
+  boolean. With a "Git" section stating no policy or more than one (the template before bootstrap),
+  there is nothing to compare. With no `commits` setting nothing fails; a stated policy that lets agents
+  commit is then a warning, since the tools read user and user (assumed 2026-12-14, not confirmed;
+  docs/assumptions/gate-speed.md, review finding gate#1). Bootstrap batch 3 question 1 writes both
+  settings with the policy; with agents pushing it asks whether they may push the default branch
+  (recommended no) and writes `pushDefault` from the answer (assumed 2026-12-14, not confirmed;
+  docs/assumptions/gate-speed.md, review finding method#1). `discipline build push` pushes the current branch to the remote branch it
+  tracks (`git push <remote> refs/heads/<branch>:<upstream>`, never `--force`, no terminal prompt);
+  it refuses (exit 2, nothing pushed) a detached HEAD, a branch without an upstream on a remote
+  (saying `git push --set-upstream <remote> <branch>` sets one), and the default branch (the branch
+  or the one it tracks is the default: `origin/HEAD`, else `main` or `master`, and the remote's own
+  `HEAD`) unless `pushDefault` is true; a push git rejects is reported the same way. When `push` is
+  `agent`, the build loop runs it after each successful commit; a failed push is reported, stops the
+  loop, and the commit stays. Conventions built (assumed 2026-12-14, not confirmed;
+  docs/assumptions/gate-speed.md, task gate-speed/07): `discipline check` compares `commits.by` as
+  well as `commits.push`; a branch tracking the default branch under another name counts as the
+  default branch; a `WORKING.md` stating more than one policy is not compared.
 
 **What the records show: `discipline retro [--since YYYY-MM-DD] [--json]`** (docs/proposals/feedback-loop.md
 §3, "Signals"; `plugins/discipline/src/discipline/signals.py`): the signals of the §3 table, computed

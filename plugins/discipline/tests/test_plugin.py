@@ -14,7 +14,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 REPO = PLUGIN.parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from discipline import __version__, init, lenses, overlays, plugin, tasks  # noqa: E402
+from discipline import __version__, build, init, lenses, overlays, plugin, tasks  # noqa: E402
 from test_team import clean_env  # noqa: E402
 
 DISCIPLINE = str(PLUGIN / "bin" / "discipline")
@@ -389,6 +389,29 @@ class ProjectTemplateTest(unittest.TestCase):
         self.assertIn("{files}", template["_comment"])
         self.assertIn("`discipline gate --affected`", template["_comment"])
         self.assertIn("affectedGate", template["_adapt"])
+
+    def test_who_pushes_is_offered_with_who_commits(self) -> None:
+        """gate-speed §3.6: `commits.push` next to `commits.by`, the user by default, as `build.settings` reads it;
+        bootstrap batch 3 question 1 writes both, and the comment names `pushDefault`."""
+        template = json.loads((PLUGIN / "skills/bootstrap/templates/claude/review/project.json").read_text())
+        self.assertEqual((template["commits"]["by"], template["commits"]["push"]), ("user", "user"))
+        self.assertEqual(build.DEFAULTS["commits"]["push"], "user")
+        self.assertIs(build.DEFAULTS["commits"]["pushDefault"], False)
+        self.assertIn("`pushDefault`", template["_comment"])
+        self.assertIn("`discipline build push`", template["_comment"])
+        skill = (PLUGIN / "skills/bootstrap/SKILL.md").read_text()
+        row = next(line for line in skill.splitlines() if line.startswith("| 1 | Who commits and pushes?"))
+        self.assertIn("`commits.by`", row)
+        self.assertIn("`commits.push`", row)
+        # Review finding method#1 (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md): agents
+        # pushing gets a follow-up on the default branch, recommended no, so `pushDefault` is never set unasked.
+        self.assertIn("may agents push the default branch?", row)
+        self.assertIn("`commits.pushDefault: true` only when the user answered yes to the follow-up", row)
+        self.assertIn("Follow-up: no", row)
+        working = (PLUGIN / "skills/bootstrap/templates/agents-folder/WORKING.md").read_text()
+        self.assertIn("say whether agents may push the default branch (bootstrap batch 3\n  question 1 asks)", working)
+        help_text = subprocess.run([str(PLUGIN / "bin" / "discipline"), "build", "--help"], capture_output=True, text=True).stdout
+        self.assertIn("discipline build push", help_text)
 
     def test_test_globs_are_left_to_the_defaults(self) -> None:
         template = json.loads((PLUGIN / "skills/bootstrap/templates/claude/review/project.json").read_text())

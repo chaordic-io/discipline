@@ -31,7 +31,12 @@ this project.
   commit per task or coherent change, its message saying what and why. Subagents never commit; the
   session that delegated commits their work after checking it. Agents never push.
 - **Agents commit and push**, as above, and push the branch after each commit (never force-push, never
-  push to the default branch unless the user said so).
+  push to the default branch unless the user said so). The build loop does it with `discipline build
+  push` when `commits.push` in `.claude/review/project.json` is `agent` (`commits.pushDefault: true`
+  when the user said agents may push the default branch; without it, pushes work only on another
+  branch, and the build loop stops after its first commit on the default branch).
+  <!-- ADAPT: with this policy, say whether agents may push the default branch (bootstrap batch 3
+  question 1 asks), and keep `commits.pushDefault` in line with it. -->
 
 ## Lessons learned in this project
 

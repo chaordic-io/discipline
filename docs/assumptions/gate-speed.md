@@ -239,4 +239,52 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Other:
   <!-- review: {"file": "plugins/discipline/workflows/build-loop.js", "lens": "behaviour", "title": "At a usage stop, the closing review gets the same usage guard and stops at once, so the batch never commits", "unit": "review-loop"} -->
 
+- [ ] **A36. Should `discipline check` compare `commits.by` with the WORKING.md policy as well as `commits.push`?** — built (task gate-speed/07 · plugins/discipline/src/discipline/build.py policy_problems; docs/SPEC.md §6.1 "Who pushes")
+  The brief says "the way it checks commits.by", but no such check existed. A mismatched `by` would let the loop commit when the policy says the user commits.
+  - [x] Compare both by and push (one policy maps to both settings) _(recommended, built)_
+  - [ ] Compare only commits.push, as the brief's wording might mean
+  - [ ] Other:
+
+- [ ] **A37. What does the check do when WORKING.md "Git" states no policy, or more than one?** — built (task gate-speed/07 · plugins/discipline/src/discipline/build.py working_policy)
+  The WORKING.md template keeps all three policies until bootstrap picks one. A repository that records a later policy change as a second bullet also lands here.
+  - [x] Nothing to compare: no problem reported _(recommended, built)_
+  - [ ] Report a problem asking for exactly one policy
+  - [ ] Other:
+
+- [ ] **A38. Is a branch that tracks the default branch under another name treated as the default branch?** — built (task gate-speed/07 · plugins/discipline/src/discipline/build.py push)
+  For example, a local `feature` branch tracking `origin/main` would otherwise push into main.
+  - [x] Yes: refused unless pushDefault is true _(recommended, built)_
+  - [ ] No: only the local branch name counts
+  - [ ] Other:
+
+- [ ] **A39. Does build push run a bare `git push`, or name the remote and the upstream branch explicitly?** — built (task gate-speed/07 · plugins/discipline/src/discipline/build.py push; decision 2026-12-14-build-push-names-the-remote-and-upstream-branch-explicitly-r.md)
+  What a bare `git push` sends depends on each user's `push.default` setting, so it would behave differently on different machines.
+  - [x] git push <remote> refs/heads/<branch>:<upstream>, read from the branch's tracking config _(recommended, built)_
+  - [ ] bare git push
+  - [ ] Other:
+
+- [ ] **A40. Does the project.json template carry `pushDefault` as a key?** — built (task gate-speed/07 · plugins/discipline/skills/bootstrap/templates/claude/review/project.json)
+  The brief says the template gains `commits.push`; `pushDefault` is optional and defaults to false.
+  - [x] No: only `push: "user"`; pushDefault is explained in the template's comment and is false when absent _(recommended, built)_
+  - [ ] Yes: add `pushDefault: false` to the template
+  - [ ] Other:
+
+- [ ] **A41. No `commits` block in project.json skips the policy check, even when WORKING.md says agents commit and push** — built (plugins/discipline/src/discipline/build.py:493)
+  Review (behaviour): `policy_problems` returns [] when project.json has no `commits` object (`if not isinstance(project.get("commits"), dict): return []`), and `test_nothing_to_compare_means_no_problem` pins this. The tools still read defaults in that case: `settings()` gives by=user and push=user, and build-loop.js reads `settings.commits.by`/`.push`. Take a repository whose WORKING.md "Git" says "Agents commit and push" and whose project.json has no `commits` block. The build loop silently neither commits nor pushes, and the gate says nothing. That gap between the words and the settings is exactly what proposal §3.6 asks the check to catch. The task brief and the proposal don't name this exception. Assumption a37 covers only a WORKING.md that states no policy or more than one, not a missing setting. The spec now states the exception as settled, without the `(assumed ...)` marker the method requires for builder choices. It may be deliberate, so that repositories set up before `commits` existed don't start failing the gate on upgrade, but nobody has confirmed it.
+  - [x] Report a warning when WORKING.md states a policy other than "The user commits" and project.json has no `commits` block. That catches the silent mismatch without breaking upgraded repositories. List the choice in docs/assumptions/gate-speed.md and mark the spec sentence as assumed. _(recommended, built)_
+  - [ ] Current: no `commits` block means nothing to check (no problem reported)
+  - [ ] Compare the defaults (user, user) with the stated policy, so a WORKING.md that says agents commit fails until `commits` is added (with a CHANGELOG migration note)
+  - [ ] Report a warning, not a problem, when a policy is stated but `commits` is absent
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/src/discipline/build.py", "lens": "behaviour", "title": "No `commits` block in project.json skips the policy check, even when WORKING.md says agents commit and push", "unit": "gate"} -->
+
+- [ ] **A42. E10: bootstrap question 1 says to set commits.pushDefault 'only if the user lets agents push the default branch' but never asks that** — built (plugins/discipline/skills/bootstrap/SKILL.md:143)
+  Review (ai): Batch 3 question 1 now writes `commits.push`, and its 'Goes into' column says `commits.pushDefault: true` only if the user lets agents push the default branch. Nothing in the question asks this, though. Many projects work directly on the default branch (this repository's WORKING.md says 'Work happens on `main`'). Take a user who picks 'agents commit and push' and works on main. `pushDefault` stays absent (false), so `discipline build push` refuses (build.py push(): 'is the default branch'). build-loop.js:322-329 then stops the whole run after its first commit, in every run. The user chose that agents push and never learned a second setting was needed. Proposal §3.6 only says 'Bootstrap's batch 3 question 1 writes it', which leaves open whether the default-branch permission is asked.
+  - [x] Option 2: when the answer is 'agents commit and push', add a follow-up to question 1: may agents push the default branch (recommend no, which keeps the more restrictive default)? Write `commits.pushDefault` and the WORKING.md wording from the answer, and say that with 'no' the build loop's pushes only work on a non-default branch. _(recommended, built)_
+  - [ ] Current: question 1 doesn't ask; pushDefault is set only if the user brings it up, otherwise false
+  - [ ] When the user picks 'agents commit and push', ask a follow-up: may agents push the default branch? Write `commits.pushDefault` from the answer, and record it in WORKING.md 'Git' too
+  - [ ] When agents push but may not push the default branch, have the recommendation say the build loop must run on a branch other than the default
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/skills/bootstrap/SKILL.md", "lens": "ai", "title": "E10: bootstrap question 1 says to set commits.pushDefault 'only if the user lets agents push the default branch' but never asks that", "unit": "method"} -->
+
 ## Settled

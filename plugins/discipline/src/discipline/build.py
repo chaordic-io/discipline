@@ -36,6 +36,11 @@
                           a left-out code file refuses the commit (the gate would pass on a tree that
                           isn't committed); refused too while another task's unverified changes are in
                           the tree, and with --reviewed while a named task's units await review
+    discipline build push
+                          push the current branch to its upstream (to the remote branch it tracks,
+                          never forced); refused on the default branch unless `commits.pushDefault`
+                          is true, on a detached HEAD, and without an upstream (saying how to set
+                          one); the build loop runs it after each commit when `commits.push` is `agent`
     discipline build cleanup
                           remove leftover worktrees and task files of builds that died
     discipline build record FILE.json
@@ -47,7 +52,9 @@ The workflow (`/discipline:build-loop`) runs these; they also work by hand. Sett
 .claude/review/project.json: `gate` (a runnable command), `affectedGate` (optional: the checks affected
 by the changed files, which builders run through `discipline gate --affected`), `build` ({"concurrency":
 1, "maxTasks": 8, "batch": {"tasks": 1, "lines": M}}) and `commits` ({"by": "user" | "agent",
-"granularity": "task" | "proposal", "since": "<date>"}).
+"push": "user" | "agent", "pushDefault": false, "granularity": "task" | "proposal", "since": "<date>"}).
+`commits.by` and `commits.push` say as settings what `.agents/WORKING.md` "Git" says in words, and
+`discipline check` fails when they disagree (`policy_problems`).
 
 Batches (`build.batch`, docs/proposals/gate-speed.md §3.4): the loop builds up to `tasks` tasks (and
 until `lines` changed lines of code, when set), each verified with `tasks built --strict --affected`,
@@ -66,20 +73,27 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-from . import gate as gates, overlays, review, tasks, trace
+from . import gate as gates, overlays, review, tasks, trace, work
 
 STATE = review.ROOT / ".claude" / "build"
 WORKTREES = STATE / "worktrees"
 TASK_FILE = "task.json"
 
 DEFAULTS = {"build": {"concurrency": 1, "maxTasks": 8, "batch": {"tasks": 1}},
-            "commits": {"by": "user", "granularity": "task", "since": ""}}
+            "commits": {"by": "user", "push": "user", "pushDefault": False, "granularity": "task", "since": ""}}
+
+# The three commit policies of `.agents/WORKING.md` "Git" (bootstrap batch 3 question 1), by the start of
+# their bold name, with the `commits.by` and `commits.push` each means.
+POLICIES = (("the user commits", "user", "user"),
+            ("agents commit as the user", "agent", "user"),
+            ("agents commit and push", "agent", "agent"))
 
 
 class BuildError(ValueError):
@@ -454,6 +468,88 @@ def untraced_commits(limit: int = 200) -> list[str]:
             if c["date"] >= since and len(c["parents"]) <= 1 and not c["tasks"] and not c["proposals"]]
 
 
+def working_policy(text: str) -> tuple[str, str, str] | None:
+    """The commit policy `.agents/WORKING.md` states in its "Git" section: (name, by, push), from the bold
+    name of a bullet, outside HTML comments. None when it states none, or more than one (the template
+    before bootstrap keeps all three): then there is nothing to compare with."""
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    m = re.search(r"^##[ \t]+Git[ \t]*\n(.*?)(?=^##?[ \t]|\Z)", text, flags=re.M | re.S)
+    if not m:
+        return None
+    found = set()
+    for line in m.group(1).splitlines():
+        bold = re.match(r"\s*[-*]\s+\*\*(.+?)\*\*", line)
+        name = bold.group(1).strip().lower() if bold else ""
+        found.update(p for p in POLICIES if name.startswith(p[0]))
+    return found.pop() if len(found) == 1 else None
+
+
+def policy_problems() -> tuple[list[str], list[str]]:
+    """(problems, warnings): problems where `commits.by` and `commits.push` in project.json disagree with
+    the policy `.agents/WORKING.md` "Git" states, or aren't one of their values. Nothing to compare
+    without a stated policy. Without a `commits` setting the tools read user and user: a warning when the
+    stated policy lets agents commit (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md,
+    review finding gate#1). Raises TaskError on an unreadable project.json."""
+    project = tasks.project()
+    try:
+        policy = working_policy((review.ROOT / ".agents" / "WORKING.md").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        policy = None
+    if not isinstance(project.get("commits"), dict):
+        if policy is None or (policy[1], policy[2]) == ("user", "user"):
+            return [], []
+        name = policy[0]
+        return [], [f".agents/WORKING.md \"Git\" says \"{name[0].upper() + name[1:]}\", but .claude/review/project.json "
+                    "has no `commits` setting, so the tools read `commits.by` and `commits.push` as \"user\" and the "
+                    "build loop never commits; add `commits` "
+                    f"(by \"{policy[1]}\", push \"{policy[2]}\") so they agree"]
+    s = settings()["commits"]
+    out = [f"`commits.{key}` in .claude/review/project.json must be \"user\" or \"agent\", not {json.dumps(s[key])}"
+           for key in ("by", "push") if s[key] not in ("user", "agent")]
+    if not isinstance(s["pushDefault"], bool):
+        out.append(f"`commits.pushDefault` in .claude/review/project.json must be true or false, not {json.dumps(s['pushDefault'])}")
+    if policy is None:
+        return out, []
+    name, by, push_by = policy
+    for key, want in (("by", by), ("push", push_by)):
+        if s[key] in ("user", "agent") and s[key] != want:
+            absent = " (absent means user)" if key not in project["commits"] else ""
+            out.append(f".agents/WORKING.md \"Git\" says \"{name[0].upper() + name[1:]}\", so `commits.{key}` in "
+                       f".claude/review/project.json should be \"{want}\", but it is \"{s[key]}\"{absent}: change "
+                       "one of them so they agree")
+    return out, []
+
+
+def push() -> dict:
+    """Push the current branch to the remote branch it tracks, never forced. Refused on a detached HEAD,
+    without an upstream on a remote, and on the default branch (the branch, or the one it tracks, is the
+    default) unless `commits.pushDefault` is true."""
+    s = settings()["commits"]
+    branch = git("symbolic-ref", "--short", "-q", "HEAD", check=False).stdout.strip()
+    if not branch:
+        raise BuildError("not pushed: HEAD is detached; check out the branch to push")
+    remote = git("config", f"branch.{branch}.remote", check=False).stdout.strip()
+    merge = git("config", f"branch.{branch}.merge", check=False).stdout.strip()
+    if not remote or not merge or remote == ".":
+        raise BuildError(f"not pushed: {branch} has no upstream on a remote; set one by pushing it once with "
+                         f"`git push --set-upstream <remote> {branch}` (usually `git push --set-upstream origin {branch}`)")
+    target = merge.removeprefix("refs/heads/")
+    defaults = {work.default_branch()}
+    head = git("symbolic-ref", "--short", "-q", f"refs/remotes/{remote}/HEAD", check=False).stdout.strip()
+    if head.startswith(f"{remote}/"):
+        defaults.add(head[len(remote) + 1:])
+    if s["pushDefault"] is not True and (branch in defaults or target in defaults):
+        raise BuildError(f"not pushed: {branch if branch in defaults else target} is the default branch, and "
+                         "`commits.pushDefault` in .claude/review/project.json is not true")
+    sha = git("rev-parse", "HEAD").stdout.strip()
+    # No terminal prompt: an unattended loop fails at once rather than wait for credentials. No --force.
+    r = subprocess.run(["git", "push", remote, f"refs/heads/{branch}:{merge}"], cwd=review.ROOT,
+                       capture_output=True, text=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    if r.returncode != 0:
+        raise BuildError(f"not pushed ({branch} to {remote}/{target}): {(r.stderr or r.stdout).strip()[:500]}")
+    return {"branch": branch, "remote": remote, "upstream": target, "commit": sha}
+
+
 def record(data) -> dict:
     """Log a build-loop run in runs.jsonl, once: {started, agents, tasks, repairs, flakes} as the workflow
     counted them (agents of the build loop itself; the review loop it calls logs its own run)."""
@@ -503,6 +599,7 @@ def main(argv: list[str] | None = None) -> int:
     co.add_argument("--message", default="", help="the subject line (default: the task's title)")
     co.add_argument("--reviewed", action="store_true", help="refuse tasks whose units await review since they were built")
     co.add_argument("--no-cache", action="store_true", help="run the gate even when it already passed on this code")
+    sub.add_parser("push")
     sub.add_parser("cleanup")
     sub.add_parser("record").add_argument("file", help="JSON: {started, agents, tasks, repairs, flakes}")
     a = p.parse_args(argv)
@@ -531,6 +628,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"committed {sha}: {', '.join(a.ids)}")
             if left:
                 print(f"left out, new files outside the tasks' paths and the records: {', '.join(left)}")  # the build loop logs this line
+        elif a.cmd == "push":
+            done = push()
+            print(f"pushed {done['branch']} to {done['remote']}/{done['upstream']} ({done['commit'][:12]})")
         elif a.cmd == "cleanup":
             removed = cleanup()
             print(f"removed {len(removed)} worktrees" + (f": {', '.join(removed)}" if removed else ""))

@@ -7,7 +7,7 @@ export const meta = {
     { title: 'Build', detail: 'one builder per task, inside its paths; in parallel worktrees when concurrency > 1 and no batch is open' },
     { title: 'Verify', detail: 'bring the work back, then `discipline tasks built --strict` (with `--affected` in batches): acceptance tests, tests with code, the gate; one repair attempt' },
     { title: 'Review', detail: 'the review loop over the units the batch built, once' },
-    { title: 'Commit', detail: 'when agents commit: the full gate, then one commit with every task’s Task and Proposal trailers; one repair over the batch when that gate fails' },
+    { title: 'Commit', detail: 'when agents commit: the full gate, then one commit with every task’s Task and Proposal trailers; one repair over the batch when that gate fails; the branch pushed after it when agents push' },
     { title: 'Record', detail: 'log the run in .claude/review/runs.jsonl (`discipline build record`)' },
   ],
 }
@@ -48,6 +48,9 @@ export const meta = {
 //   the repair changed is stale) and the commit again. Still failing: nothing is committed, the tasks go back to building
 //   (`build reopen`, so the tasks that depend on them don't start on code failing the gate), and the loop
 //   stops.
+// - When agents push (`commits.push` is `agent`, docs/proposals/gate-speed.md §3.6), every successful
+//   commit is followed by `discipline build push` (the branch to its upstream, never forced, never the
+//   default branch unless `commits.pushDefault`); a failed push is reported and stops the loop, the commit stays.
 // - A builder that reports it didn't finish gets the repair attempt with its own problems as the brief.
 // - A failure stops the loop rather than being worked around: a task that can't be verified after one
 //   repair stays `building`, for a person or the next session, and the result says why.
@@ -91,7 +94,7 @@ const PLAN = {
     reviewPending: { type: 'array', items: { type: 'object' } },
     done: { type: 'number' },
     assumptions: { type: 'object', description: 'counts: open, blocking, answered, discuss, unclear' },
-    settings: { type: 'object', description: 'build {concurrency, maxTasks, batch}, commits {by, granularity}, gate, affectedGate, fixGate, targetedChecks' },
+    settings: { type: 'object', description: 'build {concurrency, maxTasks, batch}, commits {by, push, pushDefault, granularity}, gate, affectedGate, fixGate, targetedChecks' },
     batch: { type: 'object', description: 'limits {tasks, lines}, open (task ids), lines, close (why the open batch closes now, "" while a task may join it)' },
     quota: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
     now: { type: 'number', description: 'the time of the plan (ms); the first round\'s is when the run started' },
@@ -316,6 +319,16 @@ const closeBatch = async (round, why, unverified = [], quota = false) => {
     // New files the commit left out (someone else's) are named on this line: keep it in the run's log.
     const left = (c.output || '').split('\n').find((l) => l.startsWith('left out, '))
     if (left) { log(left.trim()); results.leftOut = (results.leftOut || []).concat(left.trim()) }
+    if (settings.commits && settings.commits.push === 'agent') {
+      // Agents push (`commits.push`): the branch to its upstream after each commit. A failed push stops
+      // the loop; the commit stays.
+      const p = await run('push:' + round, 'Commit', `${RP} build push`)
+      if (p && p.ok) results.pushed = (results.pushed || []).concat(batch.map((t) => t.id))
+      else {
+        results.failures.push({ id: batch.map((t) => t.id).join(','), why: `committed, not pushed: ${p ? String(p.output || '').slice(-400) : 'the step failed'}` })
+        stopped = stopped || `the push failed after committing ${batch.map((t) => t.id).join(', ')}: the commit stays; see failures for why. A person decides whether to push it: never with --force, and not to the default branch unless commits.pushDefault allows it`
+      }
+    }
   } else {
     results.failures.push({ id: batch.map((t) => t.id).join(','), why: `not committed: ${c ? c.output.slice(-400) : 'the step failed'}` })
     stopped = stopped || 'commit failed'

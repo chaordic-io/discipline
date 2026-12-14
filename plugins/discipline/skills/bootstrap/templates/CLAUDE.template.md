@@ -110,7 +110,7 @@ request loop, verification, delegation, handover) is /discipline:working.
 build plan`), builds each task with a builder confined to the task's paths, verifies it (`discipline
 tasks built --strict`: acceptance tests, tests with the code, the gate), lists the builders' assumptions,
 runs the review loop over what it built, and commits when `commits.by` in `.claude/review/project.json`
-is `agent`. Before each round it processes answered assumptions (`/discipline:answers`).
+is `agent` (and pushes the branch after each commit when `commits.push` is `agent`). Before each round it processes answered assumptions (`/discipline:answers`).
 - **Standing permission:** <!-- ADAPT: from bootstrap batch 3, question 3: e.g. "agents run the build
   loop on accepted proposals without asking, up to build.maxTasks tasks per run", or "agents propose a
   build run and wait for a go-ahead." -->

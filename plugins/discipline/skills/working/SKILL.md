@@ -174,8 +174,10 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
 - **The build loop** (`/discipline:build-loop`) runs all of this unattended: it plans, builds each task
   with a builder confined to the task's paths (`discipline:builder`), verifies it with `discipline tasks
   built --strict`, lists the builders' assumptions, runs the review loop over what it built, and commits
-  when `commits.by` in `.claude/review/project.json` is `agent`. It stops when nothing is ready, when a
-  task still fails verification after one repair, or at the usage or task limit. Before each round it
+  when `commits.by` in `.claude/review/project.json` is `agent`, then pushes the branch to its upstream
+  (`discipline build push`, never forced, never the default branch unless `commits.pushDefault`) when
+  `commits.push` is `agent`. It stops when nothing is ready, when a task still fails verification after
+  one repair, when a push fails (the commit stays), or at the usage or task limit. Before each round it
   processes answered assumptions (`discipline doc answers`). With `build.concurrency` above 1, tasks
   whose paths don't overlap are built in parallel worktrees (the code must be committed first). With
   `build.batch` above one task and an `affectedGate`, it builds a batch before it reviews: each task

@@ -14,10 +14,11 @@ def task(tid: str, units=("billing",)) -> dict:
             "owns": [f"src/{tid.split('/')[1]}/"], "units": list(units), "brief": f"## Brief\nBuild {tid}.\n"}
 
 
-def plan(selected, by="agent", answered=0, ok=True, waiting=()) -> dict:
+def plan(selected, by="agent", answered=0, ok=True, waiting=(), push=None) -> dict:
+    commits = {"by": by, "granularity": "task", **({"push": push} if push else {})}
     return {"selected": selected, "waiting": list(waiting), "blocked": [], "reviewPending": [], "done": 0,
             "assumptions": {"open": 0, "blocking": 0, "answered": answered, "discuss": 0, "unclear": 0},
-            "settings": {"build": {"concurrency": 1, "maxTasks": 8}, "commits": {"by": by, "granularity": "task"},
+            "settings": {"build": {"concurrency": 1, "maxTasks": 8}, "commits": commits,
                          "gate": "make check", "fixGate": "make lint", "targetedChecks": "one test module"},
             "quota": {"ok": ok}}
 
@@ -78,6 +79,34 @@ class BuildLoopTest(unittest.TestCase):
         self.assertEqual(out["result"]["leftOut"], [line])
         self.assertIn(line, out["logs"])
         self.assertNotIn("leftOut", self.run_loop(self.happy())["result"])  # nothing left out: nothing said
+
+    def test_when_agents_push_each_commit_is_pushed(self):
+        """docs/proposals/gate-speed.md §3.6: `commits.push` agent runs `build push` after each commit."""
+        out = self.run_loop(self.happy(**{"plan:1": plan([task("invoicing/01")], push="agent"), "push:1": OK}))
+        r = out["result"]
+        self.assertEqual((r["committed"], r["pushed"], r["stopped"]), (["invoicing/01"], ["invoicing/01"], "nothing left to build"))
+        self.assertIn("run exactly `discipline build push`", out["prompts"]["push:1"])
+        for settings in ({}, {"push": "user"}):  # the user pushes (the default): the loop never does
+            out = self.run_loop(self.happy(**{"plan:1": plan([task("invoicing/01")], **settings)}))
+            self.assertNotIn("push:1", out["prompts"])
+            self.assertNotIn("pushed", out["result"])
+
+    def test_a_failed_push_is_reported_and_stops_the_loop_and_the_commit_stays(self):
+        refused = {"ok": False, "output": "not pushed: main is the default branch, and `commits.pushDefault` is not true"}
+        out = self.run_loop(self.happy(**{"plan:1": plan([task("invoicing/01")], push="agent"), "push:1": refused,
+                                          "plan:2": plan([task("invoicing/02")], push="agent")}))
+        r = out["result"]
+        self.assertEqual(r["committed"], ["invoicing/01"])
+        self.assertNotIn("pushed", r)
+        self.assertIn("the push failed after committing invoicing/01: the commit stays", r["stopped"])
+        # Review finding review-loop#1: no advice to push by hand around a refusal the tool made on purpose (§3.6).
+        self.assertIn("see failures for why. A person decides whether to push it: never with --force, and not to "
+                      "the default branch unless commits.pushDefault allows it", r["stopped"])
+        self.assertNotIn("push it by hand", r["stopped"])
+        self.assertIn("committed, not pushed: not pushed: main is the default branch", r["failures"][0]["why"])
+        self.assertNotIn("plan:2", out["prompts"])  # nothing more is built
+        out = self.run_loop(self.happy(**{"plan:1": plan([task("invoicing/01")], push="agent"), "push:1": None}))
+        self.assertIn("the push failed", out["result"]["stopped"])  # a step that returned nothing is a failure too
 
     def test_every_run_ends_by_logging_itself_with_build_record(self):
         fail = {"ok": False, "output": "code changed without a test"}

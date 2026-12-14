@@ -20,8 +20,11 @@ don't. Each check reads only the project's own files:
 - tasks (docs/tasks/): readable front matter, a known status, an existing proposal and dependencies, no
   dependency cycle, no two building tasks owning the same paths; blocked tasks and proposals whose
   status disagrees with their tasks are warnings;
-- commits: since `commits.since` in .claude/review/project.json, commits without `Task:` or `Proposal:`
-  trailers (warnings: a small fix outside any task is legitimate);
+- commits: `commits.by` and `commits.push` in .claude/review/project.json agree with the policy
+  `.agents/WORKING.md` "Git" states ("The user commits": user, user; "Agents commit as the user":
+  agent, user; "Agents commit and push": agent, agent), and are one of their values; since
+  `commits.since`, commits without `Task:` or `Proposal:` trailers (warnings: a small fix outside any
+  task is legitimate); a policy that lets agents commit with no `commits` setting is a warning;
 - work files: on the default branch, work files of merged branches left behind (warnings);
 - handover budgets: files every session reads that have grown past their budget (warnings).
 """
@@ -124,6 +127,7 @@ def run(root: Path | None = None) -> Result:
     res.section("tasks", *tasks.problems())
     try:
         untraced = build.untraced_commits()
+        res.section("commits", *build.policy_problems())
     except tasks.TaskError as e:
         res.section("commits", [str(e)])
         untraced = []

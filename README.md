@@ -430,7 +430,12 @@ It stops when nothing is ready, when a task still fails verification after one r
 or task limit, and reports what waits and why. With `build.concurrency` above 1, tasks whose paths
 don't overlap are built in parallel git worktrees and brought back one at a time as patches; the
 builders report their assumptions instead of writing them, so nothing races. The build loop only
-commits when `commits.by` in `.claude/review/project.json` is `agent`, and only through the gate.
+commits when `commits.by` in `.claude/review/project.json` is `agent`, and only through the gate. It
+pushes only when `commits.push` is `agent` (the user pushes by default): after each commit, `discipline
+build push` sends the branch to its upstream, never forced and never to the default branch unless
+`commits.pushDefault` is true; a failed push stops the loop and the commit stays. `discipline check`
+fails when `commits.by` or `commits.push` disagrees with the policy in `.agents/WORKING.md` "Git", and
+warns when that policy lets agents commit but `project.json` has no `commits` setting.
 
 **Batches** (`build.batch` in `.claude/review/project.json`, `{"tasks": N, "lines": M}`; one task by
 default): with an `affectedGate`, the loop builds several tasks before it reviews and commits, each
@@ -903,7 +908,7 @@ trailers, over-budget handover files.
 | `discipline check` | The gate checks. |
 | `discipline gate [--affected [--since REV]] [--no-cache] [--json]` | Run the project's gate, or with `--affected` only the checks the changed files affect (`affectedGate`); timed, logged and cached by scope. |
 | `discipline tasks new · list · plan · start · built · set` | Tasks from accepted proposals: create one; every task with its state (`--json` for a tracker); what can start next; mark one building, then built after its checks (records the units the review loop reviews next); block, drop or re-ready one. |
-| `discipline build plan · prepare · integrate · commit · repair · reopen · cleanup · record` | The build loop's bookkeeping: what to build with the settings, each builder's brief (with the `builder` overlay) and when a batch closes (`--batch`); a builder's place (in place or a worktree) and guard; bringing a worktree's work back; committing through the gate with trailers; confining one repair to a batch whose gate fails, and putting it back to building when it still fails; clearing what a dead run left; logging the run to `.claude/review/runs.jsonl`. |
+| `discipline build plan · prepare · integrate · commit · push · repair · reopen · cleanup · record` | The build loop's bookkeeping: what to build with the settings, each builder's brief (with the `builder` overlay) and when a batch closes (`--batch`); a builder's place (in place or a worktree) and guard; bringing a worktree's work back; committing through the gate with trailers; pushing the branch to its upstream when agents push (`commits.push`; never forced, never the default branch unless `commits.pushDefault`); confining one repair to a batch whose gate fails, and putting it back to building when it still fails; clearing what a dead run left; logging the run to `.claude/review/runs.jsonl`. |
 | `discipline assumptions [list] · add · settle` | The checklists in `docs/assumptions/`: what is open, answered, to discuss or unclear; add questions (built on, or `--blocking`; `--json` for several); settle an answer into its decision and, when it asks for a change, a task. |
 | `discipline trace <proposal \| task \| assumption \| file>` | How and why something was built: the request, decisions, tasks, commits, review outcomes and answers (`--json` too). |
 | `discipline decisions new · list · confirm · search · index · check · migrate` | A new decision file (`--from` where it came from, `--supersedes` to replace one); the decisions in force, filtered by kind, who decided, area or spec section; people confirming a decision an agent recorded alone; search decisions, proposals, tasks and answered questions before asking or designing; the index; convert pre-0.5 decisions to front matter. |

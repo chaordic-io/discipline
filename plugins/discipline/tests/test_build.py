@@ -2,8 +2,10 @@
 bringing a worktree's work back as a patch, committing with trailers only through the gate, cleaning
 up; and `discipline assumptions add --json`. Real git repositories, through the `discipline` command."""
 import json
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -40,6 +42,8 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(plan["settings"]["build"], {"concurrency": 1, "maxTasks": 8, "batch": {"tasks": 1}})
         self.assertEqual(plan["batch"], {"limits": {"tasks": 1, "lines": None}, "open": [], "lines": 0, "close": ""})
         self.assertEqual(plan["settings"]["commits"]["by"], "user")
+        # who pushes: the user when absent, never the default branch (gate-speed.md §3.6)
+        self.assertEqual((plan["settings"]["commits"]["push"], plan["settings"]["commits"]["pushDefault"]), ("user", False))
         self.assertEqual(plan["settings"]["gate"], "true")
         self.assertEqual(plan["settings"]["affectedGate"], "")  # none set: the builder gets the prose
         self.assertIn("ok", plan["quota"])
@@ -772,6 +776,138 @@ class AddManyTest(unittest.TestCase):
             self.assertEqual(out.returncode, 2)
             self.assertIn("can't read the items in", out.stderr)
             self.assertNotIn("Traceback", out.stderr)
+
+
+class PushTest(unittest.TestCase):
+    """`discipline build push` (docs/proposals/gate-speed.md §3.6): the branch to its upstream, never forced,
+    never the default branch unless `commits.pushDefault`. A real bare remote in a temporary folder (E5)."""
+
+    def setUp(self):
+        self.repo = TaskRepo()
+        self.remote = Path(tempfile.mkdtemp())
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.remote)], check=True, env=clean_env())
+        self.repo.git("remote", "add", "origin", str(self.remote))
+
+    def tearDown(self):
+        self.repo.close()
+        shutil.rmtree(self.remote, ignore_errors=True)
+
+    def on_remote(self, branch: str) -> str | None:
+        r = subprocess.run(["git", "--git-dir", str(self.remote), "rev-parse", "-q", "--verify", f"refs/heads/{branch}"],
+                           capture_output=True, text=True, env=clean_env())
+        return r.stdout.strip() or None
+
+    def head(self) -> str:
+        return self.repo.git("rev-parse", "HEAD").strip()
+
+    def commits(self, **values) -> None:
+        r = self.repo
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project["commits"] = {"by": "agent", "granularity": "task", "since": "", **values}
+        r.write(".claude/review/project.json", json.dumps(project))
+        r.commit("commit policy")
+
+    def change(self, text: str) -> None:
+        self.repo.write("src/a.py", text)
+        self.repo.commit(f"change: {text.strip()}")
+
+    def refused(self, why: str) -> None:
+        out = self.repo.run("build", "push")
+        self.assertEqual(out.returncode, 2, out.stdout)
+        self.assertIn(why, out.stderr)
+        self.assertNotIn("Traceback", out.stderr)
+
+    def test_a_branch_is_pushed_to_its_upstream_after_each_commit(self):
+        r = self.repo
+        self.commits(push="agent")
+        r.git("checkout", "-q", "-b", "feature")
+        r.git("push", "-q", "--set-upstream", "origin", "feature")
+        self.change("a = 2\n")
+        self.assertNotEqual(self.on_remote("feature"), self.head())
+        self.assertEqual(r.ok("build", "push").strip(), f"pushed feature to origin/feature ({self.head()[:12]})")
+        self.assertEqual(self.on_remote("feature"), self.head())
+        self.assertIsNone(self.on_remote("main"))  # only the branch, to the branch it tracks
+
+    def test_an_upstream_of_another_name_gets_the_push(self):
+        r = self.repo
+        self.commits(push="agent")
+        r.git("checkout", "-q", "-b", "local-name")
+        r.git("push", "-q", "--set-upstream", "origin", "local-name:remote-name")
+        self.change("a = 2\n")
+        r.ok("build", "push")
+        self.assertEqual(self.on_remote("remote-name"), self.head())
+        self.assertIsNone(self.on_remote("local-name"))
+
+    def test_without_an_upstream_it_says_how_to_set_one(self):
+        r = self.repo
+        r.git("checkout", "-q", "-b", "feature")
+        self.refused("feature has no upstream on a remote")
+        self.refused("git push --set-upstream origin feature")
+        self.assertIsNone(self.on_remote("feature"))
+        r.git("branch", "--set-upstream-to", "main")  # a local upstream is no remote to push to
+        self.refused("feature has no upstream on a remote")
+
+    def test_a_detached_head_is_refused(self):
+        self.repo.git("checkout", "-q", "--detach")
+        self.refused("HEAD is detached")
+
+    def test_the_default_branch_only_with_push_default(self):
+        r = self.repo
+        r.git("push", "-q", "--set-upstream", "origin", "main")
+        pushed = self.head()
+        self.commits(push="agent")
+        self.refused("main is the default branch")
+        self.commits(push="agent", pushDefault="yes")  # only true allows it
+        self.refused("main is the default branch")
+        self.assertEqual(self.on_remote("main"), pushed)
+        self.commits(push="agent", pushDefault=True)
+        r.ok("build", "push")
+        self.assertEqual(self.on_remote("main"), self.head())
+
+    def test_a_branch_tracking_the_default_branch_is_refused(self):
+        r = self.repo
+        r.git("push", "-q", "origin", "main")
+        r.git("checkout", "-q", "-b", "feature")
+        r.git("branch", "--set-upstream-to", "origin/main")
+        self.commits(push="agent")
+        self.refused("main is the default branch")
+
+    def test_the_default_branch_of_a_remote_other_than_origin_is_refused(self):
+        """Review finding records#1: the remote's own HEAD (`refs/remotes/<remote>/HEAD`) names a default
+        branch too, here `trunk` on `upstream`, which neither origin nor a local main or master names."""
+        r = self.repo
+        other = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, other, True)
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "trunk", str(other)], check=True, env=clean_env())
+        r.git("remote", "add", "upstream", str(other))
+        r.git("push", "-q", "upstream", "main:trunk")
+        r.git("remote", "set-head", "upstream", "trunk")
+        r.git("checkout", "-q", "-b", "work")
+        r.git("branch", "--set-upstream-to", "upstream/trunk")
+        self.commits(push="agent")
+        self.change("a = 2\n")
+        before = subprocess.run(["git", "--git-dir", str(other), "rev-parse", "refs/heads/trunk"],
+                                capture_output=True, text=True, env=clean_env()).stdout.strip()
+        self.refused("trunk is the default branch")
+        after = subprocess.run(["git", "--git-dir", str(other), "rev-parse", "refs/heads/trunk"],
+                               capture_output=True, text=True, env=clean_env()).stdout.strip()
+        self.assertEqual(after, before)
+        self.commits(push="agent", pushDefault=True)
+        r.ok("build", "push")
+        self.assertEqual(subprocess.run(["git", "--git-dir", str(other), "rev-parse", "refs/heads/trunk"],
+                                        capture_output=True, text=True, env=clean_env()).stdout.strip(), self.head())
+
+    def test_never_forced_a_rejected_push_fails_and_the_commit_stays(self):
+        r = self.repo
+        self.commits(push="agent")
+        r.git("checkout", "-q", "-b", "feature")
+        r.git("push", "-q", "--set-upstream", "origin", "feature")
+        remote = self.on_remote("feature")
+        r.git("commit", "-q", "--amend", "-m", "rewritten")  # history the remote doesn't have: not a fast-forward
+        local = self.head()
+        self.refused("not pushed (feature to origin/feature)")
+        self.assertEqual(self.on_remote("feature"), remote)
+        self.assertEqual(self.head(), local)
 
 
 if __name__ == "__main__":
