@@ -583,4 +583,23 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Other:
   <!-- review: {"file": "plugins/discipline/src/discipline/build.py", "lens": "behaviour", "title": "A stale aside.json from an interrupted commit silently overwrites later edits to the waiting task's files at the next `build commit` or `build cleanup`", "unit": "records"} -->
 
+- [ ] **A89. Should this repository get an `affectedGate` now, so that `build.batch` 3 actually batches?** — built (task gate-speed/06 · .claude/review/project.json; .agents/STATUS.md (Follow-ups); CLAUDE.md (Build loop, Batches))
+  §Q-a 3 asks to try batch 3 here. The stack is standard-library unittest, with no tool that knows which tests a change affects, and proposal §4 turned down hand-kept maps because they can pass broken code.
+  - [x] No `affectedGate` for now: `build.batch` is 3, but batches stay one task; STATUS records why and the options _(recommended, built)_
+  - [ ] A hand-kept map from changed modules to test modules in the affectedGate command
+  - [ ] Add a dev-only `pytest --testmon` as the affected gate
+  - [ ] Other:
+
+- [ ] **A90. Should the gate-speed text in CLAUDE.template.md and the WORKING.md template reach existing repositories through upgrade?** — built (task gate-speed/06 · CHANGELOG.md 0.7.0 Migration, last bullet; plugins/discipline/skills/bootstrap/templates/)
+  The lines only describe behaviour the tools already have, so leaving them out breaks nothing.
+  - [x] Optional: the migration note says to merge the new template lines by hand if wanted _(recommended, built)_
+  - [ ] Required migration steps
+  - [ ] Other:
+
+- [ ] **A91. Where in the spec should units that always need a person live?** — built (task gate-speed/06 · docs/SPEC.md §6.4)
+  Step 13 left no spec text. It is about approval, not the feedback loop or the gate, so it got its own section beside §6.2 and §6.3.
+  - [x] A new section, docs/SPEC.md §6.4 _(recommended, built)_
+  - [ ] Another bullet under §6.1 with the other gate-speed rules
+  - [ ] Other:
+
 ## Settled

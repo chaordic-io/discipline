@@ -5,11 +5,82 @@ version has to do (`/discipline:upgrade` walks through it). Versions follow sema
 before 1.0, a minor release may need migration steps, listed under **Migration**; from 1.0 on, a minor
 release adds without breaking and only a major one needs migration steps.
 
-## 0.7.0 (2026-12-14)
+## 0.7.0 (unreleased)
 
 The release that closes the feedback loop: what the repository already records about the method is
 read back as signals, drawn in a report, and turned into a proposal of changes to the project's own
-review context, lenses, gate and overlays (docs/proposals/feedback-loop.md).
+review context, lenses, gate and overlays (docs/proposals/feedback-loop.md). It also keeps the gate
+from slowing the work down as the code grows, without giving up that every commit passes it, and tells
+reviewers why the code they review changed (docs/proposals/gate-speed.md).
+
+**Reviewers know why code changed, and are judged by the checks from before the change:**
+
+- **`discipline review context <unit> [--json]`**: for the changes since the unit's last review, the
+  tasks that built them (brief, acceptance tests, proposal, the assumptions their builders listed), the
+  commits made outside the build loop (their messages, and the tasks and proposals their trailers
+  name), and what is uncommitted. The review loop gives it to the reviewer, the skeptics and the delta
+  reviewer under "Why this changed"; they judge the change against that intent, and don't raise the
+  listed assumptions again.
+- **The checks come from before the change.** While a change is verified and reviewed, the review
+  configuration (units' lenses and context, the profile's lens settings, project checklists, lens
+  overlays, `.agents/review-context.md`) and the gate commands (`gate`, `affectedGate`, `smoke`) are read
+  from before it: the task's base, or the tree the unit was last reviewed at. An edit to them applies
+  from the next change; reviewers are told when a change edits the checks themselves. New:
+  `discipline review checklist <lens> --unit <unit>` and `discipline review specifics [--unit <unit>]`.
+
+**Gate speed:**
+
+- **Gate timing.** Every gate run gets its own line in `.claude/review/runs.jsonl` (`kind: gate`: when,
+  seconds, passed, scope, the tree, the tasks and the step). `discipline retro` gains `gates` (gate
+  time, and whether it keeps growing) and `quality` (first-time quality per batch size, proposing a
+  smaller or larger batch); `discipline report` draws both.
+- **The gate cache.** A pass is remembered in `.claude/review/gate.jsonl` (local, gitignored) against
+  the code it ran on, the records left out; `discipline tasks built` and `discipline build commit` don't
+  run the same command again on the same code, so the commit reuses the verification's pass when the
+  review changed no code. `--no-cache` runs it anyway.
+- **`affectedGate` and `discipline gate [--affected [--since REV]] [--no-cache] [--json]`.** An optional
+  command in `.claude/review/project.json` that runs only the checks the changed files affect, from the
+  stack's own tools, given the files as `{files}` or on standard input. Builders and fixers are told to
+  run `discipline gate --affected`; `discipline tasks built --affected` uses it in place of the full
+  gate. Bootstrap asks for it, and `/discipline:stack` lists the tools per ecosystem.
+- **Batches.** `build.batch` in `project.json` (`{"tasks": N, "lines": M}`, one task by default): with
+  an `affectedGate`, the build loop builds several tasks, each verified with its acceptance tests and
+  the affected gate, then reviews the batch once, runs the full gate once and makes one commit with
+  every task's trailers. A task marked `alone: yes` (`discipline tasks new --alone`) is committed in a
+  batch of its own. A batch whose gate fails gets one repair over all its tasks; still failing, nothing
+  is committed and the tasks go back to building. New: `discipline build plan --batch`, `discipline
+  build prepare --batch`, `discipline build repair`, `discipline build reopen`.
+
+**Who pushes, and build-loop follow-ups:**
+
+- **`commits.push`** (`user` | `agent`) and `commits.pushDefault` in `project.json`. When agents push,
+  the build loop runs the new `discipline build push` after each commit (to the branch's upstream,
+  never forced, never the default branch unless `pushDefault`); a failed push stops the loop. `discipline
+  check` fails when `commits.by` or `commits.push` disagrees with the policy `.agents/WORKING.md` "Git"
+  states.
+- **Review-pending tasks first.** At the start of a round the build loop reviews and commits tasks
+  built earlier and still waiting for review, before it builds anything new; it no longer stops on them.
+- **New files and `units.json`.** `discipline tasks built --strict` accepts a change to
+  `.claude/review/units.json` by a task that doesn't own it when the change only adds paths covering
+  files the task added.
+
+**From published practice** (PRACTICE.md):
+
+- **`Verified:` on every commit.** `discipline build commit` writes what ran on the committed tree
+  (`gate` or `gate (cached)`, `review`, `smoke`, `affected`); `discipline build stamp [--none REASON]`
+  prints the line for a person's own commit. `discipline check` warns about commits since
+  `commits.since` without one; `discipline trace` shows it, and the retro counts it (`verified`).
+- **An optional `smoke` command** in `project.json`, for products with something to run: it starts the
+  product and checks it from outside. Set, `discipline tasks built --strict` and `discipline build
+  commit` run it after the gate, and a failure refuses the task or the commit. Bootstrap asks for it only
+  for products with something to run.
+- **Units that always need a person.** `"human": true` on a unit in `units.json`: a task that changes it
+  is built, verified and reviewed, then waits as `approval` until a person runs `discipline build approve
+  <task> [--by NAME]`; `discipline build commit` then commits it with an `Approved-by:` trailer. The
+  plugin's guard denies `discipline build approve` to every subagent; the main session, where a person
+  runs it, can still run it, and agents there are told never to approve on a person's behalf.
+
+**The feedback loop:**
 
 - **Findings carry a `kind`**, a short kebab-case slug the reviewer chooses (`missing-test`,
   `unvalidated-input`, ...), so repeats can be counted; each lens checklist suggests a few, and so does
@@ -97,6 +168,42 @@ review context, lenses, gate and overlays (docs/proposals/feedback-loop.md).
 - **Build commits:** tasks built before this release have no `built-tree:`; their commit keeps only new
   files under their paths and the records above, so commit a new `docs/` file such a task wrote
   yourself.
+
+Gate speed, review context and the practices above (docs/proposals/gate-speed.md):
+
+- **Run `discipline init` once** for the gate cache too: it adds `.claude/review/gate.jsonl` to
+  `.gitignore`. A cache already committed is treated as absent; take it out of git with
+  `git rm --cached .claude/review/gate.jsonl`.
+- **New `project.json` keys, all optional; without them nothing changes.** `/discipline:upgrade` can add
+  them as the template has them:
+  - `affectedGate`: `""` (no affected gate) until you set a command from your stack's tools that runs
+    only the checks the changed files affect, taking `{files}` or reading them on standard input
+    (`/discipline:stack` lists tools per ecosystem). Try it with `discipline gate --affected`.
+  - `build.batch`: absent means one task per batch, as before. Leave it until the project has an
+    `affectedGate` (without one a batch is one task whatever it says), then raise `tasks` when the
+    retro's `quality` signal proposes it.
+  - `smoke`: `""` (none). Set a command that starts the product and checks it from outside only where
+    there is something to run; lint and tests stay the gate.
+  - `commits.push`: `"user"` when absent. **Breaking for some repositories:** `discipline check` now
+    fails when `commits.by` or `commits.push` disagrees with the policy `.agents/WORKING.md` "Git"
+    states. Where it says "Agents commit and push", set `"push": "agent"` (and `"pushDefault": true`
+    only if agents may push the default branch); where it says agents commit, `commits.by` must be
+    `"agent"`. A policy that lets agents commit with no `commits` setting at all is a warning.
+- **The task front-matter field `alone`** is optional (absent means no); existing tasks need nothing.
+  Add `alone: yes` to a task that must be committed in a batch of its own (a migration, shared
+  configuration, the gate itself), or create it with `discipline tasks new --alone`.
+- **`"human": true` in `units.json`** is optional. Where the product has billing, user data, security,
+  logging in or credentials, consider giving that code units of their own marked so; `discipline
+  check` fails on a `human` that isn't true or false.
+- **`Verified:` lines:** `discipline check` now warns (never fails) about each commit since
+  `commits.since` without one, so a repository upgrading sees warnings for its earlier commits; the
+  retro counts only from the first commit that has one. Stamp your own commits with
+  `git commit --trailer "$(discipline build stamp)"` after `discipline gate`.
+- **Checks from before the change:** nothing to migrate. Note that a task editing `gate`,
+  `affectedGate`, `smoke`, a unit's lenses, a checklist, an overlay or `.agents/review-context.md` is
+  verified and reviewed under the old ones; the edit applies from the next change.
+- **Templates:** merge by hand, if you want them, the template `CLAUDE.md`'s new lines (the build loop's
+  batches; "Why this changed" in the review loop) and `.agents/WORKING.md`'s "A batch is one commit".
 
 ## 0.6.0 (2026-12-01)
 

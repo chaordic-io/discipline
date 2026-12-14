@@ -733,6 +733,160 @@ class FeedbackLoopDocsTest(unittest.TestCase):
             self.assertRegex(k, r"^[a-z0-9]+(-[a-z0-9]+)*$", k)
 
 
+class GateSpeedDocsTest(unittest.TestCase):
+    """The docs of gate speed (docs/proposals/gate-speed.md, build step 6) claim only what is built: the
+    README, the release notes, PRACTICE.md, the skills and this repository's own settings, each pinned to
+    the code where it can be."""
+
+    README = (REPO / "README.md").read_text()
+    CHANGELOG = (REPO / "CHANGELOG.md").read_text()
+    PRACTICE = (REPO / "PRACTICE.md").read_text()
+
+    def section(self, text: str, heading: str) -> str:
+        return FeedbackLoopDocsTest.section(self, text, heading)
+
+    def release(self) -> str:
+        return FeedbackLoopDocsTest.release(self)
+
+    def test_0_7_0_is_unreleased_until_the_maintainer_dates_it(self) -> None:
+        # §Q-a: 0.7.0 was never published, so gate speed ships in it; the maintainer dates it when tagging.
+        self.assertEqual(re.findall(r"^## 0\.7\.0\b.*$", self.CHANGELOG, re.M), ["## 0.7.0 (unreleased)"])
+        self.assertIn("docs/proposals/gate-speed.md", self.release())
+
+    def test_the_release_migrates_every_new_setting_and_field(self) -> None:
+        migration = " ".join(self.release().split("### Migration", 1)[1].split())
+        for needed in ("`affectedGate`", "`build.batch`", "`smoke`", "`commits.push`", "`\"pushDefault\": true`",
+                       "`alone`", "`alone: yes`", "`discipline tasks new --alone`", "`\"human\": true`",
+                       "`Verified:`", "`.claude/review/gate.jsonl`", "Breaking for some repositories"):
+            self.assertIn(needed, migration, needed)
+        # What the notes promise of the code: init ignores the cache; the template offers the keys empty,
+        # as the notes say upgrade can add them; the defaults are one task and the user pushing.
+        self.assertIn(".claude/review/gate.jsonl", init.GITIGNORE)
+        template = json.loads((PLUGIN / "skills/bootstrap/templates/claude/review/project.json").read_text())
+        self.assertEqual((template["affectedGate"], template["smoke"], template["commits"]["push"]), ("", "", "user"))
+        self.assertEqual(build.DEFAULTS["build"]["batch"], {"tasks": 1})
+        self.assertEqual(build.batch_limits({"tasks": 3}, False)["tasks"], 1)  # "without one a batch is one task"
+        self.assertIn("--alone", subprocess.run([DISCIPLINE, "tasks", "new", "--help"], capture_output=True, text=True).stdout)
+
+    def test_the_readme_says_git_is_required_and_how_subversion_works(self) -> None:
+        install = " ".join(self.section(self.README, "## Install").split())
+        self.assertIn("Requirements: git,", install)
+        self.assertIn("Git is not optional", install)
+        for step in ("git-svn", "--authors-file", "one local branch and keep its name", "`git svn rebase`",
+                     "`git svn dcommit`", "to a person"):
+            self.assertIn(step, install, step)
+
+    def test_the_readme_links_practice_and_practice_names_only_what_exists(self) -> None:
+        self.assertIn("[How discipline relates to published practice](PRACTICE.md)", self.README)
+        spans = re.findall(r"`(discipline [^`]+)`", self.PRACTICE)
+        self.assertGreater(len(spans), 5)
+        for span in sorted(set(spans)):
+            self.assertIsNone(command_span_error(span))
+        practice = " ".join(self.PRACTICE.split())
+        # Steps 10 to 13, with their sources (Osmani 2026, Hegazy 2026).
+        for claim in ("If a change can modify the check that judges it, the check is broken", "`smoke`",
+                      "`Verified:`", "`\"human\": true`", "`Approved-by:`", "Osmani, 2026", "Hegazy, 2026"):
+            self.assertIn(claim, practice, claim)
+        # The checks a `Verified:` line can name, as PRACTICE.md, the README and the working skill list them.
+        from discipline import trace  # noqa: PLC0415
+        # Built from VERIFIED_CHECKS itself, so a new check leaves the docs failing here until they name it.
+        listed = "(" + ", ".join(f"`{n}`" for n in trace.VERIFIED_CHECKS) + ")"
+        self.assertIn(listed, practice)
+        readme = " ".join(self.README.split()).split("**Every commit says how it was verified**", 1)[1][:600]
+        skill = " ".join((PLUGIN / "skills/working/SKILL.md").read_text().split())
+        skill = skill.split("**Commits say how they were verified,**", 1)[1][:400]
+        for name in trace.VERIFIED_CHECKS:
+            self.assertIn(f"`{name}`", readme, name)
+            self.assertIn(f"`{name}`", skill, name)
+        self.assertEqual(build.verified_value(gate=True, reviewed=True, smoke=True, affected=True), "gate, review, smoke, affected")
+        trailers = build.message([tasks.Task(path=Path("x.md"), id="p/01", title="T", proposal="docs/proposals/p.md")],
+                                 verified="gate", approved_by=["Ann"])
+        self.assertIn("\nApproved-by: Ann\n", trailers)
+
+    def test_no_agent_can_approve_as_the_docs_say(self) -> None:
+        import importlib.util  # noqa: PLC0415
+        spec = importlib.util.spec_from_file_location("readonly_guard", PLUGIN / "hooks" / "readonly_guard.py")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        approve = " ".join(["discipline", "build", "approve", "p/01"])
+        for agent in ("discipline:builder", "discipline:review-reader", "general-purpose"):
+            out = guard.decide({"agent_type": agent, "tool_name": "Bash", "tool_input": {"command": approve}})
+            self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny", agent)
+        self.assertIsNone(guard.decide({"tool_name": "Bash", "tool_input": {"command": approve}}))  # a person's session
+        for text in (self.README, (PLUGIN / "skills/working/SKILL.md").read_text()):
+            self.assertIn("denies", " ".join(text.split()).split("`Approved-by:`", 1)[1][:400])
+        # The guard stops subagents only, so the user-facing copy claims no more than that (E10).
+        for path in (REPO / "README.md", REPO / "CHANGELOG.md", REPO / "PRACTICE.md"):
+            text = " ".join(path.read_text().split())
+            self.assertNotIn("Agents can't approve", text, path)
+            self.assertNotIn("no agent can approve", text, path)
+            self.assertIn("to every subagent", text, path)
+            self.assertIn("main session", text.split("to every subagent", 1)[1][:200], path)
+
+    def test_the_retro_table_has_a_row_for_every_signal_and_its_thresholds_are_the_code_s(self) -> None:
+        from discipline import signals  # noqa: PLC0415
+        loop = self.section(self.README, "## The feedback loop")
+        rows = [l for l in loop.split("| Signal |", 1)[1].split("\n\n", 1)[0].splitlines() if l.startswith("| **")]
+        retro_help = subprocess.run([DISCIPLINE, "retro", "--help"], capture_output=True, text=True).stdout
+        self.assertEqual(len(rows), len(re.findall(r"^  (\w+) {2,}", retro_help, re.M)))
+        gate = " ".join(next(r for r in rows if r.startswith("| **Gate time**")).split())
+        self.assertIn(f"{signals.GATE_GROWTH} times", gate)
+        self.assertIn(f"at least {signals.MINIMUM['gates']} runs", gate)
+        quality = " ".join(next(r for r in rows if r.startswith("| **First-time quality**")).split())
+        self.assertIn(f"{signals.GROW_AFTER} batches", quality)
+        self.assertIn("`build.batch`", quality)
+        # The section holds a task file whose sample body has `## ` headings, so it ends at the next section by name.
+        loop_text = self.README.split("\n## Tasks and the build loop\n", 1)[1].split("\n## Assumptions, answered by ticking\n", 1)[0]
+        guard = " ".join(loop_text.split())
+        self.assertIn(f"after {signals.GROW_AFTER} batches at the current size", guard)
+        self.assertIn("Batching is off by default", guard)
+
+    def test_reviewers_are_told_why_code_changed_wherever_the_review_loop_is_described(self) -> None:
+        self.assertIn("Why this changed", (PLUGIN / "workflows/review-loop.js").read_text())
+        usage = subprocess.run([DISCIPLINE, "review", "context", "--help"], capture_output=True, text=True)
+        self.assertEqual(usage.returncode, 0, usage.stderr)
+        for path in (REPO / "README.md", REPO / "CLAUDE.md", PLUGIN / "skills/working/SKILL.md",
+                     PLUGIN / "skills/bootstrap/reference/review-loop.md", PLUGIN / "skills/bootstrap/templates/CLAUDE.template.md"):
+            text = " ".join(path.read_text().split())
+            self.assertIn("`discipline review context <unit>`", text, path)
+            self.assertIn("from before", text, path)  # the checks come from before the change
+
+    def test_batches_are_one_commit_in_the_guides(self) -> None:
+        working = " ".join((PLUGIN / "skills/bootstrap/templates/agents-folder/WORKING.md").read_text().split())
+        self.assertIn("**A batch is one commit.** When agents commit (`commits.by: agent`", working)
+        self.assertIn("in place of one commit per task", working)
+        self.assertIn('Under "The user commits" the loop commits nothing', working)
+        self.assertIn("Every commit still passes the full gate", working)
+        claude = " ".join((PLUGIN / "skills/bootstrap/templates/CLAUDE.template.md").read_text().split())
+        self.assertIn("every commit still passes the full gate", claude)
+        skill = " ".join((PLUGIN / "skills/working/SKILL.md").read_text().split())
+        self.assertIn("first-time-quality signal (`quality`)", skill)
+
+    def test_this_repository_tries_batches_and_the_user_pushes(self) -> None:
+        # §Q-a 3: `build.batch` 3 here first; agents commit, the maintainer pushes. That project.json agrees
+        # with .agents/WORKING.md is `discipline check`'s job (build.policy_problems), not this test's, and
+        # the handover files' wording is not pinned here. Without an `affectedGate` the batch is one task.
+        project = json.loads((REPO / ".claude/review/project.json").read_text())
+        self.assertEqual(project["build"]["batch"], {"tasks": 3})
+        self.assertEqual((project["commits"]["by"], project["commits"]["push"]), ("agent", "user"))
+        affected = bool(str(project.get("affectedGate") or "").strip())
+        self.assertEqual(build.batch_limits(project["build"]["batch"], affected)["tasks"], 3 if affected else 1)
+
+    def test_the_spec_links_every_gate_speed_decision(self) -> None:
+        spec = (REPO / "docs/SPEC.md").read_text()
+        decisions = [d for d in sorted((REPO / "docs/decisions").glob("*.md"))
+                     if re.search(r"^from: (gate-speed/|docs/proposals/gate-speed\.md)", d.read_text(), re.M)]
+        proposal = (REPO / "docs/proposals/gate-speed.md").read_text()
+        named = re.search(r"^decisions: \[(.*)\]$", proposal, re.M).group(1)
+        decisions += [REPO / "docs/decisions" / n.strip() for n in named.split(",") if n.strip()]
+        self.assertGreater(len(decisions), 5)
+        for d in decisions:
+            self.assertIn(d.name, spec, d.name)
+        for section in ("### 6.2 Review context", "### 6.3 The checks come from before the change",
+                        "### 6.4 Units that always need a person"):
+            self.assertIn(section, spec)
+
+
 class CliTest(unittest.TestCase):
     """The dispatcher: every command it names exists, and its help text names every command and subcommand."""
 

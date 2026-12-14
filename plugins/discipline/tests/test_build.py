@@ -2,6 +2,7 @@
 bringing a worktree's work back as a patch, committing with trailers only through the gate, cleaning
 up; and `discipline assumptions add --json`. Real git repositories, through the `discipline` command."""
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -1296,6 +1297,27 @@ class HumanUnitTest(unittest.TestCase):
         self.assertIn("not put back, changed since a commit set them aside: src/billing/numbers.py", out.stderr)
         self.assertEqual((r.root / "src/billing/invoice.py").read_text(), "total = 1\n")  # unchanged: put back
         self.assertFalse((r.root / ".claude/build/aside.json").exists())
+
+    def test_a_waiting_task_s_change_to_a_tracked_symlink_comes_back(self):
+        """Regression (open#1): a set-aside symlink was compared by its target's content with HEAD's link
+        text, so it always looked changed and the waiting task's change to it was never put back."""
+        r = self.repo
+        r.write("src/billing/a.txt", "a\n")
+        r.write("src/billing/b.txt", "b\n")
+        os.symlink("a.txt", r.root / "src/billing/current")
+        r.commit("a tracked symlink in billing")
+        self.build_numbers()
+        (r.root / "src/billing/current").unlink()
+        os.symlink("b.txt", r.root / "src/billing/current")  # the waiting task points it elsewhere
+        r.ok("tasks", "start", "invoicing/02")
+        r.write("src/pages/home.py", "home = 1\n")
+        r.write("tests/pages/test_home.py", "def test(): pass\n")
+        r.ok("tasks", "built", "invoicing/02", "--strict")
+        out = r.run("build", "commit", "invoicing/02")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn("not put back", out.stderr)
+        self.assertEqual(os.readlink(r.root / "src/billing/current"), "b.txt")
+        self.assertEqual((r.root / "src/billing/numbers.py").read_text(), "seq = 1\n")
 
     def test_the_paths_of_a_waiting_task_stay_claimed(self):
         """Review finding records#3 (assumption gate-speed#a82): no task over a waiting task's paths starts."""

@@ -9,6 +9,17 @@
   units; if they did, the run fixes and marks nothing and lists the files. A critical or high security
   or supply-chain finding that the verifier refutes goes to a second, independent verifier; if the two
   disagree, the fixer gets it. The run's result lists these as `disputed`.
+- **Why this changed:** each reviewer, skeptic and delta reviewer gets, for its units, the reason for
+  each change since the last review (`discipline review context <unit>`): the tasks built into the unit
+  (brief, acceptance tests, proposal, the assumptions their builders listed), the commits made outside
+  the build loop (message, and the tasks and proposals their trailers name), and what is uncommitted.
+  Reviewers judge the change against that intent as well as through the lenses, don't raise the listed
+  assumptions again, and treat a change in behaviour nothing on record explains as worth a finding.
+- **The checks come from before the change:** a unit is reviewed under the lenses, lens context,
+  project checklists, overlays and `.agents/review-context.md` of its base (the task being built's
+  base, else the tree it was last reviewed at), read through `discipline review checklist <lens> --unit
+  <unit>` and `discipline review specifics --unit <unit>`; an edit to them applies from the next
+  change, and reviewers are told when a change edits the checks themselves.
 - **Questions:** where `docs/SPEC.md`, `docs/decisions/` and the proposals don't settle a behaviour
   (or contradict each other), reviewers report a question with options and a recommendation instead
   of a defect. A verifier checks that the documents really don't answer it. Unless the question is

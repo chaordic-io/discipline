@@ -90,7 +90,8 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   build run, once, from `{started, agents, tasks, repairs, flakes}`; the build workflow calls it as its
   last step, with the first `discipline build plan`'s `now` as the start. A review run that ends before
   its Record step (nothing to review, the usage guard at the plan) is not logged.
-- Every gate run gets a line of its own in `runs.jsonl` (docs/proposals/gate-speed.md §3.1):
+- Every gate run gets a line of its own in `runs.jsonl` (docs/proposals/gate-speed.md §3.1; decision
+  docs/decisions/2026-12-14-gate-runs-get-their-own-line-in-the-runs-log.md):
   `{kind: "gate", started, seconds, passed, scope: "full" | "affected" | "smoke", tree, tasks, step}`, where
   `tree` is the working tree the gate ran on (snapshotted before it runs), `tasks` what it verified or
   committed and `step` `verify` (`discipline tasks built`: the one task) or `commit` (`discipline build
@@ -103,7 +104,8 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a4,
   docs/assumptions/gate-speed.md#a5.)
 - `discipline init` marks `runs.jsonl` for git's union merge, like the history.
-- **The gate cache** (docs/proposals/gate-speed.md §3.2): every passing gate run is remembered in
+- **The gate cache** (docs/proposals/gate-speed.md §3.2; decision
+  docs/decisions/2026-12-14-gate-cache-keyed-by-a-hash-of-the-code-entries-skipped-gates.md): every passing gate run is remembered in
   `.claude/review/gate.jsonl` as `{tree, command, at}`, where `tree` is the code tree (the working tree
   snapshotted before the run, with everything under `docs/`, `.agents/`, `.claude/review/` and
   `.claude/build/` left out) and `command` the gate command as run. When the same command already
@@ -121,7 +123,8 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   would skew gate time); the code tree is a SHA-256 over the snapshot's entries (mode, object, path)
   outside the records, not a git tree object; `tasks built --json` carries `gateReused` (the time of
   the pass reused, "" when the gate ran).
-- **The affected gate** (docs/proposals/gate-speed.md §3.3): `affectedGate` in
+- **The affected gate** (docs/proposals/gate-speed.md §3.3; decision
+  docs/decisions/2026-12-14-the-affected-gate-gets-code-files-only-deletions-run-the-ful.md): `affectedGate` in
   `.claude/review/project.json` is an optional command that runs only the checks the changed files
   affect, from the stack's own tools; the plugin never works out what is affected. It gets the changed
   files in place of `{files}` (space separated, each shell quoted; standard input closed) or, without
@@ -148,7 +151,8 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   tree; deleted files are not given, and when the only changes are deletions the full gate runs; with
   no changed code files nothing runs, it passes and nothing is logged.
 - **Batches** (docs/proposals/gate-speed.md §3.4; decision
-  docs/decisions/2026-12-14-one-commit-per-batch-every-commit-passes-the-full-gate.md): `build.batch` in
+  docs/decisions/2026-12-14-one-commit-per-batch-every-commit-passes-the-full-gate.md, and how a batch
+  closes: docs/decisions/2026-12-14-a-batch-is-closed-by-the-plan-and-by-the-loop-a-batch-whose-.md): `build.batch` in
   `.claude/review/project.json`, `{"tasks": N, "lines": M}`, is how much the build loop builds before it
   reviews and commits: N tasks (default 1, today's behaviour) and, when set, M changed lines of code
   (`git diff --numstat` from each task's base to the tree it was verified at, added plus deleted, the
@@ -189,7 +193,8 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   uncommitted, to be reviewed and committed before building on (assumed 2026-12-14, not confirmed;
   docs/assumptions/gate-speed.md, review finding review-loop#3). A batch repair's assumptions name the
   task they belong to and are listed under its proposal (the batch's first task when they name none).
-- **Who pushes** (docs/proposals/gate-speed.md §3.6): `commits.push` in `.claude/review/project.json`
+- **Who pushes** (docs/proposals/gate-speed.md §3.6; decision
+  docs/decisions/2026-12-14-build-push-names-the-remote-and-upstream-branch-explicitly-r.md): `commits.push` in `.claude/review/project.json`
   is `user` (also when absent) or `agent`; `commits.pushDefault` is false unless set to `true`.
   `discipline check` fails when `commits.by` or `commits.push` disagrees with the policy
   `.agents/WORKING.md` "Git" states (the bold name of a bullet in that section, outside HTML comments):
@@ -242,7 +247,8 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   path may not move a new file out of the unit that covered it at the task's base; a path matching none of the task's new files, and a rewrite
   that adds no path, are refused; the allowance applies to verifying a task, not to `build integrate`'s
   check of what changed meanwhile.
-- **`Verified:` on every commit** (docs/proposals/gate-speed.md §3.8): every commit says how it was
+- **`Verified:` on every commit** (docs/proposals/gate-speed.md §3.8; decision
+  docs/decisions/2026-12-14-the-verified-line-is-worked-out-from-the-records-never-from-.md): every commit says how it was
   verified in a `Verified:` line, what actually ran on the committed tree: `gate` (`gate (cached)` when
   the commit reused the full gate's pass on the same code), `review`, `smoke` (the project's smoke
   command, gate-speed/12), `affected` (the affected checks a batch's tasks were verified with), in that
@@ -262,14 +268,16 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   fails) about commits since `commits.since` (merges aside) without one, as for commits without task
   trailers; `discipline trace` shows each commit's line, or that it has none; `discipline retro` counts
   commits by it (the `verified` signal) and `discipline report` draws the share verified. Conventions
-  built (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md, task gate-speed/11): with
+  built (assumed 2026-12-14, not confirmed; task gate-speed/11: docs/assumptions/gate-speed.md#a63 to
+  docs/assumptions/gate-speed.md#a69): with
   `--none` while the records show checks ran on the tree, `stamp` names the checks and says on standard
   error that the reason was not used; `stamp` reads the working tree (what the gate ran on), not the
   index; a line naming `none` beside other names reads as `none`; a reason written by the tools is kept to
   one line, its parentheses made brackets; the retro counts commits from the first one carrying a line
   (history from before a project stamped says nothing), while `discipline check` warns from
   `commits.since` like the trailer warning.
-- **The smoke command** (docs/proposals/gate-speed.md §3.8, build step 12): `smoke` in
+- **The smoke command** (docs/proposals/gate-speed.md §3.8, build step 12; decision
+  docs/decisions/2026-12-14-the-smoke-command-runs-in-its-own-process-group-is-never-reu.md): `smoke` in
   `.claude/review/project.json` is an optional command that starts the product and checks it from
   outside (an HTTP health check after start-up, a browser script, a run of the CLI), for products with
   something to run; lint and tests stay the gate. Unset (absent, `null`, `""`, or a template
@@ -411,7 +419,8 @@ files count, and how overlays and `.agents/WORKING.md` divide the work.
 ### 6.2 Review context: reviewers know why code changed
 
 Reviewers always know why the code they review changed (docs/proposals/gate-speed.md §3.5; decision
-docs/decisions/2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md;
+docs/decisions/2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md, and how it is
+worked out: docs/decisions/2026-12-14-review-context-is-computed-from-the-records-and-carried-by-t.md;
 `plugins/discipline/src/discipline/trace.py`, `review_context`).
 
 **`discipline review context <unit> [--json]`** prints, for the changes since the unit's last review
@@ -458,8 +467,8 @@ delta reviewer gets the context of the units whose findings the fixer was given.
 ### 6.3 The checks come from before the change
 
 "If a change can modify the check that judges it, the check is broken" (docs/proposals/gate-speed.md
-§3.8, build step 10; `plugins/discipline/src/discipline/review.py`, "the checks come from before the
-change"). A change is judged by discipline's review configuration and gate commands as they were before
+§3.8, build step 10; decision docs/decisions/2026-12-14-a-unit-is-judged-by-the-checks-of-its-base-until-its-change-.md;
+`plugins/discipline/src/discipline/review.py`, "the checks come from before the change"). A change is judged by discipline's review configuration and gate commands as they were before
 it; a change to them applies from the next change.
 
 - **The checks:** the units' `lenses` and `context` in `.claude/review/units.json`, the settings of
@@ -499,6 +508,38 @@ absent or unreadable at the base means the working tree's (there was nothing ear
 `affectedGate` or `smoke` absent there is absent; overlays, the review context and project checklists
 absent at the base add nothing (a project checklist the base's profile names but lacks is an error); a
 unit absent at the base keeps those of its lenses that units.json there lists.
+
+### 6.4 Units that always need a person
+
+Some areas get a person's look before an agent commits a change to them (docs/proposals/gate-speed.md
+§3.8, build step 13; decision
+docs/decisions/2026-12-14-a-commit-sets-aside-the-work-of-tasks-waiting-for-a-person-a.md;
+`plugins/discipline/src/discipline/tasks.py`, `build.py`).
+
+- **The mark:** a unit in `.claude/review/units.json` may set `"human": true` (default false; anything
+  other than true or false fails `discipline check`). The project chooses its units; bootstrap suggests
+  them where the product has billing, user data, security, logging in or credentials. A mark in the
+  task's base counts too (§6.3), so a task can't take the mark off its own change.
+- **Waiting:** a built task whose recorded units include such a unit is verified and reviewed as usual,
+  then shows as `approval` in `discipline tasks list`, `tasks plan` and `build plan` until a person
+  approves it. Its paths stay claimed, the tasks depending on it wait, and `discipline check` warns
+  about it. The build loop logs it once and builds on with the other tasks; it never stops for it.
+- **Approving:** `discipline build approve <task> [--by <name>]` records `approved`, `approved-by` (the
+  name, else git's `user.name`) and `approved-tree` (the working tree, pinned) in the task's front
+  matter. The approval holds for the code of the whole working tree (the gate's code tree, records
+  left out): any later code change, in any file, needs approving again; a new build of the task clears
+  it. The plugin's guard denies the command to every subagent: approving is a person's act.
+- **Committing:** `discipline build commit` refuses such a task without a current approval, and with
+  one writes an `Approved-by:` trailer. A commit of other tasks sets the waiting work aside meanwhile
+  (its files under its paths put back to HEAD's, the tree pinned first and restored after), so the gate
+  runs on exactly what is committed.
+
+Conventions built (task gate-speed/13): records under `docs/` of a waiting task go in with other
+commits (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a78); what needs approving
+again (#a79); approving needs no review first (#a80); a person's own commit with the task's `Task:`
+trailer ends the wait (#a81); a waiting task keeps its paths claimed (#a82); when the gate or the smoke
+command fails at the commit of approved tasks, nothing is repaired and the loop stops for a person
+(#a83, #a86); no subagent may approve (#a84).
 
 ## 7. Phases
 

@@ -111,6 +111,9 @@ build plan`), builds each task with a builder confined to the task's paths, veri
 tasks built --strict`: acceptance tests, tests with the code, the gate), lists the builders' assumptions,
 runs the review loop over what it built, and commits when `commits.by` in `.claude/review/project.json`
 is `agent` (and pushes the branch after each commit when `commits.push` is `agent`). Before each round it processes answered assumptions (`/discipline:answers`).
+With `build.batch` above one task and an `affectedGate`, it builds a batch (each task verified with the
+affected checks), then reviews it once, runs the full gate once and, when agents commit, makes one
+commit in place of one per task: every commit still passes the full gate.
 - **Standing permission:** <!-- ADAPT: from bootstrap batch 3, question 3: e.g. "agents run the build
   loop on accepted proposals without asking, up to build.maxTasks tasks per run", or "agents propose a
   build run and wait for a go-ahead." -->
@@ -148,6 +151,10 @@ sweep. It is incremental and cheap when little has changed:
   independent verifier); a check confirms the read-only phases changed nothing; one fixer handles all
   confirmed findings and runs lint plus the affected tests; a reviewer then checks only the fixer's
   diff. Outcomes go to `.claude/review/history.jsonl`.
+- **Why this changed:** reviewers, skeptics and the delta reviewer get the reason for each change in
+  their units (`discipline review context <unit>`: the tasks that built it, or the commits' messages),
+  and judge the change against it; the checks that judge a change (lenses, checklists, overlays, review
+  context, gate commands) are read from before it.
 - **Run the full gate yourself after the loop.**
 - **No repeats:** reviewers see every earlier finding in their unit (`discipline review show <unit>`); a
   finding is rejected only with a written reason.

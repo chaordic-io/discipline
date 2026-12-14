@@ -1,4 +1,4 @@
-# Status (last updated 2026-12-08)
+# Status (last updated 2026-12-14)
 
 <!-- What everyone shares: the roadmap and the shared open questions. A snapshot of
 now, not a log: rewrite sections in place, never append history. Each branch's own continuation point
@@ -33,10 +33,14 @@ proposal and decisions, and the user's words that ordered it, with the date. -->
 7. **Holdout acceptance scenarios** — later: scenarios builders can't see, checked after the build.
 8. **Eval sets for the prompts** — next: proposal written (`docs/proposals/evals.md`), waiting for answers (maintainer, 2026-12-08: "I think we do
    another Eval proposal?"); labels harvested from the review history, run outside the gate.
-9. **Gate speed: measured, cached, affected-only while building, batched commits** — proposal written
-   (`docs/proposals/gate-speed.md`, 0.8.0) — accepted 2026-12-14 with the recommendations; tasks in
+9. **Gate speed: measured, cached, affected-only while building, batched commits** — built (0.7.0,
+   unreleased: never tagged or published, so it ships in 0.7.0; maintainer, 2026-12-14: "this becomes
+   0.7.0"). `docs/proposals/gate-speed.md`, accepted 2026-12-14 with the recommendations; tasks 01-13 in
    `docs/tasks/gate-speed/` (01 review context first: "Reviewers should know why something changes.
-   This is fundamental."). Not built yet; build loop run waits for the maintainer's go-ahead.
+   This is fundamental."; 07-09 who pushes and the build-loop follow-ups; 10-13 from published
+   practice; 06 the docs, last). Its assumptions wait in `docs/assumptions/gate-speed.md`. This
+   repository has `build.batch` 3 (§Q-a 3) but no `affectedGate` yet (follow-up below), so batches are
+   still one task. Dating 0.7.0 and tagging are the maintainer's.
 
 ## Branches in flight
 
@@ -59,13 +63,20 @@ review questions`). Answers become decisions in docs/decisions/. -->
 <!-- Things found along the way that are not on the roadmap yet. -->
 - The Stop hook asks for a work-file update on every turn while a background step edits files that
   "In progress" already names; it could skip those.
-- The build loop should review tasks waiting for review at the start
-  of a round, not only the ones it built.
 - A builder that needs a one-line change outside its paths can only
   fail; the loop could offer to widen `owns` (recorded as an assumption) instead.
-- A task that adds files fails the gate unless it owns
-  `.claude/review/units.json`; `tasks new` could add it to `owns` for tasks whose paths name new files,
-  or `tasks built` could accept units.json changes that only add the task's own new files.
+- The read-only reviewers' guard (`hooks/readonly_guard.py`) doesn't refuse `discipline gate`, which
+  writes `.claude/review/runs.jsonl` and `gate.jsonl`; the read-only check (`review touched`) catches it
+  only afterwards. The guard could deny it to `discipline:review-reader`.
+- Code tasks keep failing on tests that pin the docs (the README's command table, the retro skill's
+  signal table, in `tests/test_plugin.py`) unless they own those files, so the docs task fixes them
+  later. A task that adds a command or a signal could own the line it needs, or the pins could move to
+  the docs task's acceptance.
+- This repository has no `affectedGate`, so `build.batch` 3 has no effect yet (gate-speed §Q-a 3). The
+  stack (standard-library Python, `unittest`) has no tool that knows which tests a change affects, and a
+  hand-kept map from modules to test modules is what the proposal turned down (§4: it can pass broken
+  code). Options: a dev-only `pytest --testmon` (a third-party tool, outside the plugin itself), or a
+  faster full gate (parallel test modules). The maintainer's call.
 - The builder's guard blocked feedback-loop/03's builder from
   writing its own task file's Built section (treated as workflow state); builders should be able to.
 - The Stop hook counts untracked files another tool created (docs/templates/...)

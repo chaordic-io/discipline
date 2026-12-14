@@ -189,12 +189,13 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
   trailers. The batch closes at its task or changed-lines limit, at a task marked `alone`, when nothing
   more is ready, or at the task limit (at the usage limit the loop stops with the batch verified, not
   reviewed or committed); a batch whose full gate fails gets one repair over all its tasks, and if it
-  still fails nothing is committed and its tasks go back to building.
+  still fails nothing is committed and its tasks go back to building. Raise the batch size only when
+  the retro's first-time-quality signal (`quality`) proposes it, and lower it when it says so.
 - **Commits name what they cover,** whoever commits: `Task: <id>` and `Proposal: <name>` trailers at the
   end of the message (`discipline build commit` writes them), per task or per proposal as
   `.agents/WORKING.md` says.
 - **Commits say how they were verified,** whoever commits: a `Verified:` trailer naming what ran on the
-  committed tree (`gate`, `gate (cached)`, `review`, `affected`), or `Verified: none (<reason>)` when
+  committed tree (`gate`, `gate (cached)`, `review`, `smoke`, `affected`), or `Verified: none (<reason>)` when
   nothing did. It goes at the end of the message, in the same final paragraph as `Task:`/`Proposal:`
   and any other trailers: the tools read it only there (e.g. `git commit --trailer "$(discipline build
   stamp)"`). `discipline build commit` writes it; for any other commit, `discipline build stamp` prints
@@ -235,7 +236,9 @@ Done means verified, not written. In order of cost:
    integration tests with coverage thresholds, property and fuzz tests, real services through
    containers, a check that generated code is current, a duplication check, vulnerability scans, and
    the review-unit coverage test (`discipline check`). The gate is the only definition
-   of done.
+   of done. While building, run `discipline gate --affected` when the project has an `affectedGate`
+   (only the checks the change affects); every commit still passes the full gate, which is not run
+   again on code it already passed on.
 3. **Slow suites, run by the main session after the agents finish:** the browser end-to-end suite
    against the production build, and a smoke test of the production image or deployment through the
    critical path (sign-up → core action → document → email → public link → isolation). One at a time
@@ -325,6 +328,13 @@ checkout (separate terminals or panes, e.g. a terminal multiplexer for agents).
 - Status: `discipline review status`; open findings: `discipline review open`; a unit's history:
   `discipline review show <unit>`; usage: `discipline review quota`.
 - A finding is rejected only with a written reason; reviewers see the history, so nothing is repeated.
+- **Reviewers know why the code changed.** The loop gives reviewers, skeptics and the delta reviewer,
+  under "Why this changed", the reason for each change in their units since the last review
+  (`discipline review context <unit>`): the tasks that built it with their brief, acceptance tests,
+  proposal and listed assumptions, or the messages and trailers of the commits made outside the build
+  loop. So write the reason down where the loop finds it: the task's brief, or the commit message.
+  The checks that judge a change (units' lenses and context, checklists, overlays, the review context,
+  the gate commands) are read from before it; an edit to them applies from the next change.
 - Findings left `open` by the delta limit are fixed in a follow-up, with tests, and recorded as fixed.
 - New directory or package: add it to a unit in `units.json`; the gate fails on uncovered files.
 - The product changed shape (a second language, a mobile client, a public API, a published package):

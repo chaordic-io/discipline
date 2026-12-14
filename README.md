@@ -47,7 +47,13 @@ Or inside Claude Code: `/plugin marketplace add chaordic-io/discipline`, then
 ([Set up a repository](#set-up-a-repository) shows what it does).
 
 Requirements: git, and Python 3.10+ (or [uv](https://docs.astral.sh/uv/), which fetches a Python when
-there is none). The build and review loops are Claude Code
+there is none). Git is not optional: the review ledger pins the trees it reviewed, tasks record the
+commit they started from, and commits carry the trailers `discipline trace` follows. A Subversion
+repository works through [git-svn](https://git-scm.com/docs/git-svn): clone it with an authors file
+(`git svn clone <url> --authors-file=authors.txt`), work on one local branch and keep its name (its
+work file, `.agents/work/<branch>.md`, is named after it), bring in others' changes with `git svn rebase`, and leave
+`git svn dcommit`, which sends the commits to the Subversion server, to a person (as pushing is the
+user's by default). The build and review loops are Claude Code
 [dynamic workflows](https://code.claude.com/docs/en/workflows.md). These are available on every paid
 plan, with API access, and on Bedrock, Google Cloud and Foundry. On Pro, turn them on first: the
 Dynamic workflows row in `/config`. An admin can turn them off for an organisation (`disableWorkflows`),
@@ -133,6 +139,8 @@ discipline packages that discipline, so you install it once and apply it to any 
   numbers, so every decision and finding says what it rests on.
 
 The result: agents you can leave working, whose output you can trust and trace back to a reason.
+[How discipline relates to published practice](PRACTICE.md) sets these choices beside what other
+teams and researchers have published, with sources.
 
 ## Where it fits: a light software factory
 
@@ -453,6 +461,23 @@ When that gate fails, one repair builder gets its output and every task of the b
 joint paths; if the gate still fails, nothing is committed, the tasks go back to building, and the loop
 stops for you. Without an `affectedGate` a batch is one task, whatever the setting.
 
+Batching is off by default because today's output works first time, and that must not be traded for
+speed. The records say whether it is: every gate run is timed in `.claude/review/runs.jsonl`, and
+`discipline retro` reports **first-time quality** per batch size (tasks passing their first
+verification, confirmed findings per task, batch gates passing first time, reworked lines). It proposes
+a smaller batch as soon as the current size does worse than one task at a time, and a larger one only
+after 10 batches at the current size with nothing worse.
+
+**Units that always need a person.** A unit in `.claude/review/units.json` can be marked `"human":
+true` (billing, user data, security, logging in, credentials: the project chooses). A task that changes
+one is built, verified and reviewed as usual, then waits as `approval` in `discipline tasks list` while
+the loop builds on with the others. A person approves it with `discipline build approve <task>`, and
+`discipline build commit` then commits it with an `Approved-by:` trailer. The approval holds for the code
+as it was approved: any later code change needs approving again. Approving is a person's act: the
+plugin's guard denies `discipline build approve` to every subagent (builders, reviewers, the loops'
+agents). The main session can still run it, since that is where a person runs it; agents there are told
+never to approve on a person's behalf, but nothing stops one that does.
+
 ## Assumptions, answered by ticking
 
 When the spec doesn't settle something, the builder, or the review loop's fixer, builds the option it
@@ -492,11 +517,13 @@ Every record points at the ones it came from, and commits name what they cover:
 - **Every commit says how it was verified** in a `Verified:` trailer (at the end of the message, in the
   same final paragraph as `Task:`/`Proposal:`; the tools read it only there): what actually ran on the
   committed tree (`gate`, or `gate (cached)` when its pass on the same code was reused; `review`;
-  `affected` for a batch's per-task checks), or `Verified: none (<reason>)`. `discipline build commit`
-  writes it; for a person's own commit, `discipline build stamp [--none "<reason>"]` prints it from the
+  `smoke` for the project's smoke command; `affected` for a batch's per-task checks), or `Verified: none
+  (<reason>)`. `discipline build commit` writes it; for a person's own commit, `discipline build stamp [--none "<reason>"]` prints it from the
   records `discipline gate` writes, running nothing (`git commit --trailer "$(discipline build stamp)"`).
   The gate warns about commits since the policy's date without one; `discipline trace` shows it per
   commit, and the retro counts commits by it.
+- **A person's approval** of a task in a unit that always needs one is an `Approved-by:` trailer
+  (`discipline build approve`, then `discipline build commit`).
 - **Decisions** say where they came from (`from:` a proposal, a task or an assumption, empty for one
   that came from nowhere in particular), and the gate fails on a `from:` that names something that
   doesn't exist; tasks built from an answer say which (`from:`).
@@ -583,6 +610,18 @@ What keeps it trustworthy and cheap:
   the assumptions checklist for you, like any other; a blocking one gets nothing built and holds back
   the tasks in its unit. A question no verifier could judge is verified again next run before anything
   is built.
+- **Reviewers know why the code changed.** Each reviewer, skeptic and delta reviewer gets, for its
+  units, the reason for each change since the last review: the tasks that built it (their brief,
+  acceptance tests, proposal and the assumptions their builders listed), or, for changes made outside
+  the build loop, the commits' messages and the tasks and proposals their trailers name, and what is
+  still uncommitted. They judge the change against that intent (it does what the task asked, and
+  nothing more) as well as through the lenses, and a change in behaviour nothing on record explains is
+  worth a finding. `discipline review context <unit>` prints the same.
+- **The checks come from before the change.** A change can't edit the rules that judge it: a unit's
+  lenses and lens context, the project's checklists and overlays, `.agents/review-context.md`, and the
+  gate commands (`gate`, `affectedGate`, `smoke`) are read from before the change (the task's base, or
+  the tree the unit was last reviewed at); an edit to them applies from the next change. Reviewers are
+  told when a change edits the checks themselves, and a check made weaker to let it pass is a finding.
 - **Lens context.** A unit can name files outside it that a lens depends on, such as the API contract
   for the contracts lens. Editing the contract re-queues the contract review of every unit that
   implements or consumes it, and nothing else.
@@ -703,6 +742,8 @@ computed from and what it points at:
 | **Flow** | How long from accepted to built to reviewed? | Review lagging behind building. |
 | **Review coverage** | Which units and lenses are stale, and for how long? | Where the risk is now. |
 | **Cost** | Agents and minutes per run, per fixed finding, per built task. | What a change costs, and whether it is getting cheaper. |
+| **Gate time** | Is the gate getting slower as the code grows? | The median time of the passing full gates keeps growing (the later runs' median 1.25 times the earlier runs' or more, over at least 6 runs): run only the affected checks while building (`affectedGate`), make the gate faster. |
+| **First-time quality** | Does building in batches cost quality? | Per batch size: tasks passing their first verification, confirmed findings per task, batch gates passing first time, reworked lines. Worse than one task at a time: a smaller `build.batch`; 10 batches with nothing worse: a larger one. |
 | **Commits verified** | How was each commit checked (its `Verified:` line)? | Many commits with `none` or no line: the gate before every commit, and people stamping their own. |
 
 A signal without enough data says so instead of showing a misleading number. `--since` narrows it to
@@ -886,8 +927,14 @@ uvx --from "git+https://github.com/chaordic-io/discipline@v0.7.0#subdirectory=pl
 ```
 
 `discipline tasks built` and `discipline build commit` run the same gate (`gate` in
-`.claude/review/project.json`) before a task counts as built or anything is committed. A pass is
-remembered locally (`.claude/review/gate.jsonl`, not committed) against the code it ran on, the records
+`.claude/review/project.json`) before a task counts as built or anything is committed.
+
+**Gate speed.** A gate grows slower with the codebase, and a slow gate makes long unattended runs slow
+and tempts people to skip it. discipline keeps every commit behind the full gate and saves time around
+it: each run is timed in `.claude/review/runs.jsonl` (the retro's gate-time signal), a pass is not run
+again on the same code, a project can run only the affected checks while building, and the build loop
+can commit tasks in [batches](#tasks-and-the-build-loop), guarded by the first-time-quality signal. A
+pass is remembered locally (`.claude/review/gate.jsonl`, not committed) against the code it ran on, the records
 under `docs/`, `.agents/`, `.claude/review/` and `.claude/build/` left out: the same command isn't run
 again on the same code, so the commit reuses the verification's pass when the review changed no code.
 Only passes are remembered; `--no-cache` on either command runs the gate anyway.
@@ -940,7 +987,7 @@ trailers or without a `Verified:` line, over-budget handover files.
 | `discipline review status · open · questions · answer` | Coverage per unit and lens; open findings; the review questions still open (each also listed in `docs/assumptions/`). |
 | `discipline review baseline --reason R` | Accept existing code without reviewing it; from then on only changes are reviewed. |
 | `discipline review evidence [--since DATE]` | The review's evidence as Markdown: coverage with dates, and every finding with its scenario, fix and verifier's reasoning. |
-| `discipline retro [--since DATE] [--json]` | The method's signals from the records: findings per lens, kinds, assumptions, failing tasks, flakes, rework, flow, coverage, cost. |
+| `discipline retro [--since DATE] [--json]` | The method's signals from the records: findings per lens, kinds, assumptions, failing tasks, flakes, rework, flow, coverage, cost, gate time, first-time quality per batch size, commits verified. |
 | `discipline report [--since DATE] [--out PATH]` | The same signals as one self-contained HTML file with charts (default `.claude/report.html`); no scripts, nothing fetched. |
 | `discipline overlays [--json]` | The project's overlays and what each adds to. |
 | `discipline lenses show · apply · check` | The lenses the profile selects, and why. |

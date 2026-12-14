@@ -1,13 +1,19 @@
 ---
 title: Docs for gate speed
 proposal: docs/proposals/gate-speed.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [docs/SPEC.md, README.md, PRACTICE.md, CHANGELOG.md, CLAUDE.md, plugins/discipline/skills/, plugins/discipline/README.md, .agents/, .claude/review/project.json, plugins/discipline/tests/test_plugin.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [gate-speed/01, gate-speed/02, gate-speed/03, gate-speed/04, gate-speed/05, gate-speed/07, gate-speed/08, gate-speed/09, gate-speed/10, gate-speed/11, gate-speed/12, gate-speed/13] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: []                     # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_plugin.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-14T18:15:26.932Z'
+base: acf6965ac8211cdb6e3cc7058bd8b54fa875b9d4
+built: '2026-12-14T18:31:14.973Z'
+built-tree: 700511e17973b5b87d03943e754d03ba8616db9c
+units: [cli, method]
+blocked-by:
 ---
 
 ## Brief
@@ -53,3 +59,17 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+- docs/SPEC.md: every gate-speed decision linked where its rule is; new §6.4 (units that always need
+  a person, step 13 had none); markers of steps 11 and 13 now name their items (#a63-#a69, #a78-#a86).
+- README: git required, Subversion through git-svn; PRACTICE.md linked; "Why this changed" and the
+  checks from before the change in the review loop; gate speed and the quality guard; units that always
+  need a person; `smoke` in `Verified:`; `Approved-by:`; retro rows for gate time and first-time quality.
+- CHANGELOG: `## 0.7.0 (unreleased)`, the gate-speed changes and migration notes (`affectedGate`,
+  `build.batch`, `smoke`, `commits.push` (breaking for some), `alone`, `"human": true`, `Verified:`,
+  the gate cache in `.gitignore`, template lines).
+- Skills: working (review context, checks from before, `smoke` in `Verified:`, affected gate, batch size
+  guarded by `quality`), bootstrap reference review-loop.md, CLAUDE and WORKING templates (batches).
+- This repository: `build.batch` {tasks: 3}, `commits.push` user; CLAUDE.md; STATUS (item 9 built in
+  0.7.0, follow-ups 08/09 removed, three follow-ups added). No `affectedGate`: none fits a
+  standard-library unittest stack without a hand-kept module-to-test map, which proposal §4 turned down.
+- Tests: tests/test_plugin.py `GateSpeedDocsTest` (10 tests).

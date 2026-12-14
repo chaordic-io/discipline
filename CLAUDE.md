@@ -106,7 +106,9 @@ request loop, verification, delegation, handover) is /discipline:working.
 `/discipline:build-loop` builds the tasks of accepted proposals unattended: plan, build each task with a
 builder confined to its paths, verify (`discipline tasks built --strict`), list the builders'
 assumptions, review, and commit (`commits.by` is `agent` here). Answered assumptions are processed before
-each round (`/discipline:answers`).
+each round (`/discipline:answers`). Agents commit, the maintainer pushes (`commits.push` is `user`).
+- **Batches:** `build.batch` is 3 tasks here, to try batching before recommending it (docs/proposals/gate-speed.md
+  §Q-a 3); it takes effect only once this repository has an `affectedGate` (none yet: `.agents/STATUS.md`).
 - **Standing permission:** not given yet; propose a build run and wait for the maintainer's go-ahead.
 
 ## Review loop
@@ -138,6 +140,9 @@ sweep. It is incremental and cheap when little has changed:
   independent verifier); a check confirms the read-only phases changed nothing; one fixer handles all
   confirmed findings and runs lint plus the affected tests; a reviewer then checks only the fixer's
   diff. Outcomes go to `.claude/review/history.jsonl`.
+- **Why this changed:** reviewers, skeptics and the delta reviewer get the reason for each change in
+  their units (`discipline review context <unit>`), and the checks that judge a change are read from
+  before it (`docs/SPEC.md` §6.2, §6.3).
 - **Run the full gate yourself after the loop.**
 - **No repeats:** reviewers see every earlier finding in their unit (`discipline review show <unit>`); a
   finding is rejected only with a written reason.

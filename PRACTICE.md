@@ -21,7 +21,20 @@ main branch" ([Young, 2025](https://www.anthropic.com/engineering/effective-harn
 **In discipline.** One gate per project (`make check` or its equivalent: compile, lint, tests, and
 `discipline check` on the records). Nothing is committed unless it passes on exactly what is committed,
 whoever commits; the rule is not one of the project's choices. Builders and fixers run the affected
-checks while they work; the full gate runs before every commit.
+checks while they work (`affectedGate`, from the stack's own tools, through `discipline gate
+--affected`); the full gate runs before every commit, and is not run twice on the same code.
+
+**Published practice.** "If a change can modify the check that judges it, the check is broken"
+([Osmani, 2026](https://claude.dev/blog/how-the-claude-code-team-thinks-about-verification/)). Where
+there is an app, running it end to end matters more than tests (same source).
+
+**In discipline.** The rules that judge a change are read from before it: while a task is verified and
+reviewed, the gate commands (`gate`, `affectedGate`, `smoke`), the units' lenses and lens context, the
+project's checklists and overlays and `.agents/review-context.md` come from the commit the task started
+from. A change to them applies from the next change, and reviewers are told when a change edits the
+checks themselves. A product with something to run can add a `smoke` command that starts it and checks
+it from outside; `discipline tasks built --strict` and every commit the build loop makes run it after
+the gate. It is optional and project-specific: lint and tests stay the gate.
 
 ## 2. The author doesn't grade its own work
 
@@ -90,7 +103,13 @@ three rounds, "Claude stops and brings in a human"
 silent on behaviour, the agent builds the recommended option and lists it in an assumption checklist
 that people answer by ticking; answers become decisions, and changes become tasks. Only a question whose
 wrong answer would change the direction of the work blocks it. A task that fails verification after one
-repair stops the loop for a person.
+repair stops the loop for a person. A project can mark the units that always need a person (`"human":
+true` in `units.json`, for billing, user data, security, logging in or credentials where it has them):
+a task that changes one is built, verified and reviewed, then waits until a person approves it
+(`discipline build approve`), and is committed with an `Approved-by:` trailer. The loop builds on with
+other tasks meanwhile. The plugin's guard denies the approve command to every subagent; agents in the
+main session, where a person runs it, are told never to approve on a person's behalf (a rule, not a
+guard).
 
 ## 7. Evidence for every change
 
@@ -99,7 +118,11 @@ be found, and notes that "a passing review on an out-of-date commit means nothin
 ([Osmani, 2026](https://claude.dev/blog/how-the-claude-code-team-thinks-about-verification/)).
 
 **In discipline.** Every commit made by the build loop carries `Task:` and `Proposal:` trailers, so
-`discipline trace` links code to the request, the decisions and the review. The review ledger records
+`discipline trace` links code to the request, the decisions and the review, and a `Verified:` line
+saying what ran on the committed tree (`gate`, `review`, `smoke`, `affected`), or `none` with a reason.
+`discipline build stamp` prints the line for a person's own commit from the records, running nothing;
+`discipline check` warns about commits without one, and the retro counts them. Reviewers are also told
+why the code they review changed: the tasks that built it, or the commits' messages. The review ledger records
 the content hash each unit was reviewed at, per lens: a reviewed unit that changes is stale again and is
 reviewed as a diff against what was reviewed. Every finding's outcome, and every loop run, is kept in
 the history.

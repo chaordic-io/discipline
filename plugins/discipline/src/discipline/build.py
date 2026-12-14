@@ -467,9 +467,18 @@ def _changed_since_aside(files: list[str], head: str) -> list[str]:
     """Those of `files` that are no longer as `set_aside` left them (HEAD's version in `head`, or absent):
     someone changed them after an interrupted commit."""
     left = _blobs(head, files) if head else {}
-    present = [f for f in files if (review.ROOT / f).is_file()]
+    links = [f for f in files if (review.ROOT / f).is_symlink()]
+    present = [f for f in files if f not in links and (review.ROOT / f).is_file()]
     now = dict(zip(present, git("hash-object", "--", *present, literal=True).stdout.split())) if present else {}
+    now.update({f: _link_blob(review.ROOT / f) for f in links})  # git stores a link as its text, not its target's
     return [f for f in files if now.get(f) != left.get(f) or ((review.ROOT / f).exists() and f not in now)]
+
+
+def _link_blob(path: Path) -> str:
+    """The blob git would store for the symbolic link at `path`: its link text, not the target's content."""
+    r = subprocess.run(["git", "hash-object", "--stdin"], cwd=review.ROOT, input=os.fsencode(os.readlink(path)),
+                       capture_output=True, check=False)
+    return r.stdout.decode().strip()
 
 
 def restore_aside() -> list[str]:

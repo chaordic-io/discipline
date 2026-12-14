@@ -22,10 +22,12 @@ gate-speed and the build-loop follow-ups with the build loop (maintainer, 2026-1
 we have discussed now"). docs/proposals/evals.md is written and
 waits for the maintainer's answers to its §Q and acceptance. docs/proposals/gate-speed.md (in 0.7.0) is
 accepted (13 tasks; 01 committed bd4cf55; 10-13 from published practice, PRACTICE.md written, linked
-from the README by task 06). Next: /discipline:build-loop for 02-13 (maintainer's go-ahead given). Open for the maintainer: the assumptions
-in docs/assumptions/feedback-loop.md (process ticks with /discipline:answers) and build-workflow A1,
-traceability A3. Next candidates: the dogfooding follow-ups in STATUS (the build loop reviewing tasks
-already built; tasks that add files owning units.json) before 0.7.0 ships. Untracked docs/.allmend,
+from the README by task 06). All 13 built; 06 (the docs: SPEC §6.4, README, CHANGELOG 0.7.0
+"(unreleased)" with migration notes, PRACTICE.md, skills, this repo's build.batch 3 and commits.push
+user) awaits its review and commit by the build loop. Open for the maintainer: the assumptions in
+docs/assumptions/gate-speed.md and feedback-loop.md (process ticks with /discipline:answers) and
+build-workflow A1, traceability A3; an affectedGate for this repository (STATUS follow-up); dating and
+tagging 0.7.0. Untracked docs/.allmend,
 docs/AGENTS.md, docs/Inbox.md, docs/templates/, docs/views/ are not ours. Git identity set locally.
 
 ## In progress
@@ -34,7 +36,7 @@ docs/AGENTS.md, docs/Inbox.md, docs/templates/, docs/views/ are not ours. Git id
 "nothing" when it is done. A session that finds a step here knows the last one stopped in the middle
 of it, and checks those files for half-done edits before going on. -->
 - build loop from plugins/discipline/workflows/build-loop.js (scriptPath, maxTasks 9) over gate-speed/05-13
-  (01-05 and 07-11 done and committed; 12 building, then 13 and 06). If it stops: `discipline
+  (01-05 and 07-13 done and committed; 06 built, gate passed, in review, then commit). If it stops: `discipline
   tasks list`, finish the building task by hand (tasks built --strict, review loop on its units, build
   commit --reviewed), rerun. Tell the maintainer to restart the session when all are committed.
 

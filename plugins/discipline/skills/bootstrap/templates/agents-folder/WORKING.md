@@ -25,6 +25,12 @@ this project.
 - **Commit granularity: per proposal** (since <YYYY-MM-DD>): a branch per proposal
   (`git switch -c proposal/<name>`), a commit per task on it, squash-merged into the default branch when
   the proposal is built, the merge message keeping every task's trailers. -->
+- **A batch is one commit.** When agents commit (`commits.by: agent` in `.claude/review/project.json`)
+  and the build loop builds tasks in batches (`build.batch` there, with an `affectedGate`), it commits
+  each batch as one commit carrying every task's trailers, after one review and one full gate, in place
+  of one commit per task. Under "The user commits" the loop commits nothing: the batch is left
+  uncommitted for you like any other work. Every commit still passes the full gate;
+  the batch size is raised only when `discipline retro` shows first-time quality holding.
 
 <!-- ADAPT: keep the one policy the user chose in bootstrap batch 3, with the date, and delete the others. -->
 - **The user commits.** Agents leave work uncommitted, gated and described in the branch's work file,
