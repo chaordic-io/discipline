@@ -2,8 +2,9 @@
 """PreToolUse hook: the review loop's reviewers and verifiers cannot write, and the build loop's builders
 write only inside the task they build.
 
-Acts only for the plugin's read-only agent (agent_type `discipline:review-reader`); every other agent
-and the main session pass through untouched. It denies the file-editing tools outright, and Bash
+Acts mainly for the plugin's read-only agent (agent_type `discipline:review-reader`). For every subagent
+(any agent_type) it also denies `discipline build approve`: approving a task that needs a person is a
+person's act, never an agent's. The main session passes through untouched. It denies the file-editing tools outright, and Bash
 commands that would change the repository: redirections into files, file-changing commands, git
 commands that change the working tree, history or refs, package installs, formatters and linters in
 fix mode, snapshot updates, and the review-loop commands that write its state.
@@ -59,6 +60,10 @@ BUILDER_BASH = [
      "changes the build or review loop's state, which the workflow does"),
 ]
 BUILD_ALLOWED = ("docs/",)
+# An approval of a task that needs a person (`discipline build approve`) is only ever a person's: denied to
+# every subagent, whatever its type, even where its command only mentions it (assumed: review-loop#3,
+# docs/assumptions/gate-speed.md#a84). The main session (no agent_type) is where a person runs it.
+APPROVE = r"\bdiscipline\s+build\s+approve\b"
 
 
 def task_file(start: Path) -> Path | None:
@@ -102,6 +107,14 @@ def builder_reason(event: dict) -> str | None:
 
 def decide(event: dict) -> dict | None:
     """The hook output for an event, or None to allow."""
+    if event.get("agent_type") and event.get("tool_name") == "Bash" \
+            and re.search(APPROVE, (event.get("tool_input") or {}).get("command") or ""):
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "an approval of a task that needs a person is a person's own, never an "
+                                        "agent's (discipline build approve). Leave the task waiting and report it.",
+        }}
     if event.get("agent_type") in BUILDERS:
         reason = builder_reason(event)
         if reason is None:

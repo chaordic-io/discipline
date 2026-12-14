@@ -201,6 +201,15 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
   it from the records (it runs nothing and reads only what `discipline gate` recorded: run `discipline
   gate` first, not the gate command by hand), and `--none "<reason>"` gives the reason when nothing
   ran. Never write a check that didn't run.
+- **Units that always need a person** (`"human": true` in `.claude/review/units.json`; the project
+  chooses them, typically billing, user data, security, logging in, credentials): a task that changes
+  one is built, verified and reviewed as usual, then waits as `approval` in `discipline tasks list`
+  until a person approves it (`discipline build approve <task> [--by <name>]`). The approval holds for
+  the code of the whole working tree, not only the task's: any code change after it, even in another
+  task's files, needs approving again (records under `docs/`, `.agents/` and `.claude/review/` may
+  change). `discipline build commit` refuses it until then, and commits it with an `Approved-by:`
+  trailer. The build loop goes on with other tasks meanwhile; the tasks depending on it wait. Never
+  approve on a person's behalf: the plugin's guard denies `discipline build approve` to every subagent.
 - **Waiting on people** is rare: a blocking assumption holds back the task it names, and the tasks whose
   paths cover the unit a blocking review question is about, until it is settled (the bar is in "Deciding,
   assuming, asking"). `discipline tasks set <id> blocked --reason "..."` is for anything else outside

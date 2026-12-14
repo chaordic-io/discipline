@@ -42,12 +42,21 @@ the proposal is the approval: only tasks of proposals that are `accepted` or `bu
                  working tree `tasks built` verified, so `build commit` knows which new files are the task's;
                  batch: the other tasks of a batch `build reopen` put back to building, whose paths
                  `tasks built --strict` then allows, as they were built and repaired together)
+    approved, approved-by, approved-tree: written by `discipline build approve` for a task that changed a
+                 unit that always needs a person (`"human": true` in units.json): when, who, and the
+                 working tree approved
 
 Done is not a status: a built task is done when every lens of every unit it changed has been reviewed
 since it was built (`.claude/review/ledger.jsonl`). A dependency must be done, not only built, before
 the tasks that depend on it start, so the review loop's fixes never land under work built on top. An open
 review question in a task's units holds it back (it shows as waiting); assumptions don't: they are built
 and listed in docs/assumptions/ for people to confirm or change (`discipline assumptions`).
+
+A unit may always need a person (`"human": true` in .claude/review/units.json: billing, user data,
+security, logging in, credentials; docs/proposals/gate-speed.md §3.8). A built task whose recorded units
+include one is verified and reviewed as usual, but then waits for a person's approval (state `approval`)
+until it is approved for the code as it is (`discipline build approve`) or committed: the tasks that depend
+on it wait meanwhile, and so do the tasks whose paths overlap its own, so its uncommitted work stays its own.
 """
 from __future__ import annotations
 
@@ -142,6 +151,9 @@ class Task:
     built_tree: str = ""  # the snapshot tree `built` verified: new files in it (and not in `base`) are the task's
     alone: bool = False   # committed in a batch of its own (`build.batch`)
     batch: list[str] = field(default_factory=list)  # the batch-mates `build reopen` recorded
+    approved: str = ""       # when a person approved its commit (`build approve`), for a unit that needs one
+    approved_by: str = ""    # who approved it
+    approved_tree: str = ""  # the working tree approved: once its code changes, it needs approving again
     error: str = ""
 
     @property
@@ -174,7 +186,9 @@ def load(path: Path) -> Task:
                 lst("depends-on"), _one(meta, "exclusive").lower() in ("yes", "true"), lst("spec"), lst("acceptance"),
                 _one(meta, "tracker"), _one(meta, "started"), _one(meta, "base"), _one(meta, "built"), lst("units"),
                 _one(meta, "blocked-by"), _one(meta, "from"), built_tree=_one(meta, "built-tree"),
-                alone=_one(meta, "alone").lower() in ("yes", "true"), batch=lst("batch"))
+                alone=_one(meta, "alone").lower() in ("yes", "true"), batch=lst("batch"),
+                approved=_one(meta, "approved"), approved_by=_one(meta, "approved-by"),
+                approved_tree=_one(meta, "approved-tree"))
 
 
 def all_tasks(directory: Path | None = None) -> list[Task]:
@@ -311,8 +325,103 @@ def is_done(t: Task, rows: list[dict] | None = None) -> bool:
 
 
 def state(t: Task, rows: list[dict] | None = None) -> str:
-    """The status, with `built` split into `built` (review pending) and `done`."""
-    return "done" if is_done(t, rows) else t.status
+    """The status, with `built` split into `built` (review pending), `approval` (reviewed, waiting for a
+    person's approval: `approval_of`) and `done`."""
+    if is_done(t, rows):
+        return "approval" if approval_of(t)[0] == "approval" else "done"
+    return t.status
+
+
+# ---------------------------------------------------------------- units that always need a person
+
+# The front matter `discipline build approve` writes, cleared when the task is built again.
+NO_APPROVAL = {"approved": "", "approved-by": "", "approved-tree": ""}
+# How many commits back `committed_build` looks for the commit of a task's build.
+COMMITS_SEEN = 500
+
+
+def _marked(config: dict | None) -> set[str]:
+    units = (config or {}).get("units")
+    return {u["id"] for u in units if isinstance(u, dict) and isinstance(u.get("id"), str) and u.get("human") is True} \
+        if isinstance(units, list) else set()
+
+
+def human_units(base: str = "") -> set[str]:
+    """The units that always need a person before an agent commits a change to them (`"human": true` in
+    .claude/review/units.json; docs/proposals/gate-speed.md §3.8): marked now, or in units.json as the tree
+    `base` has it (the tree a task started from), so a task can't take the mark off its own change (the
+    checks come from before the change)."""
+    return _marked(review.UNITS) | (_marked(review.json_at(base, UNITS_REL)) if base else set())
+
+
+def needs_person(t: Task) -> list[str]:
+    """The units among the task's recorded units (`tasks built`) that always need a person."""
+    return sorted(set(t.units) & human_units(t.base))
+
+
+@lru_cache(maxsize=1)
+def _task_commits() -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """(commit, the task ids of its `Task:` trailers) for the newest `COMMITS_SEEN` commits; () before the
+    first commit."""
+    r = subprocess.run(["git", "log", f"-{COMMITS_SEEN}", "--format=%H%x1f%(trailers:key=Task,valueonly,separator=%x2C)%x1e"],
+                       cwd=review.ROOT, capture_output=True, text=True)
+    if r.returncode != 0:
+        return ()
+    out = []
+    for rec in r.stdout.split("\x1e"):
+        sha, _, ids = rec.strip().partition("\x1f")
+        if sha:
+            out.append((sha, tuple(norm_id(x) for x in ids.split(",") if x.strip())))
+    return tuple(out)
+
+
+def committed_build(t: Task) -> bool:
+    """Whether this build of the task is committed: a commit names it in a `Task:` trailer and holds its
+    task file with the same `built` stamp (an earlier build's commit, or a commit that only took the task
+    file along with another task's work, doesn't count)."""
+    if not t.built:
+        return False
+    for sha, ids in _task_commits():
+        if t.id in ids:
+            text = review.read_at(sha, t.rel())
+            if text is not None and str(frontmatter.read(text).get("built") or "") == t.built:
+                return True
+    return False
+
+
+@lru_cache(maxsize=1)
+def code_now() -> str:
+    """The code of the working tree as one hash (`gate.code_tree`: the records left out), once a command."""
+    from .gate import code_tree  # noqa: PLC0415 -- gate imports this module
+    return code_tree(review.snapshot_tree())
+
+
+def approval_current(t: Task) -> bool:
+    """Whether a person approved the task for the code as it is now: the code of the tree they approved
+    (`approved-tree`) is the code of the working tree. Records (docs/, .agents/, .claude/review/) may change."""
+    from .gate import code_tree  # noqa: PLC0415 -- gate imports this module
+    return bool(t.approved and t.approved_tree and review.tree_exists(t.approved_tree)
+                and code_tree(t.approved_tree) == code_now())
+
+
+def approval_of(t: Task) -> tuple[str, list[str]]:
+    """Whether a built task waits for a person before an agent may commit it, and for which units:
+    ("", []) when it doesn't (not built, no unit that needs a person, or this build is committed);
+    ("approval", units) until a person approves it for the code as it is (`discipline build approve`);
+    ("approved", units) once they have, until it is committed."""
+    if t.status != "built" or not t.built:
+        return "", []
+    units = needs_person(t)
+    if not units or committed_build(t):
+        return "", []
+    return ("approved" if approval_current(t) else "approval"), units
+
+
+def approval_note(t: Task, units: list[str]) -> str:
+    """Why a task waits for a person, for `tasks list`, the plan and the dependent tasks' reasons."""
+    again = " again: its code changed since it was approved" if t.approved else ""
+    return (f"waits for a person's approval of {', '.join(units)}{again} (`discipline build approve {t.id}`, "
+            f"then `discipline build commit {t.id}`)")
 
 
 def _prefix(path: str) -> str:
@@ -411,8 +520,11 @@ def why_waiting(t: Task, by_id: dict[str, Task], questions: dict[str, int], appr
             return f"depends on {d}, which doesn't exist"
         if dep.status == "dropped":
             return f"depends on {d}, which was dropped"
-        dep_done = done[d] if done is not None and d in done else is_done(dep)
+        waits, units = approval_of(dep) if dep.status == "built" else ("", [])
+        dep_done = done[d] if done is not None and d in done else is_done(dep) and waits != "approval"
         if not dep_done:
+            if waits == "approval" and is_done(dep):
+                return f"depends on {d}, which {approval_note(dep, units)}"
             return f"depends on {d} ({dep.status}{', review pending' if dep.status == 'built' else ''})"
     asked = {u: n for u, n in questions.items() if u in units_of(t.owns)}
     if asked:
@@ -441,9 +553,16 @@ def plan(max_tasks: int = 1, tasks: list[Task] | None = None, batch: list[str] |
     blocking = blocking_assumptions()
     rows = ledger_rows()  # once: the ledger only grows, and this runs at every session start
     pending = {t.id: unreviewed(t, rows) for t in tasks if t.status == "built"}
-    done = {t.id: t.status == "built" and bool(t.built) and not pending.get(t.id) for t in tasks}
-    in_batch = {tid: True for tid in batch if tid in by_id and by_id[tid].status == "built"}
-    after = {**done, **in_batch}  # for dependencies: the open batch's tasks count as done
+    reviewed = {t.id: t.status == "built" and bool(t.built) and not pending.get(t.id) for t in tasks}
+    # Built tasks that wait for a person (`approval_of`): not done for the tasks depending on them until
+    # approved, and their paths stay claimed until they are committed, so nobody builds over their work.
+    approvals = {t.id: a for t in tasks if t.status == "built" and (a := approval_of(t))[0]}
+    claimed += [(tid, by_id[tid].owns) for tid in approvals]
+    done = {tid: ok and approvals.get(tid, ("",))[0] != "approval" for tid, ok in reviewed.items()}
+    # For dependencies the open batch's tasks count as done, except one that needs a person: its work may
+    # never be committed as it is, so nothing is built on it before it is approved.
+    in_batch = {tid: True for tid in batch if tid in by_id and by_id[tid].status == "built" and not needs_person(by_id[tid])}
+    after = {**done, **in_batch}
     for t in tasks:
         if t.status != "ready" or t.error:
             continue
@@ -477,7 +596,13 @@ def plan(max_tasks: int = 1, tasks: list[Task] | None = None, batch: list[str] |
         "selected": selected,
         "waiting": waiting,
         "building": [{"id": t.id, "title": t.title, "owns": t.owns} for t in building],
-        "reviewPending": [{"id": t.id, "pairs": pending[t.id]} for t in tasks if t.status == "built" and not done[t.id]],
+        "reviewPending": [{"id": t.id, "pairs": pending[t.id]} for t in tasks if t.status == "built" and not reviewed[t.id]],
+        # Reviewed, uncommitted, and needing a person: waiting for their approval, or approved and ready to commit.
+        "approval": [{"id": tid, "title": by_id[tid].title, "units": by_id[tid].units, "approval": units,
+                      "approved": st == "approved",
+                      "approvedBy": by_id[tid].approved_by if st == "approved" else "",
+                      **({} if st == "approved" else {"reason": approval_note(by_id[tid], units)})}
+                     for tid, (st, units) in approvals.items() if reviewed[tid]],
         "blocked": [{"id": t.id, "title": t.title, "reason": t.blocked_by} for t in tasks if t.status == "blocked"],
         "done": sum(done.values()),
         "assumptions": assumptions.summary(),
@@ -529,8 +654,13 @@ def problems(tasks: list[Task] | None = None) -> tuple[list[str], list[str]]:
     blocked = [f"{t.id} ({t.blocked_by})" for t in tasks if t.status == "blocked" and t.blocked_by]
     if blocked:
         warns.append(f"blocked tasks waiting for a person: {', '.join(blocked)}")
-    groups: dict[str, list[Task]] = {}
     rows = ledger_rows()
+    waiting = [f"{t.id} ({', '.join(units)})" for t in tasks if not t.error and t.status == "built" and is_done(t, rows)
+               and (a := approval_of(t))[0] == "approval" and (units := a[1])]
+    if waiting:
+        warns.append(f"built tasks waiting for a person's approval before they are committed: {', '.join(waiting)} "
+                     "(`discipline build approve <task>`)")
+    groups: dict[str, list[Task]] = {}
     for t in tasks:
         if t.proposal and not t.error:
             groups.setdefault(t.proposal, []).append(t)
@@ -539,7 +669,7 @@ def problems(tasks: list[Task] | None = None) -> tuple[list[str], list[str]]:
         active = [t for t in group if t.status != "dropped"]
         if any(t.status in ("building", "built") for t in group) and status in ("proposal", "dropped"):
             warns.append(f"{prop} is `{status}` but tasks of it are being built")
-        if active and all(is_done(t, rows) for t in active) and status in APPROVED:
+        if active and all(state(t, rows) == "done" for t in active) and status in APPROVED:
             warns.append(f"{prop}: every task is done; set its status to `built`")
     return errs, warns
 
@@ -610,9 +740,10 @@ def start(tid: str, batch: list[str] | tuple[str, ...] = ()) -> Task:
         raise TaskError(f"{tid} is {t.status}, not ready")
     tasks = all_tasks()
     by_id = {x.id: x for x in tasks}
-    in_batch = {d: True for d in batch if d in by_id and by_id[d].status == "built"}
+    in_batch = {d: True for d in batch if d in by_id and by_id[d].status == "built" and not needs_person(by_id[d])}
     reason = why_waiting(t, by_id, question_units(), approved(t, proposal_status(t)), done=in_batch or None)
-    others = [(x.id, x.owns) for x in tasks if x.status == "building"] + other_branches()
+    others = ([(x.id, x.owns) for x in tasks if x.status == "building" or (x.status == "built" and approval_of(x)[0])]
+              + other_branches())
     clash = next((who for who, owns in others if overlaps(t.owns, owns)), None)
     if clash and not reason:
         reason = f"its paths overlap those of {clash}"
@@ -624,7 +755,7 @@ def start(tid: str, batch: list[str] | tuple[str, ...] = ()) -> Task:
     base = review.snapshot_tree()
     review.pin_trees({base})
     write(t, status="building", started=now_stamp(), base=base, built="", **{"built-tree": ""}, units=[], **{"blocked-by": ""},
-          **({"batch": []} if t.batch else {}))
+          **({"batch": []} if t.batch else {}), **(NO_APPROVAL if t.approved or t.approved_tree else {}))
     # The proposal is being built now: change only its status line, keeping its comments.
     prop = review.ROOT / t.proposal
     text = prop.read_text(encoding="utf-8")
@@ -753,8 +884,12 @@ def smoke_problems(project_settings: dict) -> list[str]:
     elif command is None and value and not out:
         # Settings with no command would turn the smoke run off without a word: `{"command": ""}` says so.
         # (A misspelt key is reported as unknown above, which already names the problem.)
-        out.append(f"`smoke` {where} has {', '.join(f'`{k}`' for k in sorted(value))} but no `command`, so no smoke "
-                   "command runs; give the command, or `{\"command\": \"\"}` (or no `smoke`) for none")
+        # An explicit null `command` is named as such, not listed among the keys it has (review open#1).
+        others = sorted(k for k in value if k != "command")
+        null = "`smoke.command` is null" if "command" in value else ""
+        what = (f"`smoke` {where} has {', '.join(f'`{k}`' for k in others)} but no `command`{f' ({null})' if null else ''}"
+                if others else f"`smoke.command` {where} is null")
+        out.append(f"{what}, so no smoke command runs; give the command, or `{{\"command\": \"\"}}` (or no `smoke`) for none")
     if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0):
         out.append(f"`smoke.timeout` {where} must be a positive number of seconds, not {json.dumps(timeout)}")
     return out
@@ -1125,7 +1260,8 @@ def built(tid: str, strict: bool = False, no_tests: str = "", gate: bool = True,
                 smoke = run_smoke([t.id], "verify", now)
             if smoke and not smoke.passed:
                 raise TaskError(f"{tid} isn't built yet: {smoke.failure()}")
-    fields = {"status": "built", "built": now_stamp(), "built-tree": now, "units": units}
+    fields = {"status": "built", "built": now_stamp(), "built-tree": now, "units": units,
+              **(NO_APPROVAL if t.approved or t.approved_tree else {})}  # a new build needs approving anew
     if now:
         review.pin_trees({now})
     if no_tests.strip():
@@ -1148,10 +1284,14 @@ def set_status(tid: str, status: str, reason: str = "") -> Task:
 
 def as_json(t: Task, rows: list[dict] | None = None) -> dict:
     rows = ledger_rows() if rows is None else rows
+    approval = approval_of(t)
     return {"id": t.id, "title": t.title, "file": t.rel(), "proposal": t.proposal, "status": t.status, "state": state(t, rows),
             "owns": t.owns, "dependsOn": t.depends_on, "exclusive": t.exclusive, "alone": t.alone, "spec": t.spec,
             "acceptance": t.acceptance, "tracker": t.tracker, "started": t.started, "built": t.built,
-            "units": t.units, "blockedBy": t.blocked_by, "reviewPending": unreviewed(t, rows) if t.status == "built" else []}
+            "units": t.units, "blockedBy": t.blocked_by, "reviewPending": unreviewed(t, rows) if t.status == "built" else [],
+            # The units that need a person before an agent commits it ([] when none, or once committed),
+            # and who approved it for the code as it is ("" while it waits).
+            "approval": approval[1], "approvedBy": t.approved_by if approval[0] == "approved" else ""}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1200,11 +1340,17 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps([as_json(t, rows) for t in tasks], indent=1))
                 return 0
             rows = ledger_rows()
+            states = {t.id: state(t, rows) for t in tasks}
             for t in tasks:
+                waits, units = approval_of(t) if t.status == "built" else ("", [])
                 note = (f"  blocked: {t.blocked_by}" if t.status == "blocked" else
                         f"  review pending: {len(unreviewed(t, rows))} pairs" if t.status == "built" and not is_done(t, rows) else "")
-                print(f"{t.id:<28} {state(t, rows):<9} {t.title}  [{', '.join(t.owns) or 'owns nothing yet'}]{note}")
-            print(f"{len(tasks)} tasks, {sum(1 for t in tasks if is_done(t, rows))} done")
+                if waits == "approval":
+                    note += f"  {approval_note(t, units)}"
+                elif waits == "approved":
+                    note += f"  approved by {t.approved_by or 'a person'}, not committed yet"
+                print(f"{t.id:<28} {states[t.id]:<9} {t.title}  [{', '.join(t.owns) or 'owns nothing yet'}]{note}")
+            print(f"{len(tasks)} tasks, {sum(1 for s in states.values() if s == 'done')} done")
         elif a.cmd == "plan":
             print(json.dumps(plan(max(1, a.max))))
         elif a.cmd == "start":

@@ -1134,5 +1134,247 @@ class PushTest(unittest.TestCase):
         self.assertEqual(self.head(), local)
 
 
+class HumanUnitTest(unittest.TestCase):
+    """docs/proposals/gate-speed.md §3.8 (build step 13): a unit marked `"human": true` in units.json; a
+    task that changed it is built, verified and reviewed as usual, but only committed once a person has
+    approved it for the code as it is, with an `Approved-by:` trailer. Real git repositories."""
+
+    def setUp(self):
+        self.repo = r = TaskRepo()
+        units = json.loads((r.root / ".claude/review/units.json").read_text())
+        units["units"][0]["human"] = True  # billing
+        r.write(".claude/review/units.json", json.dumps(units))
+        r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/", "tests/billing/")
+        r.ok("tasks", "new", "Pages", "--proposal", "invoicing", "--owns", "src/pages/", "tests/pages/")
+        r.ok("tasks", "new", "Reports", "--proposal", "invoicing", "--owns", "src/reports/", "--depends-on", "invoicing/01")
+        r.commit("billing needs a person; tasks")
+
+    def tearDown(self):
+        self.repo.close()
+
+    NUMBERS = "docs/tasks/invoicing/01-numbers.md"
+
+    def build_numbers(self) -> None:
+        """invoicing/01 built and reviewed: a new file and a change to one HEAD has, in the billing unit."""
+        r = self.repo
+        r.ok("tasks", "start", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("src/billing/invoice.py", "total = 1\n")
+        r.write("tests/billing/test_numbers.py", "def test(): pass\n")
+        r.ok("tasks", "built", "invoicing/01", "--strict")
+        r.review_all("billing")
+
+    def plan(self) -> dict:
+        return json.loads(self.repo.ok("build", "plan", "--max", "3"))
+
+    def trailers(self, key: str) -> list[str]:
+        return [x for x in self.repo.git("log", "-1", f"--format=%(trailers:key={key},valueonly)").splitlines() if x]
+
+    def test_refused_without_approval_and_committed_with_it(self):
+        r = self.repo
+        self.build_numbers()
+        listed = json.loads(r.ok("tasks", "list", "--json"))[0]
+        self.assertEqual((listed["state"], listed["approval"], listed["approvedBy"]), ("approval", ["billing"], ""))
+        text = r.ok("tasks", "list")
+        self.assertIn("invoicing/01                 approval", text)
+        self.assertIn("waits for a person's approval of billing (`discipline build approve invoicing/01`", text)
+        self.assertIn("3 tasks, 0 done", text)
+        plan = self.plan()
+        self.assertEqual([(a["id"], a["approval"], a["approved"]) for a in plan["approval"]], [("invoicing/01", ["billing"], False)])
+        self.assertEqual(plan["reviewPending"], [])
+        # The task depending on it waits; the one beside it doesn't.
+        self.assertEqual([t["id"] for t in plan["selected"]], ["invoicing/02"])
+        self.assertIn("depends on invoicing/01, which waits for a person's approval of billing", plan["waiting"][0]["reason"])
+        self.assertIn("built tasks waiting for a person's approval before they are committed: invoicing/01 (billing)",
+                      r.run("check").stdout)
+
+        out = r.run("build", "commit", "invoicing/01", "--reviewed")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("nothing committed: waiting for a person: invoicing/01 changes billing", out.stderr)
+        self.assertEqual(r.git("log", "-1", "--format=%s").strip(), "billing needs a person; tasks")
+
+        r.git("config", "user.name", "Pat Person")
+        self.assertIn("approved invoicing/01 for billing, by Pat Person", r.ok("build", "approve", "invoicing/01"))
+        meta = r.meta(self.NUMBERS)
+        self.assertEqual(meta["approved-by"], "Pat Person")
+        self.assertTrue(meta["approved"] and meta["approved-tree"])
+        self.assertEqual(r.git("rev-parse", f"refs/review/trees/{meta['approved-tree']}^{{tree}}").strip(), meta["approved-tree"])
+        self.assertEqual(json.loads(r.ok("tasks", "list", "--json"))[0]["approvedBy"], "Pat Person")
+        self.assertEqual(self.plan()["approval"][0]["approved"], True)
+        self.assertEqual([t["id"] for t in self.plan()["selected"]], ["invoicing/02", "invoicing/03"])  # approved: done
+
+        r.ok("build", "commit", "invoicing/01", "--reviewed")
+        self.assertEqual(self.trailers("Approved-by"), ["Pat Person"])
+        self.assertEqual(self.trailers("Task"), ["invoicing/01"])
+        self.assertIn("src/billing/numbers.py", r.git("show", "--name-only", "--format=", "HEAD"))
+        listed = json.loads(r.ok("tasks", "list", "--json"))[0]
+        self.assertEqual((listed["state"], listed["approval"]), ("done", []))  # committed: nothing waits
+        self.assertEqual(self.plan()["approval"], [])
+        self.assertNotIn("waiting for a person's approval", r.run("check").stdout)
+
+    def test_a_tree_changed_after_approval_needs_approving_again(self):
+        r = self.repo
+        self.build_numbers()
+        r.ok("build", "approve", "invoicing/01", "--by", "Pat")
+        r.write("docs/notes.md", "records may change\n")  # not code: the approval stands
+        self.assertEqual(self.plan()["approval"][0]["approved"], True)
+        r.write("src/billing/numbers.py", "seq = 2\n")  # the review's fixer, or anyone, changes the code
+        self.assertEqual(json.loads(r.ok("tasks", "list", "--json"))[0]["state"], "approval")
+        self.assertIn("approval of billing again: its code changed since it was approved", self.plan()["approval"][0]["reason"])
+        out = r.run("build", "commit", "invoicing/01")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("invoicing/01 changes billing, which needs a person's approval before an agent commits it "
+                      "(changed since Pat approved it", out.stderr)
+        r.ok("build", "approve", "invoicing/01", "--by", "Sam")
+        r.ok("build", "commit", "invoicing/01")
+        self.assertEqual(self.trailers("Approved-by"), ["Sam"])
+
+    def test_other_tasks_are_committed_while_it_waits_and_its_work_stays_out_and_in_the_tree(self):
+        r = self.repo
+        self.build_numbers()
+        r.ok("tasks", "start", "invoicing/02")
+        r.write("src/pages/home.py", "home = 1\n")
+        r.write("tests/pages/test_home.py", "def test(): pass\n")
+        r.ok("tasks", "built", "invoicing/02", "--strict")
+        # The commit's gate judges exactly what is committed: here it fails if the waiting task's work is in it.
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project["gate"] = "test ! -e src/billing/numbers.py && grep -q 'total = 0' src/billing/invoice.py"
+        r.write(".claude/review/project.json", json.dumps(project))
+        r.ok("build", "commit", "invoicing/02")
+        committed = r.git("show", "--name-only", "--format=", "HEAD").split()
+        self.assertIn("src/pages/home.py", committed)
+        self.assertFalse([f for f in committed if f.startswith(("src/billing/", "tests/billing/"))], committed)
+        self.assertEqual(self.trailers("Approved-by"), [])
+        # Its work is back in the tree as it was, uncommitted, and nothing of it is staged.
+        self.assertEqual((r.root / "src/billing/numbers.py").read_text(), "seq = 1\n")
+        self.assertEqual((r.root / "src/billing/invoice.py").read_text(), "total = 1\n")
+        self.assertEqual(r.git("diff", "--cached", "--name-only"), "")
+        self.assertFalse((r.root / ".claude/build/aside.json").exists())
+        self.assertEqual(json.loads(r.ok("tasks", "list", "--json"))[0]["state"], "approval")
+        # Approved, it is committed on its own (the gate as it was).
+        project["gate"] = "true"
+        r.write(".claude/review/project.json", json.dumps(project))
+        r.ok("build", "approve", "invoicing/01")
+        r.ok("build", "commit", "invoicing/01")
+        self.assertIn("src/billing/numbers.py", r.git("show", "--name-only", "--format=", "HEAD"))
+        self.assertEqual(r.git("status", "--porcelain", "--", "src", "tests"), "")
+
+    def test_work_set_aside_by_an_interrupted_commit_comes_back(self):
+        r = self.repo
+        self.build_numbers()
+        r.ok("tasks", "start", "invoicing/02")
+        r.write("src/pages/home.py", "home = 1\n")
+        r.write("tests/pages/test_home.py", "def test(): pass\n")
+        r.ok("tasks", "built", "invoicing/02", "--strict")
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project["gate"] = "kill -9 $PPID"  # the commit dies while the waiting task's work is set aside
+        r.write(".claude/review/project.json", json.dumps(project))
+        self.assertNotEqual(r.run("build", "commit", "invoicing/02").returncode, 0)
+        self.assertFalse((r.root / "src/billing/numbers.py").exists())
+        self.assertTrue((r.root / ".claude/build/aside.json").exists())
+        r.ok("build", "cleanup")
+        self.assertEqual((r.root / "src/billing/numbers.py").read_text(), "seq = 1\n")
+        self.assertEqual((r.root / "src/billing/invoice.py").read_text(), "total = 1\n")
+        self.assertFalse((r.root / ".claude/build/aside.json").exists())
+
+    def test_a_set_aside_file_changed_after_an_interrupted_commit_is_kept(self):
+        """Regression (records#2): restoring after an interrupted commit overwrote a person's later edits."""
+        r = self.repo
+        self.build_numbers()
+        r.ok("tasks", "start", "invoicing/02")
+        r.write("src/pages/home.py", "home = 1\n")
+        r.write("tests/pages/test_home.py", "def test(): pass\n")
+        r.ok("tasks", "built", "invoicing/02", "--strict")
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project["gate"] = "kill -9 $PPID"
+        r.write(".claude/review/project.json", json.dumps(project))
+        self.assertNotEqual(r.run("build", "commit", "invoicing/02").returncode, 0)
+        r.write("src/billing/numbers.py", "seq = 'mine'\n")  # a person rewrites a file that was set aside
+        out = r.run("build", "cleanup")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual((r.root / "src/billing/numbers.py").read_text(), "seq = 'mine'\n")
+        self.assertIn("not put back, changed since a commit set them aside: src/billing/numbers.py", out.stderr)
+        self.assertEqual((r.root / "src/billing/invoice.py").read_text(), "total = 1\n")  # unchanged: put back
+        self.assertFalse((r.root / ".claude/build/aside.json").exists())
+
+    def test_the_paths_of_a_waiting_task_stay_claimed(self):
+        """Review finding records#3 (assumption gate-speed#a82): no task over a waiting task's paths starts."""
+        r = self.repo
+        r.ok("tasks", "new", "Totals", "--proposal", "invoicing", "--owns", "src/billing/totals.py")
+        r.commit("a task over billing")
+        self.build_numbers()
+        plan = self.plan()
+        self.assertNotIn("invoicing/04", [t["id"] for t in plan["selected"]])
+        self.assertIn("its paths overlap those of invoicing/01", json.dumps(plan["waiting"]))
+        self.assertIn("invoicing/01", r.run("tasks", "start", "invoicing/04").stderr)
+        self.assertNotEqual(r.run("tasks", "start", "invoicing/04").returncode, 0)
+        r.ok("build", "approve", "invoicing/01", "--by", "Pat")
+        r.ok("build", "commit", "invoicing/01", "--reviewed")
+        r.ok("tasks", "start", "invoicing/04")
+
+    def test_a_waiting_task_in_the_open_batch_still_holds_its_dependents(self):
+        """Review finding records#3: a task that needs a person is not done because its batch is open."""
+        self.build_numbers()
+        plan = json.loads(self.repo.ok("build", "plan", "--max", "3", "--batch", "invoicing/01"))
+        self.assertNotIn("invoicing/03", [t["id"] for t in plan["selected"]])
+        self.assertIn("waits for a person's approval", json.dumps(plan["waiting"]))
+
+    def test_a_commit_is_refused_when_a_waiting_tasks_base_tree_is_gone(self):
+        """Review finding records#3: its work can't be told apart from the commit's, so nothing is touched."""
+        r = self.repo
+        self.build_numbers()
+        r.ok("tasks", "start", "invoicing/02")
+        r.write("src/pages/home.py", "home = 1\n")
+        r.write("tests/pages/test_home.py", "def test(): pass\n")
+        r.ok("tasks", "built", "invoicing/02", "--strict")
+        base = r.meta(self.NUMBERS)["base"]
+        text = (r.root / self.NUMBERS).read_text()
+        self.assertIn(base, text)
+        r.write(self.NUMBERS, text.replace(base, "0" * 40))  # pruned: a tree the repository no longer has
+        status = r.git("status", "--porcelain")
+        out = r.run("build", "commit", "invoicing/02")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("invoicing/01 waits for a person, and the tree it started from is gone", out.stderr)
+        self.assertEqual(r.git("status", "--porcelain"), status)
+        self.assertEqual((r.root / "src/billing/numbers.py").read_text(), "seq = 1\n")
+
+    def test_approve_needs_a_built_task_in_a_unit_that_needs_a_person_and_a_name(self):
+        r = self.repo
+        self.assertIn("only a built task is approved", r.run("build", "approve", "invoicing/01", "--by", "Pat").stderr)
+        r.ok("tasks", "start", "invoicing/02")
+        r.write("src/pages/home.py", "home = 1\n")
+        r.ok("tasks", "built", "invoicing/02", "--no-tests", "fixture code")
+        self.assertIn("changed no unit that needs a person", r.run("build", "approve", "invoicing/02", "--by", "Pat").stderr)
+        self.build_numbers()
+        r.git("config", "user.name", "")
+        self.assertIn("say who approves it (--by <name>)", r.run("build", "approve", "invoicing/01").stderr)
+        r.ok("build", "approve", "invoicing/01", "--by", "  Pat   Person ")
+        self.assertEqual(r.meta(self.NUMBERS)["approved-by"], "Pat Person")
+
+    def test_the_mark_in_the_tree_the_task_started_from_counts(self):
+        """The checks come from before the change (§3.8, step 10): a task can't take the mark off its unit."""
+        r = self.repo
+        r.ok("tasks", "start", "invoicing/01")
+        units = json.loads((r.root / ".claude/review/units.json").read_text())
+        del units["units"][0]["human"]
+        r.write(".claude/review/units.json", json.dumps(units))
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.ok("tasks", "built", "invoicing/01", "--no-tests", "fixture code")
+        self.assertEqual(json.loads(r.ok("tasks", "list", "--json"))[0]["approval"], ["billing"])
+        self.assertIn("waiting for a person", r.run("build", "commit", "invoicing/01").stderr)
+
+    def test_a_new_build_needs_a_new_approval(self):
+        r = self.repo
+        self.build_numbers()
+        r.ok("build", "approve", "invoicing/01", "--by", "Pat")
+        tasks_file = r.root / self.NUMBERS
+        tasks_file.write_text(tasks_file.read_text().replace("status: built", "status: ready", 1))
+        r.ok("tasks", "start", "invoicing/01")
+        self.assertEqual(r.meta(self.NUMBERS)["approved-by"], "")
+        r.write("src/billing/numbers.py", "seq = 3\n")
+        r.ok("tasks", "built", "invoicing/01", "--no-tests", "fixture code")
+        self.assertIn("(not approved;", r.run("build", "commit", "invoicing/01").stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

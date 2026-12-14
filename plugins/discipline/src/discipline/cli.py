@@ -23,11 +23,12 @@
                                       the build steps of accepted proposals: what can be built next,
                                       and when a task is done (built, then reviewed); `built --strict`
                                       runs the project's smoke command (`smoke`) after the gate
-    discipline build plan|prepare|integrate|commit|stamp|push|repair|reopen|cleanup|record
+    discipline build plan|prepare|integrate|commit|approve|stamp|push|repair|reopen|cleanup|record
                                       the build loop's bookkeeping: what to build and when a batch
                                       closes, a builder's worktree and guard, bringing its work back,
                                       committing through the gate and the smoke command, if any,
-                                      with trailers (`Verified:` saying what ran), the
+                                      with trailers (`Verified:` saying what ran), a person's
+                                      approval of a task in a unit that always needs one, the
                                       `Verified:` line for a person's own commit, pushing the branch
                                       when agents push, repairing a batch whose gate fails
     discipline trace <ref>            how and why something was built: from a proposal, a task, an

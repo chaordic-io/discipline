@@ -7,7 +7,7 @@ export const meta = {
     { title: 'Build', detail: 'one builder per task, inside its paths; in parallel worktrees when concurrency > 1 and no batch is open' },
     { title: 'Verify', detail: 'bring the work back, then `discipline tasks built --strict` (with `--affected` in batches): acceptance tests, tests with code, the gate, then the smoke command when the project has one; one repair attempt' },
     { title: 'Review', detail: 'the review loop over the units the batch built, once' },
-    { title: 'Commit', detail: 'when agents commit: the full gate (and the smoke command, if any), then one commit with every task’s Task and Proposal trailers and a Verified line saying what ran; one repair over the batch when that gate fails; the branch pushed after it when agents push' },
+    { title: 'Commit', detail: 'when agents commit: the full gate (and the smoke command, if any), then one commit with every task’s Task and Proposal trailers and a Verified line saying what ran; one repair over the batch when that gate fails; the branch pushed after it when agents push. A task in a unit that always needs a person waits for their approval (`discipline build approve`), and the loop goes on with the other tasks' },
     { title: 'Record', detail: 'log the run in .claude/review/runs.jsonl (`discipline build record`)' },
   ],
 }
@@ -62,6 +62,13 @@ export const meta = {
 //   live review run holds (`reviewing`) is left to that run; a stop in that round names it (`reviewHeld` in
 //   the result). With the review off (`review: false`) they are
 //   left as they are.
+// - Units that always need a person (`"human": true` in units.json, docs/proposals/gate-speed.md §3.8): a
+//   task whose recorded units include one (`approval` in `tasks built --json` and in the plan) is built,
+//   verified and reviewed as usual, but not committed: the loop logs that it waits for a person's approval
+//   (`discipline build approve <task>`) and goes on with the other tasks, never stopping for it; the tasks
+//   depending on it wait (the plan holds them back), and `build commit` sets its work aside while it commits
+//   the others. Once approved, the plan lists it in `approval` with `approved`, and the loop commits it
+//   (already reviewed) before building anything new, with the `Approved-by:` trailer `build commit` writes.
 // - A builder that reports it didn't finish gets the repair attempt with its own problems as the brief.
 // - A failure stops the loop rather than being worked around: a task that can't be verified after one
 //   repair stays `building`, for a person or the next session, and the result says why.
@@ -103,6 +110,7 @@ const PLAN = {
     waiting: { type: 'array', items: { type: 'object' } },
     blocked: { type: 'array', items: { type: 'object' } },
     reviewPending: { type: 'array', items: { type: 'object' } },
+    approval: { type: 'array', items: { type: 'object' }, description: 'reviewed tasks in units that need a person: id, approval (the units), approved, and what a commit needs (file, proposal, owns, units, brief)' },
     done: { type: 'number' },
     assumptions: { type: 'object', description: 'counts: open, blocking, answered, discuss, unclear' },
     settings: { type: 'object', description: 'build {concurrency, maxTasks, batch}, commits {by, push, pushDefault, granularity}, gate, affectedGate, smoke, fixGate, targetedChecks' },
@@ -243,6 +251,23 @@ let openLines = 0
 let limits = { tasks: 1, lines: null } // build.batch as the plan gives it: one task without an affectedGate
 let settings = {}
 const ids = (batch) => batch.map((t) => t.id).join(' ')
+// Tasks waiting for a person's approval (units that need one): logged once each, named in the result, and
+// never a reason to stop. `approvalTried`: approved tasks this run tried to commit, never tried twice.
+const awaiting = new Set()
+const approvalTried = new Set()
+// Approved tasks held out of a commit for a recheck after their review (`closeBatch`): a later round's plan
+// commits them (`approvedNow`) or notes them as waiting again (`noteApproval`); whatever is left when the
+// run ends is built, reviewed, approved and uncommitted, and the result names it (`approvedUncommitted`).
+const recheckPending = new Set()
+const needsApproval = (t) => Array.isArray(t.approval) && t.approval.length > 0 && !t.approved
+const noteApproval = (waiting) => {
+  for (const t of waiting) {
+    recheckPending.delete(t.id)
+    if (awaiting.has(t.id)) continue
+    awaiting.add(t.id)
+    log(`${t.id} changes ${t.approval.join(', ')}, which needs a person's approval before it is committed: it waits (\`discipline build approve ${t.id}\`, then \`discipline build commit ${t.id}\` or the next build-loop run); building on with the other tasks`)
+  }
+}
 
 // The review loop over the units a batch built; true when it reviewed them all.
 const reviewUnits = async (units) => {
@@ -295,39 +320,65 @@ const repairBatch = async (round, batch, units, command, failed) => {
 // `unverified`: tasks whose integrated changes failed verification, which a commit would take in too.
 // `quota`: the usage limit is reached, so the review (under the same usage guard) would stop at once:
 // nothing is reviewed or committed, and the batch is reported as uncommitted.
-const closeBatch = async (round, why, unverified = [], quota = false) => {
-  const batch = open
+// `approvedOnly`: a batch of tasks a person approved, reviewed already: committed without another review.
+// A task that needs a person's approval is reviewed with the batch, then left out of the commit (it waits,
+// `noteApproval`); the others are committed. An approved one is committed by a later round (`approvedNow`).
+// A batch of approved tasks whose commit gate fails is not repaired: a person fixes it.
+const closeBatch = async (round, why, unverified = [], quota = false, approvedOnly = false) => {
+  const all = open
   open = []
   openLines = 0
-  if (!batch.length) return
-  if (batch.length > 1 || limits.tasks > 1) log(`the batch of ${batch.map((t) => t.id).join(', ')} closes: ${why}`)
+  if (!all.length) return
+  if (all.length > 1 || limits.tasks > 1) log(`the batch of ${all.map((t) => t.id).join(', ')} closes: ${why}`)
   const agentsCommit = settings.commits && settings.commits.by === 'agent'
   if (quota) {
     // Assumed (review-loop#3, docs/assumptions/gate-speed.md): the batch is left verified, unreviewed and
     // uncommitted at a usage stop, rather than reviewed past the limit.
-    log(`not reviewed or committed: the usage limit is reached; review and commit ${ids(batch)} before building on`)
-    if (agentsCommit) results.uncommitted = batch.map((t) => t.id)
-    stopped = stopped || `usage limit reached: ${batch.map((t) => t.id).join(', ')} verified, not reviewed or committed`
+    log(`not reviewed or committed: the usage limit is reached; review and commit ${ids(all)} before building on`)
+    if (agentsCommit) results.uncommitted = all.map((t) => t.id)
+    stopped = stopped || `usage limit reached: ${all.map((t) => t.id).join(', ')} verified, not reviewed or committed`
     return
   }
-  const units = [...new Set(batch.flatMap((t) => t.units || []))]
-  const reviewed = doReview ? await reviewUnits(units) : false
+  const units = [...new Set(all.flatMap((t) => t.units || []))]
+  const reviewed = !doReview ? false : approvedOnly ? true : await reviewUnits(units)
   if (agentsCommit && unverified.length) {
     log(`not committed: ${unverified.join(', ')} failed verification with its changes in the tree, and a commit would take them in too`)
-    results.uncommitted = batch.map((t) => t.id)
+    results.uncommitted = all.map((t) => t.id)
     return
   }
   if (doReview && !reviewed) {
     // Its work stays in the tree: the next task's commit would take it in unreviewed, so the loop stops.
-    if (agentsCommit) results.uncommitted = batch.map((t) => t.id)
-    stopped = stopped || `the review of ${batch.map((t) => t.id).join(', ')} did not complete; nothing committed`
+    if (agentsCommit) results.uncommitted = all.map((t) => t.id)
+    stopped = stopped || `the review of ${all.map((t) => t.id).join(', ')} did not complete; nothing committed`
     return
   }
-  if (!agentsCommit) return
+  // Reviewed: a task that needs a person's approval waits for it, uncommitted; the others go on. Just
+  // reviewed (not `approvedOnly`), a task the plan listed as approved waits too: its `approved` predates the
+  // review, whose fixes may have voided it (gate-speed#a79, a80); the next plan says whether it still holds,
+  // and commits it then.
+  const reviewedNow = doReview && !approvedOnly
+  const hasApproval = (t) => Array.isArray(t.approval) && t.approval.length > 0
+  const waits = (t) => needsApproval(t) || (reviewedNow && hasApproval(t))
+  noteApproval(all.filter(needsApproval))
+  const recheck = all.filter((t) => reviewedNow && hasApproval(t) && !needsApproval(t))
+  if (agentsCommit) recheck.forEach((t) => recheckPending.add(t.id))
+  if (recheck.length) log(`${ids(recheck)} approved before ${recheck.length === 1 ? 'its' : 'their'} review: committed in a later round if the approval still holds after it`)
+  const batch = all.filter((t) => !waits(t))
+  if (!agentsCommit || !batch.length) return
   phase('Commit')
   const command = `${RP} build commit ${ids(batch)}${doReview ? ' --reviewed' : ''}`
   let c = await run('commit:' + round, 'Commit', command)
-  if (c && !c.ok && (String(c.output || '').includes(GATE_FAILS) || String(c.output || '').includes(SMOKE_FAILS))) {
+  const gateFailed = c && !c.ok && (String(c.output || '').includes(GATE_FAILS) || String(c.output || '').includes(SMOKE_FAILS))
+  if (gateFailed && approvedOnly) {
+    // Assumed (review-loop#2, docs/assumptions/gate-speed.md#a83): approved by a person, so no agent repairs it
+    // (a repair would change code a person must look at, and void the approval). It stays built, reviewed
+    // and approved; a person fixes it, or approves the fix.
+    const what = smokeFailed(c.output) ? 'the smoke command' : 'the full gate'
+    results.failures.push({ id: ids(batch).replace(/ /g, ','), why: `${what} fails at the commit of approved work, not repaired by an agent: ${String(c.output || '').slice(-400)}` })
+    stopped = stopped || `${what} fails for ${batch.map((t) => t.id).join(', ')}, which a person approved: nothing committed and nothing repaired; a person fixes it (and approves the fix), then commits`
+    return
+  }
+  if (gateFailed) {
     log(`${smokeFailed(c.output) ? 'the smoke command' : 'the full gate'} fails for ${batch.map((t) => t.id).join(', ')}: one repair over the batch`)
     c = await repairBatch(round, batch, units, command, c)
     if (c === null) { stopped = stopped || 'the review of the batch repair did not complete; nothing committed'; return }
@@ -341,6 +392,7 @@ const closeBatch = async (round, why, unverified = [], quota = false) => {
   }
   if (c && c.ok) {
     results.committed.push(...batch.map((t) => t.id))
+    batch.forEach((t) => awaiting.delete(t.id)) // approved and committed: nothing waits any more
     // New files the commit left out (someone else's) are named on this line: keep it in the run's log.
     const left = (c.output || '').split('\n').find((l) => l.startsWith('left out, '))
     if (left) { log(left.trim()); results.leftOut = (results.leftOut || []).concat(left.trim()) }
@@ -423,6 +475,20 @@ for (let round = 1; ; round++) {
     open = pending.map((t) => ({ owns: [], brief: '', title: t.id, file: '', ...t,
       units: Array.isArray(t.units) && t.units.length ? t.units : [...new Set((t.pairs || []).map((p) => String(p).split(':')[0]))] }))
     await closeBatch(round, 'built earlier, awaiting review')
+    if (stopped) break
+    continue
+  }
+  // Reviewed tasks that need a person (gate-speed.md §3.8): the ones still waiting are logged, and the loop
+  // builds on; the ones a person approved are committed (when agents commit) before anything new is built.
+  const approvals = !open.length ? (plan.approval || []).filter((t) => t && t.id) : []
+  noteApproval(approvals.filter(needsApproval))
+  const approvedNow = settings.commits && settings.commits.by === 'agent'
+    ? approvals.filter((t) => t.approved && !approvalTried.has(t.id)) : []
+  if (approvedNow.length) {
+    approvedNow.forEach((t) => { approvalTried.add(t.id); recheckPending.delete(t.id) }) // committed, or named in failures
+    log(`round ${round}: ${approvedNow.map((t) => `${t.id} (approved by ${t.approvedBy || 'a person'})`).join(', ')}: committing ${approvedNow.length === 1 ? 'it' : 'them'} before building anything new`)
+    open = approvedNow.map((t) => ({ owns: [], brief: '', title: t.id, file: '', ...t }))
+    await closeBatch(round, 'approved by a person', [], false, true)
     if (stopped) break
     continue
   }
@@ -519,7 +585,9 @@ for (let round = 1; ; round++) {
     }
     // The units `tasks built` recorded (what the task really changed, docs/ included), not the plan's guess.
     const rec = builtJson(check.output)
-    verified.push({ ...task, ...(rec && Array.isArray(rec.units) ? { units: rec.units } : {}), lines: (rec && Number(rec.lines)) || 0 })
+    // `approval`: the units of it that need a person before it is committed (`tasks built --json`).
+    verified.push({ ...task, ...(rec && Array.isArray(rec.units) ? { units: rec.units } : {}),
+      approval: rec && Array.isArray(rec.approval) ? rec.approval : [], lines: (rec && Number(rec.lines)) || 0 })
     results.built.push(task.id)
   }
 
@@ -538,6 +606,22 @@ if (heldThisRound.length) {
   results.reviewHeld = heldThisRound.map((t) => t.id)
   const awaits = heldThisRound.map((t) => `${t.id} awaits the review run on ${t.reviewing.join(', ')}`).join('; ')
   stopped = stopped ? `${stopped}; ${awaits}` : awaits
+}
+
+// Tasks waiting for a person's approval are built, reviewed and uncommitted: the result names them, and so
+// does the stop reason, so a run that ends with nothing left to build doesn't read as all work committed.
+if (awaiting.size) {
+  results.awaitingApproval = [...awaiting]
+  const waits = `${results.awaitingApproval.join(', ')} ${awaiting.size === 1 ? 'waits' : 'wait'} for a person's approval (\`discipline build approve <task>\`)`
+  stopped = stopped ? `${stopped}; ${waits}` : waits
+}
+
+// Approved tasks held back for a recheck after their review that no later round committed (the loop stopped
+// in the same round, or before the next plan said whether the approval still holds): named in the result.
+if (recheckPending.size) {
+  results.approvedUncommitted = [...recheckPending]
+  const held = `${results.approvedUncommitted.join(', ')} ${recheckPending.size === 1 ? 'was' : 'were'} approved before ${recheckPending.size === 1 ? 'its' : 'their'} review and ${recheckPending.size === 1 ? 'is' : 'are'} not committed: if the approval still holds, \`discipline build commit <task> --reviewed\` or the next build-loop run commits ${recheckPending.size === 1 ? 'it' : 'them'}`
+  stopped = stopped ? `${stopped}; ${held}` : held
 }
 
 // ---------------------------------------------------------------- Record

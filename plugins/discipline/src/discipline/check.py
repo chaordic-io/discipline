@@ -4,7 +4,9 @@ Run by every project's gate (locally and in CI). Problems fail the gate; warning
 don't. Each check reads only the project's own files:
 
 - review units (`.claude/review/units.json`): every file under `roots` belongs to exactly one unit, unit
-  IDs are unique, every lens a unit uses is configured, `context` names only lenses the unit uses;
+  IDs are unique, every lens a unit uses is configured, `context` names only lenses the unit uses,
+  `human` (a unit that always needs a person before an agent commits a change to it), when set, is true
+  or false;
 - the profile (`.agents/profile.json`): once filled in, the units' lenses are exactly the ones it
   selects, and each custom lens's checklist exists (one without a review-context section is a warning);
   a profile set up with an older discipline version is a warning (run /discipline:upgrade);
@@ -19,8 +21,8 @@ don't. Each check reads only the project's own files:
 - project settings (`.claude/review/project.json`): `affectedGate`, when set, is a command (a string);
   `smoke`, when set, is a command or {"command": a string, "timeout": a positive number of seconds};
 - tasks (docs/tasks/): readable front matter, a known status, an existing proposal and dependencies, no
-  dependency cycle, no two building tasks owning the same paths; blocked tasks and proposals whose
-  status disagrees with their tasks are warnings;
+  dependency cycle, no two building tasks owning the same paths; blocked tasks, tasks waiting for a
+  person's approval and proposals whose status disagrees with their tasks are warnings;
 - commits: `commits.by` and `commits.push` in .claude/review/project.json agree with the policy
   `.agents/WORKING.md` "Git" states ("The user commits": user, user; "Agents commit as the user":
   agent, user; "Agents commit and push": agent, agent), and are one of their values; since
@@ -70,6 +72,10 @@ def check_units(units: dict, files: list[str]) -> list[str]:
         stray = [l for l in (u.get("context") or {}) if l not in u["lenses"]]
         if stray:
             out.append(f"unit {u['id']} has context for lenses it does not use: {stray}")
+        if "human" in u and not isinstance(u["human"], bool):
+            # Anything but true would leave the unit to agents without a word (gate-speed.md §3.8).
+            out.append(f"unit {u['id']}: `human` must be true (a person approves every commit that changes it) "
+                       f"or false, not {json.dumps(u['human'])}")
     for f in files:
         owners = [u["id"] for u in units["units"] if review.unit_files(u, [f])]
         if len(owners) > 1:

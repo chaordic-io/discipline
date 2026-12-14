@@ -1,13 +1,19 @@
 ---
 title: Units that always need a person
 proposal: docs/proposals/gate-speed.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/skills/, README.md, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/tasks.py, plugins/discipline/src/discipline/check.py, plugins/discipline/src/discipline/review.py, plugins/discipline/src/discipline/lenses.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/workflows/build-loop.js, plugins/discipline/skills/bootstrap/, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_tasks.py, plugins/discipline/tests/test_check.py, plugins/discipline/tests/test_build_loop.py, plugins/discipline/tests/run_workflow.js, plugins/discipline/tests/test_plugin.py, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [gate-speed/12]  # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: []                     # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_build.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-14T17:34:18.615Z'
+base: b4a7f3789ced9a2f7926676dab98e98b87653736
+built: '2026-12-14T17:57:02.343Z'
+built-tree: 84802a20a0d8e38abd41b0380de1f6ed9874fc89
+units: [cli, gate, method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -41,3 +47,17 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- `units.json` `"human": true` (default false), validated by `discipline check`; marks in the task's base
+  count too (step 10). `tasks list`, `tasks plan`, `build plan` and `tasks built --json` show a reviewed,
+  uncommitted task in such a unit as `approval` (`approval`: its units, `approved`, `approvedBy`);
+  dependants wait until it is approved; its paths stay claimed; `discipline check` warns about it.
+- `discipline build approve <task> [--by <name>]` writes `approved`, `approved-by`, `approved-tree`
+  (pinned); `build commit` refuses without a current approval (code compared with `gate.code_tree`) and
+  writes `Approved-by:`. A new build clears the approval.
+- Other commits set the waiting work aside and put it back (decision
+  2026-12-14-a-commit-sets-aside-the-work-of-tasks-waiting-for-a-person-a).
+- The build loop logs a waiting task once, names it in `awaitingApproval` and the stop reason, commits
+  the rest of its batch, and commits approved ones (already reviewed) first in a later round.
+- Assumptions (listed by the loop): records under docs/ of a waiting task go in with other commits;
+  approving needs no review first; a person's hand commit with a `Task:` trailer ends the wait.

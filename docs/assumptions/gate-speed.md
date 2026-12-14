@@ -512,4 +512,75 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Other:
   <!-- review: {"file": "plugins/discipline/src/discipline/tasks.py", "lens": "behaviour", "title": "A `smoke` object with a timeout but no command passes `discipline check` and silently turns the smoke command off", "unit": "gate"} -->
 
+- [ ] **A78. When another task is committed while one waits for approval, should the waiting task's records under docs/ (its task file, spec edits, decisions) go into that commit?** — built (task gate-speed/13 · plugins/discipline/src/discipline/build.py waiting_aside / set_aside)
+  Records are not code, the gate ignores them, and files like docs/SPEC.md are shared with other tasks, which makes setting them aside fragile.
+  - [x] Yes: only its code (files under its own paths) is set aside; its records go in with the other commit _(recommended, built)_
+  - [ ] Set aside its records too, so nothing of it is committed before approval
+  - [ ] Other:
+
+- [ ] **A79. What change after approval means it has to be approved again?** — built (task gate-speed/13 · plugins/discipline/src/discipline/tasks.py approval_current)
+  The brief says 'a tree changed after approval'. The gate's own run log is a record, so counting records would void every approval as soon as the commit's gate ran.
+  - [x] Any change to code anywhere in the working tree; records (docs/, .agents/, .claude/review/) may change _(recommended, built)_
+  - [ ] Only changes to the task's own files or units
+  - [ ] Any change at all, records included
+  - [ ] Other:
+
+- [ ] **A80. Does a waiting task's approval have to come after its review?** — built (task gate-speed/13 · plugins/discipline/src/discipline/build.py approve)
+  The spec doesn't say. Allowing it is harmless because any code change afterwards needs a fresh approval.
+  - [x] No: approval is accepted at any time once the task is built; review fixes that change code then need a new approval _(recommended, built)_
+  - [ ] Refuse approval until the task's units are reviewed
+  - [ ] Other:
+
+- [ ] **A81. How does the tool know a waiting task has been committed, including when a person commits it by hand?** — built (task gate-speed/13 · plugins/discipline/src/discipline/tasks.py committed_build)
+  A person's own commit without a Task: trailer leaves the task shown as waiting until someone approves it.
+  - [x] A commit (among the newest 500) names it in a Task: trailer and contains its task file with the same built stamp _(recommended, built)_
+  - [ ] A new committed: field written into the task file by build commit
+  - [ ] Compare commit time with the built stamp
+  - [ ] Other:
+
+- [ ] **A82. While a task waits for approval, may an exclusive task, or one whose paths overlap the waiting task's, start?** — built (task gate-speed/13 · plugins/discipline/src/discipline/tasks.py plan and start)
+  Its uncommitted work stays in the tree. A task building over those files would mix its changes with work nobody has approved yet.
+  - [x] No: a waiting task keeps its paths claimed, so overlapping and exclusive tasks wait _(recommended, built)_
+  - [ ] Yes: only tasks that depend on it wait
+  - [ ] Other:
+
+- [ ] **A83. When the full gate or smoke command fails at the commit of tasks a person approved, does an agent repair it?** — built (task gate-speed/13 · plugins/discipline/workflows/build-loop.js closeBatch)
+  Review finding review-loop#2. A repair changes code in an area that needs a person, which voids the approval (a79); the spec doesn't say whether an agent may repair approved work.
+  - [x] No: nothing is repaired or committed, the tasks stay built, reviewed and approved, the failure names the gate output, and the loop stops for a person to fix it (and approve the fix) _(recommended, built)_
+  - [ ] Repair it as for any batch, then leave the tasks waiting for a new approval
+  - [ ] Other:
+
+- [ ] **A84. Which agents may record a person's approval of a task that needs one?** — built (task gate-speed/13 · plugins/discipline/hooks/readonly_guard.py decide)
+  Review finding review-loop#3. Approval records git's user.name, so any agent running it forged a person's approval. Built as the most restrictive option; it matches the command anywhere in a subagent's shell command.
+  - [x] None: the read-only guard denies the approve command to every subagent (any agent_type), even where a command only mentions it; only the main session may run it _(recommended, built)_
+  - [ ] Deny it only to the build loop's builders and the review loop's agents
+  - [ ] Other:
+
+- [ ] **A85. After an interrupted commit, what happens to a set-aside file someone changed before it was put back?** — built (task gate-speed/13 · plugins/discipline/src/discipline/build.py restore_aside)
+  Review finding records#2. Putting the snapshot back silently overwrote edits made after the interruption.
+  - [x] Keep their version, put back the others, and name the kept files with the command that restores the set-aside version _(recommended, built)_
+  - [ ] Refuse to put anything back until they resolve it
+  - [ ] Other:
+
+- [ ] **A86. An approved task whose commit gate fails gets a batch repair that voids its approval, then is reopened as `building`, and the stop blames the gate** — built (plugins/discipline/workflows/build-loop.js:352)
+  Review (behaviour): Whether an agent may repair approved work when the full gate or smoke command fails at its commit. A repair changes code in an area that needs a person, and under a79 that voids the approval. Recorded as docs/assumptions/gate-speed.md#a83.
+  - [x] No repair. Nothing is committed, the tasks stay built, reviewed and approved, the failure names the gate output, and the loop stops for a person _(recommended, built)_
+  - [ ] Repair it as for any batch, then leave the tasks waiting for a new approval
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/workflows/build-loop.js", "lens": "behaviour", "title": "An approved task whose commit gate fails gets a batch repair that voids its approval, then is reopened as `building`, and the stop blames the gate", "unit": "review-loop"} -->
+
+- [ ] **A87. Nothing stops an agent other than the builder from running `discipline build approve`, so the person-only gate rests on agent restraint, and the forged approval carries the git user's name** — built (plugins/discipline/hooks/readonly_guard.py:56)
+  Review (security): Which agents the guard stops from running the approve command. Built as the most restrictive interim rule: it is denied to every subagent (any agent_type), even when the command only mentions it, for example in a heredoc. The main session may still run it. Recorded as docs/assumptions/gate-speed.md#a84.
+  - [x] Deny it to every subagent wherever the command appears; only the main session may run it _(recommended, built)_
+  - [ ] Deny it only to the build loop's builders and the review loop's agents
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/hooks/readonly_guard.py", "lens": "security", "title": "Nothing stops an agent other than the builder from running `discipline build approve`, so the person-only gate rests on agent restraint, and the forged approval carries the git user's name", "unit": "review-loop"} -->
+
+- [ ] **A88. A stale aside.json from an interrupted commit silently overwrites later edits to the waiting task's files at the next `build commit` or `build cleanup`** — built (plugins/discipline/src/discipline/build.py:142)
+  Review (behaviour): What happens to a set-aside file that someone changed after an interrupted commit, before it is put back. Recorded as docs/assumptions/gate-speed.md#a85.
+  - [x] Keep their version, put the other files back, and name the kept files with the git restore command that brings back the set-aside version _(recommended, built)_
+  - [ ] Refuse to put anything back until they resolve it
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/src/discipline/build.py", "lens": "behaviour", "title": "A stale aside.json from an interrupted commit silently overwrites later edits to the waiting task's files at the next `build commit` or `build cleanup`", "unit": "records"} -->
+
 ## Settled

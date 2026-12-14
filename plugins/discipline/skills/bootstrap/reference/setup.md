@@ -51,8 +51,8 @@ also be called by hand as agents, e.g. "use discipline:security-auditor on the a
   dependencies unit.
 - `roots`: everything that must be covered. Files under a root that no unit claims are reported as
   uncovered, and `discipline check` fails on them.
-- `units`: each has an `id`, `include` and optional `exclude` globs, `lenses`, and an optional
-  `context`.
+- `units`: each has an `id`, `include` and optional `exclude` globs, `lenses`, an optional
+  `context`, and an optional `human` (true or false, false when absent).
 
 Guidelines:
 
@@ -73,6 +73,14 @@ Guidelines:
 - **Context for contracts:** a unit that implements or consumes a contract lists it as context, e.g.
   `"context": {"contracts": ["api/openapi.yaml"]}`. A change to the contract then makes the contracts
   lens stale for every such unit, and only that lens. The contract itself is its own unit.
+- **Units that always need a person:** where the product has code for billing, handling user data,
+  security, logging in or managing credentials, suggest giving it units of its own marked
+  `"human": true`, and let the user choose which (only where the product has such areas; it is the
+  project's choice). The build loop builds, verifies and reviews tasks that change such a unit as
+  usual, but never commits them on its own: they wait until a person approves them with
+  `discipline build approve <task>` (approving again after any code change in the working tree, even
+  in another task's files; records may change), and `discipline build commit` then commits them with an `Approved-by:` trailer. `discipline check` fails on a `human` that
+  isn't true or false.
 - **Infrastructure gets its own unit:** the Makefile, scripts, CI helpers.
 - When you add a directory, add it to a unit. The gate fails until you do, which is the point.
 

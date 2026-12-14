@@ -65,7 +65,9 @@ when they run, designing review units, the gate, the usage guard) and
    languages, AI features) and delete the sections of the lenses that are off. The checklists
    themselves are generic and live in the plugin.
 10. **Review units:** replace the example units in `.claude/review/units.json` (see "Designing units"
-   in `reference/setup.md`). On existing code, follow its existing structure.
+   in `reference/setup.md`). On existing code, follow its existing structure. Where the product has
+   billing, user data, security, logging in or credentials, suggest marking those units `"human": true`
+   (a person approves every commit of a task that changes them) and let the user choose.
 11. **The workflow's settings:** fill `.claude/review/project.json`: the gate, the affected gate (batch
     2, or empty), the fixer's gate, how to find affected tests, files to check by diff. The stack
     examples show a complete one.

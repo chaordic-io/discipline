@@ -40,7 +40,18 @@
                           seen by the tasks' verification; other new files are left out and named, and
                           a left-out code file refuses the commit (the gate would pass on a tree that
                           isn't committed); refused too while another task's unverified changes are in
-                          the tree, and with --reviewed while a named task's units await review
+                          the tree, with --reviewed while a named task's units await review, and for a
+                          task that changed a unit that always needs a person (`"human": true` in
+                          units.json) until a person approves it for the code as it is (`approve`): then
+                          with an `Approved-by:` trailer; the work of other tasks waiting for a person
+                          is set aside (taken out of the tree, then put back) while the gate runs and
+                          the commit is made
+    discipline build approve ID [--by NAME]
+                          a person's approval of a built task that changed a unit that always needs one:
+                          records `approved`, `approved-by` (NAME, else git's user.name) and
+                          `approved-tree` in its front matter; any change to the code of the working
+                          tree after it (not only the task's; records aside) needs approving again;
+                          denied to agents by the plugin's guard (a person's own)
     discipline build stamp [--none REASON]
                           print the `Verified:` line for a person's own commit, running nothing: what
                           the records show ran on the working tree as it is (`gate`, `review`,
@@ -121,8 +132,11 @@ def settings() -> dict:
     return out
 
 
-def git(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess:
-    r = subprocess.run(["git", *args], cwd=cwd or review.ROOT, capture_output=True, text=True)
+def git(*args: str, cwd: Path | None = None, check: bool = True, literal: bool = False) -> subprocess.CompletedProcess:
+    """git under the repository root; `literal`: every pathspec is taken literally (a file name with `*` or
+    `:` is that file)."""
+    env = {**os.environ, "GIT_LITERAL_PATHSPECS": "1"} if literal else None
+    r = subprocess.run(["git", *args], cwd=cwd or review.ROOT, capture_output=True, text=True, env=env)
     if check and r.returncode != 0:
         raise BuildError(f"git {' '.join(args[:3])} failed: {(r.stderr or r.stdout).strip()[:500]}")
     return r
@@ -229,7 +243,15 @@ def plan(max_tasks: int | None = None, stop_at: float | None = None, stop_at_5h:
             t = by_id[item["id"]]
             mine = set(t.units or tasks.units_of(t.owns)) | {p.split(":", 1)[0] for p in item["pairs"]}
             item.update({"title": t.title, "file": t.rel(), "proposal": t.proposal, "owns": t.owns,
-                         "units": t.units, "brief": brief(t.rel()), "reviewing": sorted(active & mine)})
+                         "units": t.units, "brief": brief(t.rel()), "reviewing": sorted(active & mine),
+                         "approval": tasks.needs_person(t), "approved": tasks.approval_current(t)})
+    if queue["approval"]:
+        # Reviewed tasks that need a person (gate-speed.md §3.8): the loop commits the approved ones before
+        # building anything new, and logs the others and goes on.
+        by_id = {t.id: t for t in loaded}
+        for item in queue["approval"]:
+            t = by_id[item["id"]]
+            item.update({"file": t.rel(), "proposal": t.proposal, "owns": t.owns, "brief": brief(t.rel())})
     return {**queue, "settings": {**s, "gate": gates.gate_command(),
                                   "affectedGate": affected,
                                   "smoke": tasks.smoke_command(),
@@ -332,19 +354,152 @@ def strays(t: tasks.Task, started: str, now: str) -> list[str]:
     return tasks.not_allowed(t, started, changed, t.owns + others)
 
 
-def message(ts: list[tasks.Task], text: str = "", verified: str = "") -> str:
+def message(ts: list[tasks.Task], text: str = "", verified: str = "", approved_by: list[str] | tuple[str, ...] = ()) -> str:
     """The commit message: one task's title, or for a batch a subject naming its tasks and a body listing
-    each with its title; then every task's `Task:` and every proposal's `Proposal:` trailer, and the
-    `Verified:` line (`verified_value`) when given."""
+    each with its title; then every task's `Task:` and every proposal's `Proposal:` trailer, an
+    `Approved-by:` trailer for each person who approved a task of it that needed one, and the `Verified:`
+    line (`verified_value`) when given."""
     proposals = sorted({Path(t.proposal).stem for t in ts if t.proposal})
     subject = text.strip() or (ts[0].title if len(ts) == 1 else f"{len(ts)} tasks: {', '.join(t.id for t in ts)}")
     lines = [subject, ""]
     if len(ts) > 1:
         lines += [f"- {t.id}: {t.title}" for t in ts] + [""]
     lines += [f"Task: {t.id}" for t in ts] + [f"Proposal: {p}" for p in proposals]
+    lines += [f"Approved-by: {' '.join(who.split())}" for who in dict.fromkeys(approved_by) if who.strip()]
     if verified:
         lines.append(f"Verified: {verified}")
     return "\n".join(lines) + "\n"
+
+
+def approver() -> str:
+    """Who approves by default: git's user.name."""
+    return git("config", "user.name", check=False).stdout.strip()
+
+
+def approve(tid: str, by: str = "") -> tasks.Task:
+    """Record a person's approval of a built task that changed a unit that always needs one (`"human":
+    true` in units.json; docs/proposals/gate-speed.md §3.8): `approved` (when), `approved-by` (`by`, else
+    git's user.name) and `approved-tree` (the working tree approved, pinned), so `build commit` may commit it
+    with an `Approved-by:` trailer. A change to the code after it needs approving again."""
+    t = tasks.find_valid(tid)
+    who = " ".join((by or approver()).split())
+    if not who:
+        raise BuildError("say who approves it (--by <name>): git has no user.name here")
+    if t.status != "built":
+        raise BuildError(f"{tid} is {t.status}: only a built task is approved")
+    units = tasks.needs_person(t)
+    if not units:
+        raise BuildError(f"{tid} changed no unit that needs a person (`\"human\": true` in "
+                         f"{tasks.UNITS_REL}); it needs no approval")
+    if tasks.committed_build(t):
+        raise BuildError(f"{tid} is committed already")
+    tree = review.snapshot_tree()
+    review.pin_trees({tree})
+    tasks.write(t, approved=tasks.now_stamp(), **{"approved-by": who, "approved-tree": tree})
+    return tasks.find(tid)
+
+
+def approval_refusal(ts: list[tasks.Task]) -> str:
+    """Why `build commit` refuses the tasks for want of a person's approval, "" when none needs one or each
+    is approved for the code as it is now."""
+    out = []
+    for t in ts:
+        units = tasks.needs_person(t)
+        if not units or tasks.approval_current(t):
+            continue
+        why = f"changed since {t.approved_by or 'a person'} approved it" if t.approved else "not approved"
+        out.append(f"{t.id} changes {', '.join(units)}, which needs a person's approval before an agent commits it ({why}; "
+                   f"`discipline build approve {t.id}` once a person has looked at it)")
+    return "; ".join(out)
+
+
+# Where `build commit` notes the work of tasks waiting for a person while it sets it aside, so an
+# interrupted commit puts it back (`restore_aside`): {tree: the working tree before, files: the paths,
+# head: HEAD's tree when they were set aside, what each file was left as}.
+ASIDE_FILE = "aside.json"
+
+
+def waiting_aside(tids: list[str], before: str) -> list[str]:
+    """The files of the built tasks that wait for a person (`tasks.approval_of`), other than `tids`, that
+    a commit of `tids` must leave out: those under their paths that changed since they started, up to the
+    working tree `before`. Their records under docs/ go in with the commit (they are not code)."""
+    out: list[str] = []
+    for t in tasks.all_tasks():
+        if t.error or t.id in tids or t.status != "built" or not tasks.approval_of(t)[0]:
+            continue
+        if not (t.base and review.tree_exists(t.base)):
+            raise BuildError(f"nothing committed: {t.id} waits for a person, and the tree it started from is gone, so "
+                             "its work can't be told apart from what this commit holds; approve and commit it first")
+        out += [f for f in tasks.changed_since(t.base, before) if tasks.owned(f, t.owns) and f not in out]
+    return out
+
+
+def _in_tree(tree: str, files: list[str]) -> set[str]:
+    return set(_blobs(tree, files))
+
+
+def _blobs(tree: str, files: list[str]) -> dict[str, str]:
+    """The blob of each of `files` that `tree` has: {path: blob}."""
+    if not files:
+        return {}
+    out = git("ls-tree", "-r", "--full-tree", tree, "--", *files, literal=True).stdout
+    return {line.split("\t", 1)[1]: line.split("\t", 1)[0].split()[2] for line in out.splitlines() if "\t" in line}
+
+
+def set_aside(files: list[str], before: str) -> None:
+    """Take `files` out of the working tree and the index, as HEAD has them (removed where HEAD has none),
+    noting them first in .claude/build/aside.json so `restore_aside` brings them back from `before` (a
+    pinned snapshot), even after an interrupted commit."""
+    review.pin_trees({before})
+    head = review.head_tree()
+    STATE.mkdir(parents=True, exist_ok=True)
+    (STATE / ASIDE_FILE).write_text(json.dumps({"tree": before, "files": files, "head": head or ""}, indent=1) + "\n")
+    known = _in_tree(head, files) if head else set()
+    if known:
+        git("restore", "--source=HEAD", "--staged", "--worktree", "--", *sorted(known), literal=True)
+    for f in files:
+        if f not in known:
+            git("rm", "-q", "--cached", "--ignore-unmatch", "--", f, literal=True)
+            (review.ROOT / f).unlink(missing_ok=True)
+
+
+def _changed_since_aside(files: list[str], head: str) -> list[str]:
+    """Those of `files` that are no longer as `set_aside` left them (HEAD's version in `head`, or absent):
+    someone changed them after an interrupted commit."""
+    left = _blobs(head, files) if head else {}
+    present = [f for f in files if (review.ROOT / f).is_file()]
+    now = dict(zip(present, git("hash-object", "--", *present, literal=True).stdout.split())) if present else {}
+    return [f for f in files if now.get(f) != left.get(f) or ((review.ROOT / f).exists() and f not in now)]
+
+
+def restore_aside() -> list[str]:
+    """Put back the files a commit set aside (`set_aside`), as they were in the working tree, leaving the
+    index alone; nothing without .claude/build/aside.json. A file changed since it was set aside (after an
+    interrupted commit, by a person) is kept as it is and named, with the command that would bring the
+    set-aside version back (assumed: records#2, docs/assumptions/gate-speed.md#a85). Returns the files put back."""
+    path = STATE / ASIDE_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    tree, files = str(data.get("tree") or ""), [f for f in data.get("files") or [] if isinstance(f, str) and f]
+    if not (tree and files and review.tree_exists(tree)):
+        path.unlink(missing_ok=True)
+        return []
+    head = str(data.get("head") or "")
+    kept = _changed_since_aside(files, head) if "head" in data and (not head or review.tree_exists(head)) else []
+    files = [f for f in files if f not in kept]
+    had = _in_tree(tree, files)
+    if had:
+        git("restore", f"--source={tree}", "--worktree", "--", *sorted(had), literal=True)
+    for f in files:
+        if f not in had:  # the task deleted it
+            (review.ROOT / f).unlink(missing_ok=True)
+    path.unlink(missing_ok=True)
+    if kept:
+        print(f"not put back, changed since a commit set them aside: {', '.join(kept)} (kept as they are; "
+              f"`git restore --source={tree} -- <file>` brings back the set-aside version)", file=sys.stderr)
+    return files
 
 
 def verified_value(gate: bool = False, cached: bool = False, reviewed: bool = False, smoke: bool = False,
@@ -404,6 +559,7 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
     """Commit built tasks through the gate: (the short commit, the new files left out, and when the gate
     passed on this code before, "" when it ran). The gate isn't run again on code it already passed on
     (`gate.run_gate`), as after `tasks built` when the review changed no code, unless `cache` is off."""
+    restore_aside()  # what an interrupted commit set aside comes back first
     ts = [tasks.find_valid(tid) for tid in tids]
     unfinished = [t.id for t in ts if t.status != "built"]
     if unfinished:
@@ -423,6 +579,24 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
                              "(run the review loop over their units first; if it finds them current, they were "
                              "reviewed before the task was marked built: requeue the pairs with `discipline review "
                              "requeue --unit <unit> --lens <lens> --reason <why>`, then review again)")
+    refused = approval_refusal(ts)
+    if refused:
+        raise BuildError(f"nothing committed: waiting for a person: {refused}")
+    # The work of other tasks waiting for a person stays in the tree, uncommitted: it is set aside while the
+    # gate runs and the commit is made, so the gate judges exactly what is committed, then put back.
+    before = review.snapshot_tree()
+    aside = waiting_aside(list(tids), before)
+    if aside:
+        set_aside(aside, before)
+    try:
+        return _commit(ts, text, gate, reviewed, cache)
+    finally:
+        if aside:
+            restore_aside()
+
+
+def _commit(ts: list[tasks.Task], text: str, gate: bool, reviewed: bool, cache: bool) -> tuple[str, list[str], str]:
+    """`commit` once the tasks may be committed and the work of tasks waiting for a person is set aside."""
     keep, left = new_files_for(ts)
     # The gate runs on the working tree, left-out files included: a left-out code file could make it pass
     # on a tree that isn't the one committed. Notes and other Markdown can't, so they just stay out.
@@ -457,7 +631,8 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
     # it, the smoke command when the project has one.
     verified = verified_value(gate=gate, cached=bool(reused), reviewed=reviewed, smoke=smoke is not None,
                               affected=affected_verified(ts))
-    r = subprocess.run(["git", "commit", "-q", "-F", "-"], cwd=review.ROOT, input=message(ts, text, verified),
+    approvers = [t.approved_by for t in ts if t.approved_by and tasks.needs_person(t)]
+    r = subprocess.run(["git", "commit", "-q", "-F", "-"], cwd=review.ROOT, input=message(ts, text, verified, approvers),
                        capture_output=True, text=True)
     if r.returncode != 0:
         raise BuildError(f"git commit failed (is a git identity configured?): {(r.stderr or r.stdout).strip()[:400]}")
@@ -693,6 +868,7 @@ def cleanup() -> list[str]:
             removed.append(path.name.replace("__", "/"))
     git("worktree", "prune", check=False)
     (STATE / TASK_FILE).unlink(missing_ok=True)
+    restore_aside()  # the work an interrupted commit set aside
     return removed
 
 
@@ -721,6 +897,9 @@ def main(argv: list[str] | None = None) -> int:
     co.add_argument("--message", default="", help="the subject line (default: the task's title)")
     co.add_argument("--reviewed", action="store_true", help="refuse tasks whose units await review since they were built")
     co.add_argument("--no-cache", action="store_true", help="run the gate even when it already passed on this code")
+    ap = sub.add_parser("approve")
+    ap.add_argument("id")
+    ap.add_argument("--by", default="", metavar="NAME", help="who approves it (default: git's user.name)")
     st = sub.add_parser("stamp")
     st.add_argument("--none", default="", metavar="REASON",
                     help="why nothing ran: `Verified: none (REASON)` when the records show no check ran on this tree")
@@ -753,6 +932,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"committed {sha}: {', '.join(a.ids)}")
             if left:
                 print(f"left out, new files outside the tasks' paths and the records: {', '.join(left)}")  # the build loop logs this line
+        elif a.cmd == "approve":
+            t = approve(a.id, a.by)
+            print(f"approved {t.id} for {', '.join(tasks.needs_person(t))}, by {t.approved_by}; "
+                  f"`discipline build commit {t.id}` commits it with an `Approved-by:` trailer")
         elif a.cmd == "stamp":
             line, notes = stamp(a.none)
             for note in notes:

@@ -66,6 +66,15 @@ class GuardTest(unittest.TestCase):
         self.assertFalse(self.denied(bash("rm -rf build", agent="workflow-subagent")))
         self.assertFalse(self.denied(bash("git commit -m x", agent=None)))
 
+    def test_build_approve_is_denied_to_every_subagent_and_allowed_in_the_main_session(self):
+        """Review finding review-loop#3: an approval is a person's (docs/proposals/gate-speed.md §3.8); any
+        subagent could run `discipline build approve` and record it under the git user's name."""
+        for agent in ("workflow-subagent", "general-purpose", "discipline:builder", READER):
+            for cmd in ("discipline build approve invoicing/01", "cd /r && plugins/discipline/bin/discipline build approve x --by Pat"):
+                self.assertTrue(self.denied(bash(cmd, agent=agent)), (agent, cmd))
+        self.assertFalse(self.denied(bash("discipline build approve invoicing/01", agent=None)))
+        self.assertFalse(self.denied(bash("discipline build commit invoicing/01", agent="workflow-subagent")))
+
     def test_the_script_never_breaks_a_session(self):
         for stdin in ("", "not json", "[]", json.dumps({"tool_name": "Bash"})):
             r = subprocess.run([sys.executable, str(GUARD)], input=stdin, capture_output=True, text=True)

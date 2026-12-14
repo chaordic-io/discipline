@@ -646,6 +646,142 @@ class BuildLoopTest(unittest.TestCase):
         self.assertEqual(out["result"]["committed"], ["invoicing/01", "invoicing/02"])
         self.assertEqual(out["calls"], [{"name": "discipline:review-loop", "args": {"units": ["billing", "pages"]}}])
 
+    # Units that always need a person (docs/proposals/gate-speed.md §3.8, build step 13).
+    def needs_person(self, tid: str = "invoicing/01") -> dict:
+        """A passing `tasks built --json` step for a task in the billing unit, which needs a person."""
+        return {"ok": True, "output": "the gate passed\n" + json.dumps({"id": tid, "units": ["billing"], "lines": 3,
+                                                                         "approval": ["billing"]})}
+
+    def test_a_task_that_needs_a_person_is_reviewed_not_committed_and_the_loop_goes_on(self):
+        waits = [{"id": "invoicing/03", "reason": "depends on invoicing/01, which waits for a person's approval of billing"}]
+        responses = self.happy(**{"built:invoicing/01": self.needs_person(),
+                                  "plan:2": {**plan([task("invoicing/02", ("pages",))], waiting=waits),
+                                             "approval": [{"id": "invoicing/01", "approval": ["billing"], "approved": False}]},
+                                  "prepare:invoicing/02": {"ok": True, "path": "/repo"}, "build:invoicing/02": BUILT,
+                                  "integrate:invoicing/02": OK, "built:invoicing/02": OK, "commit:2": OK,
+                                  "plan:3": {**plan([], waiting=waits),
+                                             "approval": [{"id": "invoicing/01", "approval": ["billing"], "approved": False}]}})
+        out = self.run_loop(responses)
+        r, p = out["result"], out["prompts"]
+        self.assertEqual((r["built"], r["committed"]), (["invoicing/01", "invoicing/02"], ["invoicing/02"]))
+        self.assertNotIn("commit:1", p)  # reviewed, then left uncommitted
+        self.assertEqual(out["calls"][0], {"name": "discipline:review-loop", "args": {"units": ["billing"]}})
+        self.assertEqual(r["awaitingApproval"], ["invoicing/01"])
+        self.assertEqual(r["stopped"], "nothing ready: every remaining task waits (see waiting); invoicing/01 waits for a "
+                                       "person's approval (`discipline build approve <task>`)")
+        said = [line for line in out["logs"] if "needs a person's approval" in line]
+        self.assertEqual(len(said), 1, out["logs"])  # logged once, though every plan lists it
+        self.assertIn("invoicing/01 changes billing, which needs a person's approval before it is committed: it waits "
+                      "(`discipline build approve invoicing/01`", said[0])
+        self.assertEqual(r["failures"], [])  # waiting for a person is not a failure
+
+    def test_in_a_batch_the_others_are_committed_and_the_one_that_needs_a_person_waits(self):
+        batch = self.batch_of_two(**{"built:invoicing/01": self.needs_person()})
+        out = self.run_loop(batch)
+        r = out["result"]
+        self.assertEqual(r["committed"], ["invoicing/02"])
+        self.assertIn("`discipline build commit invoicing/02 --reviewed`", out["prompts"]["commit:3"])
+        self.assertEqual(out["calls"], [{"name": "discipline:review-loop", "args": {"units": ["billing", "pages"]}}])
+        self.assertEqual(r["awaitingApproval"], ["invoicing/01"])
+
+    def test_an_approved_task_is_committed_without_another_review_before_anything_new_is_built(self):
+        approved = {**task("invoicing/01"), "approval": ["billing"], "approved": True, "approvedBy": "Pat"}
+        responses = self.happy("invoicing/02", **{
+            "plan:1": {**plan([task("invoicing/02", ("pages",))]), "approval": [approved]}, "commit:1": OK,
+            "plan:2": plan([task("invoicing/02", ("pages",))]), "commit:2": OK, "plan:3": plan([])})
+        out = self.run_loop(responses)
+        r, p = out["result"], out["prompts"]
+        self.assertEqual(r["committed"], ["invoicing/01", "invoicing/02"])
+        self.assertIn("`discipline build commit invoicing/01 --reviewed`", p["commit:1"])
+        self.assertEqual(out["calls"], [{"name": "discipline:review-loop", "args": {"units": ["pages"]}}])  # invoicing/02's only
+        self.assertTrue(any("invoicing/01 (approved by Pat)" in line for line in out["logs"]), out["logs"])
+        self.assertNotIn("awaitingApproval", r)
+        self.assertEqual(r["stopped"], "nothing left to build")
+        # Tried once a run: a plan that still lists it (its commit refused) is not committed again.
+        responses["commit:1"] = {"ok": False, "output": "nothing committed: waiting for a person: invoicing/01 changes billing"}
+        responses["plan:2"] = {**plan([]), "approval": [approved]}
+        out = self.run_loop(responses)
+        self.assertNotIn("commit:2", out["prompts"])
+        self.assertEqual(out["result"]["stopped"], "commit failed")
+
+    def test_a_review_pending_task_that_needs_a_person_is_reviewed_and_waits_and_the_loop_goes_on(self):
+        """Review finding review-loop#4: a task built in an earlier run that needs a person."""
+        waiting = {**self.pending(), "approval": ["billing"], "approved": False}
+        responses = self.happy("invoicing/02", **{
+            "plan:1": self.with_pending([waiting]),
+            "plan:2": {**plan([task("invoicing/02", ("pages",))]), "approval": [waiting]}, "commit:2": OK, "plan:3": plan([])})
+        out = self.run_loop(responses)
+        r, p = out["result"], out["prompts"]
+        self.assertEqual(out["calls"][0], {"name": "discipline:review-loop", "args": {"units": ["billing"]}})
+        self.assertNotIn("commit:1", p)
+        self.assertEqual((r["committed"], r["awaitingApproval"], r["failures"]), (["invoicing/02"], ["invoicing/01"], []))
+
+    def test_a_task_approved_before_its_review_is_left_to_a_later_round_and_the_others_are_committed(self):
+        """Regression (review-loop#1): its `approved` came from before the review, whose fixer may void it
+        (gate-speed#a79, a80): committing it with the batch was refused and stopped the loop."""
+        approved = {**self.pending(), "approval": ["billing"], "approved": True, "approvedBy": "Pat"}
+        other = self.pending("invoicing/02", ("pages",))
+        stale = {**approved, "approved": False}
+        responses = {"plan:1": self.with_pending([approved, other]), "commit:1": OK,
+                     "plan:2": {**plan([]), "approval": [stale]}}
+        out = self.run_loop(responses)
+        r, p = out["result"], out["prompts"]
+        self.assertIn("`discipline build commit invoicing/02 --reviewed`", p["commit:1"])
+        self.assertNotIn("invoicing/01", p["commit:1"])
+        self.assertEqual((r["committed"], r["awaitingApproval"], r["failures"]), (["invoicing/02"], ["invoicing/01"], []))
+        self.assertNotEqual(r["stopped"], "commit failed")
+        # The approval still holds after the review: the next round commits it.
+        responses["plan:2"] = {**plan([]), "approval": [approved]}
+        responses["commit:2"] = OK
+        responses["plan:3"] = plan([])
+        out = self.run_loop(responses)
+        self.assertEqual(out["result"]["committed"], ["invoicing/02", "invoicing/01"])
+        self.assertIn("`discipline build commit invoicing/01 --reviewed`", out["prompts"]["commit:2"])
+
+    def test_a_task_approved_before_its_review_is_named_when_the_loop_stops_in_the_same_round(self):
+        """Regression (delta1#1): held back for a recheck, then the others' commit failed and the loop stopped:
+        the result named neither as committed nor as waiting, though it is built, reviewed and approved."""
+        approved = {**self.pending(), "approval": ["billing"], "approved": True, "approvedBy": "Pat"}
+        other = self.pending("invoicing/02", ("pages",))
+        refused = {"ok": False, "output": "nothing committed: the tree changed"}
+        out = self.run_loop({"plan:1": self.with_pending([approved, other]), "commit:1": refused})
+        r = out["result"]
+        self.assertNotIn("plan:2", out["prompts"])
+        self.assertEqual((r["committed"], r["approvedUncommitted"]), ([], ["invoicing/01"]))
+        self.assertEqual(r["failures"][0]["id"], "invoicing/02")
+        self.assertEqual(r["stopped"], "commit failed; invoicing/01 was approved before its review and is not committed: if "
+                                       "the approval still holds, `discipline build commit <task> --reviewed` or the next "
+                                       "build-loop run commits it")
+        # The next plan step fails: named too.
+        out = self.run_loop({"plan:1": self.with_pending([approved, other]), "commit:1": OK, "plan:2": None})
+        self.assertEqual(out["result"]["approvedUncommitted"], ["invoicing/01"])
+        # Committed by a later round, or waiting again: not named.
+        out = self.run_loop({"plan:1": self.with_pending([approved, other]), "commit:1": OK,
+                             "plan:2": {**plan([]), "approval": [approved]}, "commit:2": OK, "plan:3": plan([])})
+        self.assertNotIn("approvedUncommitted", out["result"])
+        out = self.run_loop({"plan:1": self.with_pending([approved, other]), "commit:1": OK,
+                             "plan:2": {**plan([]), "approval": [{**approved, "approved": False}]}})
+        self.assertNotIn("approvedUncommitted", out["result"])
+
+    def test_an_approved_task_whose_commit_gate_fails_is_not_repaired_by_an_agent(self):
+        """Regression (review-loop#2, assumed in docs/assumptions/gate-speed.md#a83): a repair voided the approval,
+        the task was reopened, and the stop blamed the gate."""
+        approved = {**task("invoicing/01"), "approval": ["billing"], "approved": True, "approvedBy": "Pat"}
+        failing = {"ok": False, "output": "nothing committed: the gate `make check` fails: 1 test failed"}
+        out = self.run_loop({"plan:1": {**plan([task("invoicing/02", ("pages",))]), "approval": [approved]}, "commit:1": failing})
+        r, p = out["result"], out["prompts"]
+        for label in ("confine:1", "batch-repair:1", "reopen:1", "plan:2"):
+            self.assertNotIn(label, p)
+        self.assertEqual(r["committed"], [])
+        self.assertIn("which a person approved: nothing committed and nothing repaired", r["stopped"])
+        self.assertIn("1 test failed", r["failures"][0]["why"])
+
+    def test_when_the_user_commits_a_task_that_needs_a_person_is_named_and_not_committed(self):
+        out = self.run_loop(self.happy(**{"plan:1": plan([task("invoicing/01")], by="user"),
+                                          "built:invoicing/01": self.needs_person(), "plan:2": plan([], by="user")}))
+        self.assertNotIn("commit:1", out["prompts"])
+        self.assertEqual(out["result"]["awaitingApproval"], ["invoicing/01"])
+
     def test_nothing_ready_reports_what_waits(self):
         waits = [{"id": "invoicing/03", "reason": "waits on blocking assumptions docs/assumptions/invoicing.md#a1"}]
         r = self.run_loop({"plan:1": plan([], waiting=waits)})["result"]

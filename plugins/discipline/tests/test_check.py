@@ -145,6 +145,23 @@ class CheckTest(unittest.TestCase):
             self.assertIn("project settings: `affectedGate` in .claude/review/project.json must be a command",
                           out["problems"][0])
 
+    def test_a_units_human_mark_must_be_true_or_false(self):
+        """docs/proposals/gate-speed.md §3.8: `"human": true` marks a unit that always needs a person; any
+        other value would leave it to agents without a word."""
+        self.configured()
+        chosen = lenses.selected(FILLED)
+        for value in (True, False):
+            self.repo.units([{"id": "all", "include": ["src/**", "tests/**", "prompts/**", "evals/**"], "lenses": list(chosen),
+                              "human": value}], lenses_map=chosen, roots=["src/", "tests/", "prompts/", "evals/"])
+            self.assertEqual(self.repo.check()["rc"], 0, value)
+        for value in ("yes", 1, None, ["billing"]):
+            self.repo.units([{"id": "all", "include": ["src/**", "tests/**", "prompts/**", "evals/**"], "lenses": list(chosen),
+                              "human": value}], lenses_map=chosen, roots=["src/", "tests/", "prompts/", "evals/"])
+            out = self.repo.check()
+            self.assertEqual(out["rc"], 1, value)
+            self.assertEqual(out["problems"], [f"units: unit all: `human` must be true (a person approves every commit that "
+                                               f"changes it) or false, not {json.dumps(value)}"])
+
     def test_smoke_must_be_a_command_or_a_command_with_a_timeout(self):
         """docs/proposals/gate-speed.md §3.8 (build step 12): `discipline check` validates `smoke`'s type;
         unset, null and "" are no smoke command."""
