@@ -1,9 +1,9 @@
 ---
 title: Gate speed - measured, cached, affected-only while building, and batched commits
-status: proposal             # proposal | accepted | building | built | dropped
+status: accepted             # proposal | accepted | building | built | dropped
 date: 2026-12-14
 area: [build, review]
-decisions: [2026-12-14-one-commit-per-batch-every-commit-passes-the-full-gate.md]
+decisions: [2026-12-14-one-commit-per-batch-every-commit-passes-the-full-gate.md, 2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md]
 ---
 
 > Points marked *(convention)* are settled here without asking. The questions in §Q are the user's
@@ -40,9 +40,11 @@ changes".
 - **Careful by default:** without an `affectedGate`, or with `build.batch` at 1 (the default), the loop
   behaves as today. Retro proposes a larger batch only when the signals stay healthy, and a smaller one
   when batch gates start failing or findings per task rise.
-- **Reviewers see why code changed:** for each unit, the review loop gives the reviewer, the skeptic
-  and the delta reviewer the tasks that changed it (their brief, acceptance criteria, proposal and the
-  assumptions their builders listed). This helps single tasks as much as batches.
+- **Reviewers always know why code changed** (the maintainer: "This is fundamental"): for each unit,
+  the review loop gives the reviewer, the skeptic and the delta reviewer the tasks that changed it (their
+  brief, acceptance criteria, proposal and the assumptions their builders listed), or, for changes made
+  outside the build loop, the commits' messages and the tasks and proposals their trailers name. Built
+  first; it helps single tasks as much as batches.
 - About five days, in six build steps; release 0.8.0.
 
 ## Assumptions
@@ -89,7 +91,7 @@ touched; the plugin stays standard-library only and doesn't take over the stack'
 
 ## 3. Design
 
-### 3.1 Gate timing *(step 1)*
+### 3.1 Gate timing *(step 2)*
 
 `tasks.run_gate` records `{kind: "gate", started, seconds, passed, scope: "full" | "affected", tree}`
 for each run, appended to the current loop run's line in `runs.jsonl` (or as its own line outside a
@@ -102,7 +104,7 @@ loop). Retro adds:
 
 The report draws gate time as a trend, and first-time quality by batch size.
 
-### 3.2 Gate cache *(step 2)*
+### 3.2 Gate cache *(step 3)*
 
 A pass is recorded in `.claude/review/gate.jsonl` (local, gitignored: a pass on one machine says
 nothing about another's environment) as `{tree, command, at}`, where `tree` is the code tree: the
@@ -111,7 +113,7 @@ working tree snapshot (`review.snapshot_tree`) with the records left out (`docs/
 <time>" when the same command already passed on the same tree. *(convention)* Only passes are cached;
 `--no-cache` forces a run. Removing the file loses nothing but time.
 
-### 3.3 `affectedGate` *(step 3)*
+### 3.3 `affectedGate` *(step 4)*
 
 `project.json` gains `affectedGate`: a command with `{files}` (the changed files, space separated and
 shell quoted), or one that reads them from standard input when `{files}` is absent. `discipline gate
@@ -120,7 +122,7 @@ batch's base. Builders and fixers are told to run it (the prompts name the comma
 Bootstrap asks for it in the stack batch and `/discipline:stack` gains a capability item: "the gate can
 run only the affected checks, and in parallel". *(convention)* A project without one is unchanged.
 
-### 3.4 Batches *(step 4)*
+### 3.4 Batches *(step 5)*
 
 `project.json` `build.batch`: `{tasks: N, lines: M}`; default `{tasks: 1}`, which is today's behaviour.
 The loop:
@@ -141,15 +143,25 @@ The loop:
 Without an `affectedGate` the batch size is 1 whatever `build.batch` says: per-task verification then
 needs the full gate anyway, and batching would save nothing.
 
-### 3.5 Review context *(step 5)*
+### 3.5 Review context *(step 1)*
 
-`discipline review context <unit>` prints, for the tasks recorded as built into the unit since its
-last review (`tasks built` already records `units` and `built-tree`): each task's id, title, brief and
-acceptance criteria, its proposal (title and path), and the assumptions its builder listed. The review
-loop adds it to the reviewer's, the skeptic's and the delta reviewer's prompts under "Why this changed".
-Reviewers are told to judge the change against that intent (does it do what the task asked, nothing
-more) as well as against the lenses, and not to raise the listed assumptions as questions again. Units
-with no recorded task (changes made outside the build loop) get none, as today.
+Reviewers always know why the code they review changed (decision
+`2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md`). `discipline review context
+<unit>` prints, for the changes since the unit's last review:
+- the tasks recorded as built into the unit since then (`tasks built` already records `units` and
+  `built-tree`): each task's id, title, brief and acceptance criteria, its proposal (title and path), and
+  the assumptions its builder listed;
+- for changes no task records (made by hand, or before tasks existed): the messages of the commits that
+  touched the unit's files since it was last marked, and the tasks and proposals their `Task:` and
+  `Proposal:` trailers name; uncommitted changes are said to be uncommitted, with no reason recorded;
+- nothing to say (a never-reviewed unit): the proposals whose tasks own the unit's paths, if any.
+
+*(convention)* Bounded: at most the 10 most recent tasks or commits per unit, briefs cut at 60 lines,
+so a long-unreviewed unit doesn't flood the prompt. The review loop adds the output to the reviewer's,
+the skeptic's and the delta reviewer's prompts under "Why this changed". Reviewers judge the change
+against that intent (does it do what the task asked, and nothing more) as well as against the lenses,
+and don't raise the listed assumptions as questions again. A change no record explains is itself worth
+a look: reviewers say so in a finding when it changes behaviour.
 
 ## 4. Options considered
 
@@ -186,14 +198,14 @@ with no recorded task (changes made outside the build loop) get none, as today.
 
 | # | Step | Estimate |
 |---|---|---|
-| 1 | Gate timing in `runs.jsonl`; retro's gate-time and first-time-quality signals; the report's charts | 0.5 d |
-| 2 | Gate cache keyed by the code tree; `build commit` reuses `tasks built`'s pass | 0.5 d |
-| 3 | `affectedGate` and `discipline gate`; builder and fixer prompts name it; bootstrap and `/discipline:stack` | 1 d |
-| 4 | Batches in `build plan` and the build loop: limits, `alone`, one review, one full gate, one commit, batch repair | 1.5 d |
-| 5 | `discipline review context`; the review loop's prompts get "Why this changed" | 1 d |
+| 1 | `discipline review context`; the review loop's prompts get "Why this changed" | 1 d |
+| 2 | Gate timing in `runs.jsonl`; retro's gate-time and first-time-quality signals; the report's charts | 0.5 d |
+| 3 | Gate cache keyed by the code tree; `build commit` reuses `tasks built`'s pass | 0.5 d |
+| 4 | `affectedGate` and `discipline gate`; builder and fixer prompts name it; bootstrap and `/discipline:stack` | 1 d |
+| 5 | Batches in `build plan` and the build loop: limits, `alone`, one review, one full gate, one commit, batch repair | 1.5 d |
 | 6 | Spec, README, CHANGELOG (0.8.0, migration note for `project.json`), WORKING template, CLAUDE.md | 0.5 d |
 
-Steps 1 and 2 are independent of the rest; 4 needs 2 and 3; 5 is independent.
+Step 1 comes first (fundamental, and the batches rely on it); 5 needs 1, 3 and 4.
 
 ## Q. Questions for the user
 
@@ -217,5 +229,12 @@ Steps 1 and 2 are independent of the rest; 4 needs 2 and 3; 5 is independent.
    0.8.0 *(recommended: 0.7.0 is complete)*, (b) build it into 0.7.0 so the measurements start sooner.
 
 ## Q-a. Answers
+
+The maintainer, 2026-12-14: "Reviewers should know why something changes. This is fundamental. Let's
+keep your recommendations." So: 1 (a) default batch 1, retro proposes raising it; 2 (a) dependent tasks
+may share a batch; 3 (a) this repository tries `build.batch` 3 on the next proposal first; 4 (a) retro
+may propose a larger batch after 10 healthy batches; 5 (a) one repair over a failing batch, then stop;
+6 (a) gate timing stays in 0.8.0. Review context is built first and covers changes made outside the
+build loop too. Decision: `docs/decisions/2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md`.
 
 ## Built

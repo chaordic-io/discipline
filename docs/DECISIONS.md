@@ -9,6 +9,7 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
 | 2026-12-14 | [One commit per batch; every commit passes the full gate](decisions/2026-12-14-one-commit-per-batch-every-commit-passes-the-full-gate.md) | product | people (maintainer) | build, review |  |
+| 2026-12-14 | [Gate speed answers; reviewers always know why code changed](decisions/2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md) | product | people (maintainer) | build, review |  |
 | 2026-12-08 | [The builder overlay rides in the plan's brief](decisions/2026-12-08-the-builder-overlay-rides-in-the-plan-s-brief.md) | technical | agent | method |  |
 | 2026-12-08 | [Rework is measured by blaming the lines a commit changes](decisions/2026-12-08-rework-is-measured-by-blaming-the-lines-a-commit-changes.md) | technical | agent | records |  |
 | 2026-12-08 | [Proposals summarise the request instead of quoting it verbatim](decisions/2026-12-08-proposals-summarise-the-request-instead-of-quoting-it-verbat.md) | product | together (maintainer) | method |  |

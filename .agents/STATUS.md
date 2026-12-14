@@ -34,8 +34,9 @@ proposal and decisions, and the user's words that ordered it, with the date. -->
 8. **Eval sets for the prompts** — next: proposal written (`docs/proposals/evals.md`), waiting for answers (maintainer, 2026-12-08: "I think we do
    another Eval proposal?"); labels harvested from the review history, run outside the gate.
 9. **Gate speed: measured, cached, affected-only while building, batched commits** — proposal written
-   (`docs/proposals/gate-speed.md`, 0.8.0), waiting for answers; decided already: one commit per batch,
-   every commit passes the full gate (maintainer, 2026-12-14).
+   (`docs/proposals/gate-speed.md`, 0.8.0) — accepted 2026-12-14 with the recommendations; tasks in
+   `docs/tasks/gate-speed/` (01 review context first: "Reviewers should know why something changes.
+   This is fundamental."). Not built yet; build loop run waits for the maintainer's go-ahead.
 
 ## Branches in flight
 
