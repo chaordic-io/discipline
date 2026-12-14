@@ -73,6 +73,12 @@ Times are milliseconds since the epoch (UTC), durations in days (one decimal); `
                proposed when the current size is worse than one task at a time (a share 0.1 lower, or
                findings or reworked lines per task 25% and 0.5 higher); larger after 10 batches at the
                current size, none worse.
+  verified     commits by their `Verified:` line (docs/proposals/gate-speed.md §3.8), merges aside, from
+               the first commit carrying one: commits, verified (it names a check), none (`none`, with
+               or without a reason), missing (no readable line), verifiedShare (verified over commits;
+               needs `minimum` commits); stamps: {stamp, count} (each line as written the one way,
+               `gate (cached)` apart from `gate`), checks: {check, count}, reasons: {reason, count} of
+               the `none` lines; weeks: {week, verified, none, missing}.
 
 The rework window is `retro.reworkDays` in .claude/review/project.json (default 14).
 """
@@ -96,7 +102,7 @@ RECORDS = ("docs/", ".agents/", ".claude/review/")  # rework counts code, not th
 
 # The data points a signal needs before its ratios mean anything.
 MINIMUM = {"findings": 10, "kinds": 5, "assumptions": 3, "tasks": 3, "flakes": 3, "rework": 1, "flow": 1,
-           "coverage": 1, "cost": 2, "gates": 6, "quality": 3}
+           "coverage": 1, "cost": 2, "gates": 6, "quality": 3, "verified": 5}
 # Gate time: the full gate is growing when the median of its later half of passing runs is this many
 # times the median of its earlier half.
 GATE_GROWTH = 1.25
@@ -130,6 +136,9 @@ ABOUT = {
     "quality": ("First-time quality per batch size", "runs log (gate runs), review history, tasks, git",
                 "Smaller batches as soon as first-time quality drops below one task at a time; larger ones "
                 "only after 10 healthy batches at the current size"),
+    "verified": ("Commits verified", "git (`Verified:` lines)",
+                 "Commits made with nothing run on them (`none`, or no line): the gate before every commit, and "
+                 "people stamping their own (`discipline build stamp`)"),
 }
 
 
@@ -624,15 +633,18 @@ def header_path(line: str, prefix: str) -> str | None:
 
 
 def log(root: Path) -> list[dict]:
-    """Every commit reachable from HEAD, oldest first: sha, parents, author time (ms) and `Task:` trailers."""
-    fmt = "%H%x1f%P%x1f%at%x1f%(trailers:key=Task,valueonly,separator=%x2C)%x1e"
+    """Every commit reachable from HEAD, oldest first: sha, parents, author time (ms), `Task:` trailers and
+    `verified`, its `Verified:` line parsed (`trace.parse_verified`; None without one)."""
+    from .trace import parse_verified  # noqa: PLC0415 -- as `stamp_ms`: imports between command modules are lazy
+    fmt = "%H%x1f%P%x1f%at%x1f%(trailers:key=Task,valueonly,separator=%x2C)%x1f%(trailers:key=Verified,valueonly,separator=%x1d)%x1e"
     out = []
     for rec in _git(root, "log", "--reverse", f"--format={fmt}").split("\x1e"):
         parts = rec.strip("\n").split("\x1f")
-        if len(parts) < 4 or not parts[0]:
+        if len(parts) < 5 or not parts[0]:
             continue
         out.append({"sha": parts[0], "parents": parts[1].split(), "at": int(parts[2]) * 1000,
-                    "tasks": [x.strip() for x in parts[3].split(",") if x.strip()]})
+                    "tasks": [x.strip() for x in parts[3].split(",") if x.strip()],
+                    "verified": parse_verified(parts[4])})
     return out
 
 
@@ -721,6 +733,47 @@ def rework_events(root: Path, window_days: int, since: int = 0, commits: list[di
             out.append({"sha": c["sha"][:10], "at": c["at"], "task": ",".join(tc["tasks"]), "taskCommit": sha[:10],
                         "lines": n, "afterDays": days(c["at"] - tc["at"])})
     return out
+
+
+def verified(commits: list[dict], since: int = 0) -> dict:
+    """Commits by their `Verified:` line (docs/proposals/gate-speed.md §3.8): `commits` as `log` reads
+    them, oldest first. Counted are the commits (merges aside) from the first one carrying a line on
+    (history from before the project stamped its commits says nothing), on or after `since`: `verified`
+    names a check, `none` says nothing ran, `missing` has no readable line."""
+    from .trace import verified_text  # noqa: PLC0415 -- see `log`
+    kept = [c for c in commits if len(c.get("parents") or []) <= 1]
+    first = next((i for i, c in enumerate(kept) if c.get("verified")), None)
+    rows = [c for c in kept[first:] if c["at"] >= since] if first is not None else []
+    states = {"verified": 0, "none": 0, "missing": 0}
+    stamps: dict[str, int] = {}
+    checks: dict[str, int] = {}
+    reasons: dict[str, int] = {}
+    events = []
+    for c in rows:
+        v = c.get("verified")
+        state = "missing" if not v else "none" if v["none"] else "verified"
+        states[state] += 1
+        events.append((c["at"], {state: 1}))
+        if not v:
+            continue
+        text = verified_text(v)
+        stamps[text] = stamps.get(text, 0) + 1
+        for name in v["checks"]:
+            checks[name] = checks.get(name, 0) + 1
+        if v["none"]:
+            why = v["reason"] or "(no reason given)"
+            reasons[why] = reasons.get(why, 0) + 1
+    n = len(rows)
+    enough = n >= MINIMUM["verified"]
+
+    def ranked(counts: dict[str, int], key: str) -> list[dict]:
+        return [{key: k, "count": v} for k, v in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+    return judged("verified", n, "no commit carries a `Verified:` line yet (`discipline build commit` writes it; "
+                  "`discipline build stamp` prints it for a person's own commit)",
+                  commits=n, **states, verifiedShare=ratio(states["verified"], n, enough),
+                  stamps=ranked(stamps, "stamp"), checks=ranked(checks, "check"), reasons=ranked(reasons, "reason"),
+                  weeks=weeks(events, ("verified", "none", "missing")))
 
 
 def rework(events: list[dict], task_commits: int, window_days: int) -> dict:
@@ -844,6 +897,7 @@ def retro(since: str | None = None, now: int | None = None) -> dict:
         "cost": cost(runs, history, [r["built"] for r in task_rows if r["built"]], since_ms),
         "gates": gate_time(gates, since_ms),
         "quality": quality(gates, task_rows, history, reworked, since_ms),
+        "verified": verified(commits, since_ms),
     }
     return {"version": VERSION, "generated": now, "since": since, "reworkDays": window, "signals": signals}
 
@@ -855,7 +909,11 @@ def _fmt(v) -> str:
 
 
 def _table(head: list[str], rows: list[list]) -> list[str]:
-    return ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)] + ["| " + " | ".join(_fmt(c) for c in r) + " |" for r in rows]
+    """A Markdown table. A `|` in a cell is escaped: some cells are free text from commit messages (a
+    `Verified:` stamp's reason), and an unescaped one would split the row into more cells."""
+    def cell(c) -> str:
+        return _fmt(c).replace("|", "\\|")
+    return ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)] + ["| " + " | ".join(cell(c) for c in r) + " |" for r in rows]
 
 
 def _trend(rows: list[dict], key: str) -> str:
@@ -954,6 +1012,14 @@ def _section(name: str, sig: dict, data: dict) -> list[str]:
         verdict = {"smaller": "Act: propose a smaller batch", "larger": "Act: a larger batch may be proposed",
                    None: "No change to the batch size"}[b["propose"]]
         return lines + ["", f"Tasks per batch now: {_fmt(b['current'])}. {verdict}: {b['why']}."]
+    if name == "verified":
+        lines = [f"Commits since the first `Verified:` line: {sig['commits']}: {sig['verified']} verified, {sig['none']} "
+                 f"`none`, {sig['missing']} without a line. Share verified: {_fmt(sig['verifiedShare'])}."]
+        if sig["stamps"]:
+            lines += [""] + _table(["Verified:", "Commits"], [[r["stamp"], r["count"]] for r in sig["stamps"][:20]])
+        if sig["reasons"]:
+            lines += ["", "Why nothing ran: " + "; ".join(f"{r['reason']} ({r['count']})" for r in sig["reasons"][:10]) + "."]
+        return lines + ["", f"Verified per week: {_trend(sig['weeks'], 'verified')}."]
     return []
 
 

@@ -331,6 +331,21 @@ class CacheFileTest(unittest.TestCase):
         self.assertEqual(gate.gate_passed_at("c", "u"), "2026-12-01T00:00:00Z")
         self.assertEqual(gate.gate_passed_at("c", "u", "affected"), "")
 
+    def test_no_command_matches_a_pass_of_any_command_in_the_scope(self):
+        """`discipline build stamp` asks whether any affected run passed on the code: the affected
+        command varies with the files (review finding records#1). A row without a scope is the full
+        gate's here too, and the code must still match."""
+        gate.record_pass("true a.py", "t", "affected")
+        gate.record_pass("true b.py", "t", "affected")
+        with self.path.open("a") as fh:
+            fh.write(json.dumps({"tree": "v", "command": "make", "at": "2026-12-01T00:00:00Z"}) + "\n")
+        self.assertNotEqual(gate.gate_passed_at(None, "t", "affected"), "")
+        self.assertEqual(gate.gate_passed_at(None, "t"), "")
+        self.assertEqual(gate.gate_passed_at(None, "v"), "2026-12-01T00:00:00Z")
+        self.assertEqual(gate.gate_passed_at(None, "v", "affected"), "")
+        self.assertEqual(gate.gate_passed_at(None, "u", "affected"), "")
+        self.assertEqual(gate.gate_passed_at(None, "", "affected"), "")
+
 
 class AffectedGateCacheTest(unittest.TestCase):
     """The affected gate through the cache: reused on the same code and the same files, not after a code

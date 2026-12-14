@@ -193,6 +193,14 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
 - **Commits name what they cover,** whoever commits: `Task: <id>` and `Proposal: <name>` trailers at the
   end of the message (`discipline build commit` writes them), per task or per proposal as
   `.agents/WORKING.md` says.
+- **Commits say how they were verified,** whoever commits: a `Verified:` trailer naming what ran on the
+  committed tree (`gate`, `gate (cached)`, `review`, `affected`), or `Verified: none (<reason>)` when
+  nothing did. It goes at the end of the message, in the same final paragraph as `Task:`/`Proposal:`
+  and any other trailers: the tools read it only there (e.g. `git commit --trailer "$(discipline build
+  stamp)"`). `discipline build commit` writes it; for any other commit, `discipline build stamp` prints
+  it from the records (it runs nothing and reads only what `discipline gate` recorded: run `discipline
+  gate` first, not the gate command by hand), and `--none "<reason>"` gives the reason when nothing
+  ran. Never write a check that didn't run.
 - **Waiting on people** is rare: a blocking assumption holds back the task it names, and the tasks whose
   paths cover the unit a blocking review question is about, until it is settled (the bar is in "Deciding,
   assuming, asking"). `discipline tasks set <id> blocked --reason "..."` is for anything else outside

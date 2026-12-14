@@ -484,9 +484,9 @@ class ReworkTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         data = json.loads(out.stdout)
         self.assertEqual((data["version"], data["since"], data["reworkDays"]), (1, None, 14))
-        # gates and quality were added by docs/proposals/gate-speed.md §3.1 (new keys, none renamed).
+        # gates and quality were added by docs/proposals/gate-speed.md §3.1, verified by §3.8 (new keys, none renamed).
         self.assertEqual(list(data["signals"]), ["findings", "kinds", "assumptions", "tasks", "flakes", "rework", "flow",
-                                                 "coverage", "cost", "gates", "quality"])
+                                                 "coverage", "cost", "gates", "quality", "verified"])
         for name, sig in data["signals"].items():
             self.assertTrue({"title", "from", "action", "status", "note", "n", "minimum"} <= set(sig), name)
             if name != "coverage":
@@ -770,6 +770,65 @@ class QualityTest(unittest.TestCase):
             self.assertIn(line, md)
         quiet = signals.markdown({"since": None, "signals": {"gates": signals.gate_time([gate(T0 + i, 60) for i in range(6)])}})
         self.assertIn("Not growing: nothing to act on.", quiet)
+
+
+def stamped(at: int, value: str | None, parents: int = 1) -> dict:
+    """A commit as `signals.log` reads it, with `value` on its `Verified:` line (None: no line)."""
+    from discipline import trace  # noqa: PLC0415
+    return {"sha": f"{at:x}", "parents": ["p"] * parents, "at": at, "tasks": [],
+            "verified": trace.parse_verified(value) if value is not None else None}
+
+
+class VerifiedTest(unittest.TestCase):
+    """Commits counted by their `Verified:` line (docs/proposals/gate-speed.md §3.8), over fixtures and a
+    real repository."""
+
+    def test_no_stamped_commit_yet(self):
+        v = signals.verified([stamped(T0, None), stamped(T0 + DAY, None)])
+        self.assertEqual((v["status"], v["commits"], v["verifiedShare"], v["stamps"]), ("none", 0, None, []))
+        self.assertIn("no commit carries a `Verified:` line yet", v["note"])
+
+    def test_counted_from_the_first_stamped_commit_by_stamp(self):
+        commits = [stamped(T0 - 30 * DAY, None),                       # before the project stamped: not counted
+                   stamped(T0, "gate, review"), stamped(T0 + DAY, "GATE (cached),  review"),
+                   stamped(T0 + 2 * DAY, None), stamped(T0 + 3 * DAY, "none (typo)"), stamped(T0 + 4 * DAY, "none"),
+                   stamped(T0 + 8 * DAY, "gate, affected"), stamped(T0 + 8 * DAY, None, parents=2)]  # a merge: aside
+        v = signals.verified(commits)
+        self.assertEqual((v["status"], v["commits"], v["verified"], v["none"], v["missing"]), ("ok", 6, 3, 2, 1))
+        self.assertEqual(v["verifiedShare"], 0.5)
+        self.assertEqual(v["stamps"], [{"stamp": "gate (cached), review", "count": 1}, {"stamp": "gate, affected", "count": 1},
+                                       {"stamp": "gate, review", "count": 1}, {"stamp": "none", "count": 1},
+                                       {"stamp": "none (typo)", "count": 1}])
+        self.assertEqual(v["checks"], [{"check": "gate", "count": 3}, {"check": "review", "count": 2},
+                                       {"check": "affected", "count": 1}])
+        self.assertEqual(v["reasons"], [{"reason": "(no reason given)", "count": 1}, {"reason": "typo", "count": 1}])
+        self.assertEqual(v["weeks"], [{"week": "2026-W45", "verified": 2, "none": 2, "missing": 1},
+                                      {"week": "2026-W46", "verified": 1, "none": 0, "missing": 0}])
+        few = signals.verified(commits, since=T0 + 3 * DAY)
+        self.assertEqual((few["status"], few["commits"], few["verifiedShare"]), ("little", 3, None))
+        md = signals.markdown({"since": None, "signals": {"verified": v}})
+        self.assertIn("6: 3 verified, 2 `none`, 1 without a line. Share verified: 0.5.", md)
+        self.assertIn("| gate (cached), review | 1 |", md)
+        self.assertIn("Why nothing ran: (no reason given) (1); typo (1).", md)
+
+    def test_a_bar_in_a_stamp_stays_in_its_cell(self):
+        """A person's `Verified: none (docs | typo)`: the retro's Markdown table keeps two cells in the row
+        (review finding feedback#1)."""
+        v = signals.verified([stamped(T0, "none (docs | typo)")])
+        md = signals.markdown({"since": None, "signals": {"verified": v}})
+        self.assertIn("| none (docs \\| typo) | 1 |", md)
+        self.assertNotIn("| none (docs | typo) |", md)
+
+    def test_retro_reads_the_lines_from_git(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        for n, line in enumerate(("", "Verified: gate, review", "verified :  NONE ( docs only )", "", "Verified: gate (cached)")):
+            r.write("src/a.py", f"a = {n}\n")
+            r.commit(f"change {n}" + (f"\n\n{line}" if line else ""))
+        v = json.loads(r.run("retro", "--json").stdout)["signals"]["verified"]
+        self.assertEqual((v["commits"], v["verified"], v["none"], v["missing"]), (4, 2, 1, 1))  # from the first stamp
+        self.assertEqual(v["reasons"], [{"reason": "docs only", "count": 1}])
+        self.assertIn("## Commits verified", r.run("retro").stdout)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,8 @@
 Everything comes from the records and git, nothing is stored for it: proposals, decisions (their
 `from:` and the proposal's `decisions:`), tasks, the assumption checklists, the review history, and the
 `Task:` / `Proposal:` trailers commits carry. A commit without trailers is listed for a file, but can't
-be tied to a task.
+be tied to a task. Each commit shows its `Verified:` line (what ran on the committed tree: `gate`,
+`review`, `smoke`, `affected`, or `none (<reason>)`), or that it has none.
 """
 from __future__ import annotations
 
@@ -33,31 +34,101 @@ def _trailers(value: str) -> list[str]:
     return [x.strip() for x in value.split(",") if x.strip()]
 
 
+# ---------------------------------------------------------------- the `Verified:` line
+
+# What a `Verified:` line names (docs/proposals/gate-speed.md §3.8), in the order `discipline build commit`
+# writes them: the full gate (`gate (cached)` when its earlier pass on the same code was reused), the
+# review loop, the project's `smoke` command, and the affected checks each task of a batch was verified
+# with. `none` says nothing ran, with the reason in parentheses when one is given.
+VERIFIED_CHECKS = ("gate", "review", "smoke", "affected")
+NONE = "none"
+
+
+def _top_level(value: str) -> list[str]:
+    """`value` split at the commas outside parentheses (a reason may hold commas)."""
+    items, depth, cur = [], 0, ""
+    for ch in value:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0:
+            items.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    return [*items, cur]
+
+
+def parse_verified(value: str) -> dict | None:
+    """A `Verified:` line's value as {none, reason, checks, cached}: `checks` the names it lists, lower
+    case, in its order (an unknown one is kept: a project may name its own), `cached` whether the gate's
+    pass was reused (`gate (cached)`), `none` whether it says nothing ran (`none`, or `none (<reason>)`
+    with `reason` the text in the parentheses; any name beside it is then ignored). Case and extra spaces
+    don't matter (git matches the key itself in any case); several lines (joined by \\x1d, as `log` reads
+    them) read as one. None when the value names nothing: the commit then has no readable stamp."""
+    none, reason, checks, cached = False, "", [], False
+    for item in _top_level(str(value or "").replace("\x1d", ",")):
+        m = re.fullmatch(r"\s*([^()]*?)\s*(?:\((.*)\))?\s*", item, re.S)
+        if not m:
+            continue
+        name = " ".join(m.group(1).lower().split())
+        paren = " ".join((m.group(2) or "").split())
+        if name == NONE:
+            none, reason = True, reason or paren
+        elif name and name not in checks:
+            checks.append(name)
+            cached = cached or (name == "gate" and paren.lower() == "cached")
+    if not none and not checks:
+        return None
+    return {"none": none, "reason": reason if none else "", "checks": [] if none else checks,
+            "cached": cached and not none}
+
+
+def verified_text(parsed: dict | None) -> str:
+    """A parsed `Verified:` value written the one way: `none (<reason>)` (`none` without a reason), or
+    its checks comma separated, `gate (cached)` for a reused pass; "" for None."""
+    if not parsed:
+        return ""
+    if parsed["none"]:
+        return f"{NONE} ({parsed['reason']})" if parsed["reason"] else NONE
+    return ", ".join(c + (" (cached)" if c == "gate" and parsed["cached"] else "") for c in parsed["checks"])
+
+
+def verified_value(raw: str) -> str:
+    """What git found on a commit's `Verified:` line(s), as `verified_text` writes it; "" when it has none,
+    or one naming nothing."""
+    return verified_text(parse_verified(raw))
+
+
 def log(*args: str, pathspec: tuple[str, ...] | list[str] = (), raw: bool = False) -> list[dict]:
     """Commits from `git log <args> [-- pathspec]`, newest first, with their parents, commit time, full
-    message and `Task:` and `Proposal:` trailers: the one reading of trailers (`discipline trace`, the
-    gate's untraced-commits warning and `discipline review context` all use it). With `raw`, each also
+    message, `Task:` and `Proposal:` trailers and `verified`, its `Verified:` line as `verified_value`
+    writes it ("" without one): the one reading of trailers (`discipline trace`, the gate's untraced and
+    unstamped commits warnings and `discipline review context` all use it). With `raw`, each also
     carries `files`, {path: the blob it left there ("0"*40 when deleted)}, for the paths in `pathspec` (a
     merge lists none); its `parents` are then rewritten to the commits listed (`--parents`)."""
     fmt = ("%x1e%H%x1f%h%x1f%an%x1f%ad%x1f%P%x1f%ct%x1f%s%x1f%(trailers:key=Task,valueonly,separator=%x2C)"
-           "%x1f%(trailers:key=Proposal,valueonly,separator=%x2C)%x1f%B%x1f")
+           "%x1f%(trailers:key=Proposal,valueonly,separator=%x2C)%x1f%(trailers:key=Verified,valueonly,separator=%x1d)"
+           "%x1f%B%x1f")
     extra = ["--parents", "--raw", "--no-abbrev", "--no-renames", "-z"] if raw else []
     r = subprocess.run(["git", "log", *args, *extra, f"--format={fmt}", "--date=short",
                         *(["--", *pathspec] if pathspec else [])], cwd=review.ROOT, capture_output=True, text=True)
     out = []
     for rec in r.stdout.split("\x1e"):
         parts = rec.split("\x1f")
-        if len(parts) < 11:
+        if len(parts) < 12:
             continue
         files: dict[str, str] = {}
-        tokens = parts[10].split("\0")
+        tokens = parts[11].split("\0")
         for i, tok in enumerate(tokens[:-1]):
             meta = tok.strip("\n").split()
             if tok.strip("\n").startswith(":") and len(meta) >= 4:
                 files[tokens[i + 1]] = meta[3]
         out.append({"sha": parts[0], "short": parts[1], "author": parts[2], "date": parts[3], "parents": parts[4].split(),
                     "time": int(parts[5] or 0), "subject": parts[6], "tasks": _trailers(parts[7]),
-                    "proposals": _trailers(parts[8]), "body": parts[9], **({"files": files} if raw else {})})
+                    "proposals": _trailers(parts[8]), "verified": verified_value(parts[9]), "body": parts[10],
+                    **({"files": files} if raw else {})})
     return out
 
 
@@ -114,6 +185,8 @@ def norm_ref(ref: str) -> str:
 
 
 REVIEW_OUTCOMES = ("fixed", "rejected", "open", "question", "assumed")
+# What a trace shows of each commit: `verified` is its `Verified:` line ("" without one).
+COMMIT_KEYS = ("short", "date", "author", "subject", "verified")
 
 
 def review_of(t: tasks.Task) -> list[dict]:
@@ -129,7 +202,7 @@ def review_of(t: tasks.Task) -> list[dict]:
 def task_view(t: tasks.Task, rows: list[dict]) -> dict:
     return {"id": t.id, "title": t.title, "state": tasks.state(t, rows), "owns": t.owns, "units": t.units,
             "built": t.built, "from": t.source,
-            "commits": [{k: c[k] for k in ("short", "date", "author", "subject")} for c in commits() if t.id in c["tasks"]],
+            "commits": [{k: c[k] for k in COMMIT_KEYS} for c in commits() if t.id in c["tasks"]],
             "review": review_of(t)}
 
 
@@ -167,7 +240,7 @@ def proposal_view(name: str, only: str | None = None) -> dict:
                            "from": e.source, "superseded": e.superseded} for e in decided],
             "tasks": [task_view(t, rows) for t in ts],
             "assumptions": items,
-            "otherCommits": [{k: c[k] for k in ("short", "date", "author", "subject")} for c in commits()
+            "otherCommits": [{k: c[k] for k in COMMIT_KEYS} for c in commits()
                              if name in c["proposals"] and not c["tasks"]] if not only else []}
 
 
@@ -232,7 +305,7 @@ def file_view(path: str) -> dict:
         except TraceError:
             continue
     return {"kind": "file", "file": rel,
-            "commits": [{k: c[k] for k in ("short", "date", "author", "subject", "tasks")} for c in touched],
+            "commits": [{k: c[k] for k in (*COMMIT_KEYS, "tasks")} for c in touched],
             "untraced": [c["short"] for c in touched if not c["tasks"]],
             "traces": traced}
 
@@ -512,13 +585,18 @@ def ref_kind_hint(ref: str) -> str:
 
 # ---------------------------------------------------------------- Markdown
 
+def _stamp(c: dict) -> str:
+    """How a commit says it was verified: its `Verified:` line, or that it has none."""
+    return f"Verified: {c['verified']}" if c.get("verified") else "no `Verified:` line"
+
+
 def _task_md(t: dict) -> list[str]:
     out = [f"### Task {t['id']}: {t['title']} ({t['state']})", ""]
     if t["from"]:
         out.append(f"- Builds the answer to {t['from']}")
     out.append(f"- Owns: {', '.join(t['owns']) or '(nothing)'}; units: {', '.join(t['units']) or '(none yet)'}")
-    out.append("- Commits: " + ("; ".join(f"`{c['short']}` {c['date']} {c['subject']} ({c['author']})" for c in t["commits"])
-                                or "none with its `Task:` trailer"))
+    out.append("- Commits: " + ("; ".join(f"`{c['short']}` {c['date']} {c['subject']} ({c['author']}; {_stamp(c)})"
+                                          for c in t["commits"]) or "none with its `Task:` trailer"))
     if t["review"]:
         out.append("- Review since it was built:")
         out += [f"  - {r['status']}: ({r['lens']}{'/' + r['severity'] if r['severity'] else ''}) {r['title']} ({r['file']})" for r in t["review"]]
@@ -530,7 +608,7 @@ def _task_md(t: dict) -> list[str]:
 def markdown(view: dict) -> str:
     if view["kind"] == "file":
         out = [f"# Trace: {view['file']}", ""]
-        out.append("Commits that changed it: " + (", ".join(f"`{c['short']}` ({', '.join(c['tasks']) or 'no task'})"
+        out.append("Commits that changed it: " + (", ".join(f"`{c['short']}` ({', '.join(c['tasks']) or 'no task'}; {_stamp(c)})"
                                                          for c in view["commits"]) or "none"))
         if view["untraced"]:
             out.append(f"Commits without a `Task:` trailer (not traceable to a task): {', '.join(view['untraced'])}")
@@ -568,7 +646,7 @@ def markdown(view: dict) -> str:
             out += _task_md(t)
     if view.get("otherCommits"):
         out += ["## Other commits naming the proposal", ""]
-        out += [f"- `{c['short']}` {c['date']} {c['subject']}" for c in view["otherCommits"]] + [""]
+        out += [f"- `{c['short']}` {c['date']} {c['subject']} ({_stamp(c)})" for c in view["otherCommits"]] + [""]
     return "\n".join(out).rstrip() + "\n"
 
 

@@ -417,4 +417,49 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Prompts that tell reviewers to run `git show <tree>:.agents/review-context.md`
   - [ ] Other:
 
+- [ ] **A63. With `build stamp --none "<reason>"` when the records show checks did run on the tree, what is printed?** — built (task gate-speed/11 · plugins/discipline/src/discipline/build.py `stamp`; docs/SPEC.md §6.1 `Verified:` bullet)
+  The brief says stamp reports what the records show; it doesn't say what happens when the person's reason contradicts them.
+  - [x] Print the checks that ran and say on standard error that the reason wasn't used (the records win) _(recommended, built)_
+  - [ ] Print `none (<reason>)` as the person asked
+  - [ ] Refuse with exit 2
+  - [ ] Other:
+
+- [ ] **A64. Which tree does `build stamp` report on?** — built (task gate-speed/11 · plugins/discipline/src/discipline/build.py `stamp`)
+  The gate and its cache key on the working tree, so a person with unstaged changes gets a stamp for the working tree.
+  - [x] The working tree as it is (the tree the gate runs on) _(recommended, built)_
+  - [ ] The staged index (what `git commit` takes)
+  - [ ] Other:
+
+- [ ] **A65. When does `build stamp` say `review`?** — built (task gate-speed/11 · plugins/discipline/src/discipline/build.py `stamp`)
+  The spec doesn't say how a person's commit shows it was reviewed.
+  - [x] When every unit the tree changes since HEAD has every lens current in the ledger at its content (a baseline doesn't count); with no unit changed, never _(recommended, built)_
+  - [ ] When the review loop ran at any time since HEAD
+  - [ ] Other:
+
+- [ ] **A66. When does `build commit` add `affected`?** — built (task gate-speed/11 · plugins/discipline/src/discipline/build.py `affected_verified`)
+  The brief says `affected` for the batch's per-task checks. A cached affected pass isn't logged, so it isn't seen.
+  - [x] When the latest passing verification (runs.jsonl, step verify) of any task in the commit, since it started, ran the affected gate _(recommended, built)_
+  - [ ] When the batch holds more than one task
+  - [ ] A new task front-matter field recording the scope
+  - [ ] Other:
+
+- [ ] **A67. How are odd values read: `none` next to other names, unknown names, a line naming nothing, reasons with parentheses?** — built (task gate-speed/11 · plugins/discipline/src/discipline/trace.py `parse_verified`; build.py `verified_value`)
+  The brief asks for parsing tests (case, extra spaces, `none` with and without a reason) but doesn't define the edge cases.
+  - [x] `none` beside other names reads as `none`; unknown names are kept; an empty line counts as no line; reasons the tools write are kept to one line with parentheses turned into brackets _(recommended, built)_
+  - [ ] Any malformed line counts as no line
+  - [ ] Other:
+
+- [ ] **A68. Which commits does the retro `verified` signal count, and how many does the share need?** — built (task gate-speed/11 · plugins/discipline/src/discipline/signals.py `verified`; docs/SPEC.md §6.1)
+  Counting history from before a project stamped would make the share meaningless.
+  - [x] Commits (merges aside) from the first one carrying a `Verified:` line; the share needs 5 commits _(recommended, built)_
+  - [ ] All commits since `commits.since`
+  - [ ] All commits
+  - [ ] Other:
+
+- [ ] **A69. Does the `discipline check` warning cover commits made before this feature existed?** — built (task gate-speed/11 · plugins/discipline/src/discipline/build.py `unstamped_commits`; check.py)
+  The brief says 'like the existing trailer warning'. It is a warning, never a failure.
+  - [x] Yes, every commit since `commits.since`, like the trailer warning (in this repository: 39 commits since 2026-12-01) _(recommended, built)_
+  - [ ] Only from the first stamped commit on
+  - [ ] Other:
+
 ## Settled

@@ -5,7 +5,8 @@
 The same data as `discipline retro --json` (`signals.retro`), drawn with CSS and inline SVG written by
 the standard library: bar and line charts over weeks, the findings funnel, a units x lenses coverage
 grid (docs/proposals/feedback-loop.md §3), the full gate's time as a trend and first-time quality by
-batch size (docs/proposals/gate-speed.md §3.1). No JavaScript, no external URL, nothing fetched: the file
+batch size (docs/proposals/gate-speed.md §3.1), and the share of commits verified by their `Verified:`
+line (§3.8). No JavaScript, no external URL, nothing fetched: the file
 reads offline and can be attached to a pull request. Each section has a title, its charts, one line on
 what it is computed from and one on the action it points at, and says so when there is no data.
 Printable, legible in light and dark (prefers-color-scheme), and every chart has an SVG title with the
@@ -393,6 +394,22 @@ def body(name: str, sig: dict, ids: Ids, pairs: list[dict] | None, now: int) -> 
                         f"<td>{num(r['reworkLines'])}</td></tr>" for r in rows)
         return out + [f'<table><caption class="meta">First-time quality by batch size: the counts</caption>'
                       f"<tr>{head}</tr>{cells}</table>"]
+    if name == "verified":
+        series = ["verified", "none", "missing"]
+        out = [_p(f"Commits since the first <code>Verified:</code> line: {num(sig['commits'])}: {num(sig['verified'])} "
+                  f"verified, {num(sig['none'])} <code>none</code>, {num(sig['missing'])} without a line. Share verified: "
+                  f"{num(sig['verifiedShare'])}."),
+               "<h3>Commits by how they were verified</h3>",
+               bars(ids, "Commits verified, none and without a line", [("commits", [sig[s] for s in series])], series)]
+        if sig["verifiedShare"] is not None:
+            out.append(bars(ids, "Share of commits verified", [("verified", [sig["verifiedShare"]])], ["share"], scale=1.0))
+        if sig["stamps"]:
+            out += ["<h3>Commits per Verified: line</h3>",
+                    bars(ids, "Commits per Verified: line", [(r["stamp"], [r["count"]]) for r in sig["stamps"]], ["commits"])]
+        if sig["reasons"]:
+            out.append(_p("Why nothing ran: " + esc("; ".join(f"{r['reason']} ({r['count']})" for r in sig["reasons"][:10])) + "."))
+        return out + ["<h3>Over weeks</h3>", lines(ids, "Commits verified, none and without a line per week", sig["weeks"],
+                                                     series, ["verified", "none", "without a line"])]
     return []
 
 

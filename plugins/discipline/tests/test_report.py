@@ -14,7 +14,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_team import Repo  # noqa: E402
-from test_signals import gate, row, run  # noqa: E402
+from test_signals import gate, row, run, stamped  # noqa: E402
 from discipline import report, signals  # noqa: E402
 
 DAY = signals.DAY_MS
@@ -106,8 +106,14 @@ def fixture() -> tuple[dict, list[dict]]:
         "gates": signals.gate_time(gates),
         "quality": signals.quality(gates, task_rows + [{"id": "p/03", "built": T0 + 3 * DAY, "units": ["core"]}],
                                    history, events),
+        "verified": signals.verified(VERIFIED_COMMITS),
     }}
     return data, pairs
+
+
+# Commits by their `Verified:` line (docs/proposals/gate-speed.md §3.8): 4 verified, 1 `none`, 1 without.
+VERIFIED_COMMITS = [stamped(T0 + i * DAY, v) for i, v in enumerate(
+    ("gate, review", "gate (cached), review", "none (a typo)", None, "gate, review, affected", "gate, review"))]
 
 
 def empty() -> dict:
@@ -117,7 +123,7 @@ def empty() -> dict:
         "assumptions": signals.assumptions_signal([], NOW), "tasks": signals.tasks_signal([], {}),
         "flakes": signals.flakes([]), "rework": signals.rework([], 0, 14), "flow": signals.flow([], [], {}),
         "coverage": signals.coverage([], NOW), "cost": signals.cost([], [], []), "gates": signals.gate_time([]),
-        "quality": signals.quality([], [], [], [])}}
+        "quality": signals.quality([], [], [], []), "verified": signals.verified([])}}
 
 
 def sections(text: str) -> dict[str, str]:
@@ -341,6 +347,27 @@ class SelfContainedTest(unittest.TestCase):
         self.assertNotIn("<svg", section)
         self.assertIn("<tr><td>1</td><td>1</td><td>1</td>", section)
 
+    def test_the_share_of_commits_verified(self):
+        """docs/proposals/gate-speed.md §3.8: the report shows the share verified, the commits per line and
+        why nothing ran; a stamp is record text, escaped."""
+        data, pairs = fixture()
+        out = sections(report.render(data, pairs))["verified"]
+        self.assertIn("Commits since the first <code>Verified:</code> line: 6: 4 verified, 1 <code>none</code>, "
+                      "1 without a line. Share verified: 0.67.", out)
+        self.assertIn("<title>verified: share 0.67</title>", out)
+        self.assertIn("<title>commits: verified 4</title>", out)
+        self.assertIn("<title>gate, review: commits 2</title>", out)
+        self.assertIn("Why nothing ran: a typo (1).", out)
+        self.assertIn("<tr><th>Week</th><th>verified</th><th>none</th><th>without a line</th></tr>", out)
+        hostile = signals.verified([stamped(T0, "none (<b>x</b>)"), *[stamped(T0 + i, "<i>gate</i>") for i in range(1, 6)]])
+        text = report.section("verified", hostile, report.Ids())
+        self.assertNotIn("<b>", text)
+        self.assertNotIn("<i>", text)
+        self.assertIn("&lt;b&gt;x&lt;/b&gt;", text)
+        few = report.section("verified", signals.verified([stamped(T0, "gate")]), report.Ids())
+        self.assertIn('class="little"', few)
+        self.assertNotIn("share 1</title>", few)  # no share drawn from one commit
+
     def test_the_same_data_renders_the_same_file(self):
         data, pairs = fixture()
         self.assertEqual(report.render(data, pairs), report.render(json.loads(json.dumps(data)), pairs))
@@ -469,9 +496,9 @@ class CommandTest(unittest.TestCase):
         page = check_page(self, text)
         self.assertEqual(page.errors, [])
         found = sections(text)
-        # gates and quality were added by docs/proposals/gate-speed.md §3.1.
+        # gates and quality were added by docs/proposals/gate-speed.md §3.1, verified by §3.8.
         self.assertEqual(list(found), ["findings", "kinds", "assumptions", "tasks", "flakes", "rework", "flow",
-                                       "coverage", "cost", "gates", "quality"])
+                                       "coverage", "cost", "gates", "quality", "verified"])
         self.assertIn('class="empty"', found["findings"])
         # The repository has a unit with lenses, never reviewed: the grid shows it.
         self.assertIn("<title>core × ", found["coverage"])

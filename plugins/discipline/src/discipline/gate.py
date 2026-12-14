@@ -93,11 +93,13 @@ def gate_cache_tracked() -> bool:
     return r.returncode == 0
 
 
-def gate_passed_at(command: str, code: str, scope: str = "full") -> str:
+def gate_passed_at(command: str | None, code: str, scope: str = "full") -> str:
     """When `command` last passed on the code `code` (`code_tree`) in `scope` (a row without one is the
     full gate's), from the local gate cache; "" when it never did, or the cache is missing or unreadable
-    (lines that aren't rows are skipped): a run then."""
-    if not command or not code:
+    (lines that aren't rows are skipped): a run then. `command` None matches any command: the affected
+    gate's command varies with the files it was given, so `discipline build stamp` asks only whether
+    some affected run passed on this code."""
+    if command == "" or not code:
         return ""
     try:
         lines = review.GATE_CACHE.read_text(encoding="utf-8").splitlines()
@@ -109,7 +111,8 @@ def gate_passed_at(command: str, code: str, scope: str = "full") -> str:
             row = json.loads(line)
         except ValueError:
             continue
-        if (isinstance(row, dict) and row.get("tree") == code and row.get("command") == command
+        if (isinstance(row, dict) and row.get("tree") == code
+                and (command is None or row.get("command") == command)
                 and (row.get("scope") or "full") == scope):
             at = max(at, str(row.get("at") or "?"))
     return at

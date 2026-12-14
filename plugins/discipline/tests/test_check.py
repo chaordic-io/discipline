@@ -10,7 +10,7 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from discipline import __version__, lenses  # noqa: E402
+from discipline import __version__, check, lenses  # noqa: E402
 from test_team import clean_env  # noqa: E402
 
 FILLED = {"product": "Invoicing", "kinds": ["web-app"], "languages": ["en"], "interfaces": [],
@@ -224,6 +224,20 @@ class CliTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, (cmd, r.stderr))
 
 
+class CommitsWarningTest(unittest.TestCase):
+    """The one form of `discipline check`'s commit warnings (review finding gate#1)."""
+
+    def test_the_count_the_date_and_at_most_ten_shas_then_a_marker(self):
+        self.assertEqual(check._commits_warning(["a1", "b2"], "2026-01-01", "lack X"),
+                         "2 commits since 2026-01-01 lack X: a1, b2")
+        ten = [f"c{n}" for n in range(check.SHAS_SHOWN)]
+        self.assertFalse(check._commits_warning(ten, "d", "w").endswith(" …"))
+        many = check._commits_warning([*ten, "extra"], "d", "w")
+        self.assertTrue(many.startswith(f"{check.SHAS_SHOWN + 1} commits since d w: "))
+        self.assertTrue(many.endswith("c9 …"))
+        self.assertNotIn("extra", many)
+
+
 class UntracedCommitsTest(unittest.TestCase):
     """The gate warns, never fails, about commits since `commits.since` that name no task or proposal."""
 
@@ -265,7 +279,9 @@ class UntracedCommitsTest(unittest.TestCase):
         r.git("merge", "-q", "--no-ff", "-m", "merge the side branch", "side")
         merge = r.git("rev-parse", "--short", "HEAD").strip()
         out = self.check()
-        warns = [w for w in out["warnings"] if w.startswith("commits")]
+        # Since docs/proposals/gate-speed.md §3.8 the same commits also get the `Verified:` warning
+        # (UnstampedCommitsTest); this test is about the trailers naming a task.
+        warns = [w for w in out["warnings"] if w.startswith("commits") and "`Verified:`" not in w]
         self.assertEqual(len(warns), 1)
         self.assertIn("name no task or proposal", warns[0])
         self.assertNotIn("commits", " ".join(out["problems"]))
@@ -280,6 +296,50 @@ class UntracedCommitsTest(unittest.TestCase):
         self.assertFalse([w for w in self.check()["warnings"] if w.startswith("commits")])
         self.since("<YYYY-MM-DD>")  # the template's placeholder: not set yet
         self.assertFalse([w for w in self.check()["warnings"] if w.startswith("commits")])
+
+    def stamp_warnings(self) -> list[str]:
+        return [w for w in self.check()["warnings"] if w.startswith("commits") and "`Verified:`" in w]
+
+    def test_commits_since_the_date_without_a_verified_line_are_named(self):
+        """docs/proposals/gate-speed.md §3.8: a warning like the trailers', over a real git repository;
+        `Verified: none (<reason>)` and `none` alone are stamps, any case and spacing, merges left out."""
+        r = self.repo
+        self.assertEqual(self.stamp_warnings(), [])  # no date: no check
+        self.since("2000-01-01")
+        r.commit("policy set\n\nTask: invoicing/01")
+        policy = r.git("rev-parse", "--short", "HEAD").strip()
+        stamped = []
+        for n, line in enumerate(("Verified: gate, review", "verified :  GATE (cached) ,affected",
+                                  "Verified: none (a typo, in a comment)", "VERIFIED: none")):
+            r.write("src/a.py", f"a = {n + 10}\n")
+            r.commit(f"stamped {n}\n\nTask: invoicing/01\n{line}")
+            stamped.append(r.git("rev-parse", "--short", "HEAD").strip())
+        r.write("src/a.py", "a = 99\n")
+        r.commit("an empty stamp\n\nVerified:   ")
+        empty = r.git("rev-parse", "--short", "HEAD").strip()
+        r.write("src/a.py", "a = 100\n")
+        r.commit("Verified: gate\n\nonly in the subject, so not a trailer")
+        subject = r.git("rev-parse", "--short", "HEAD").strip()
+        r.git("checkout", "-q", "-b", "side", "HEAD~1")
+        r.write("src/side.py", "s = 1\n")
+        r.commit("on a side branch\n\nVerified: gate")
+        r.git("checkout", "-q", "main")
+        r.git("merge", "-q", "--no-ff", "-m", "merge the side branch", "side")
+        merge = r.git("rev-parse", "--short", "HEAD").strip()
+        [warn] = self.stamp_warnings()
+        self.assertIn("have no `Verified:` line", warn)
+        self.assertIn("`discipline build stamp`", warn)
+        named = warn.rsplit(": ", 1)[1].replace(" …", "").split(", ")
+        self.assertIn(policy, named)
+        self.assertIn(empty, named)  # a line naming nothing is no stamp
+        self.assertIn(subject, named)
+        self.assertNotIn(merge, named)
+        for sha in stamped:
+            self.assertNotIn(sha, named)
+        self.assertEqual(int(warn.split()[1]), len(named))
+        self.assertNotIn("commits", " ".join(self.check()["problems"]))
+        self.since("2999-01-01")
+        self.assertEqual(self.stamp_warnings(), [])
 
     def policy(self, name: str) -> None:
         """.agents/WORKING.md "Git" with the one policy chosen, as bootstrap leaves it."""

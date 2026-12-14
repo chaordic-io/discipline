@@ -7,7 +7,7 @@ export const meta = {
     { title: 'Build', detail: 'one builder per task, inside its paths; in parallel worktrees when concurrency > 1 and no batch is open' },
     { title: 'Verify', detail: 'bring the work back, then `discipline tasks built --strict` (with `--affected` in batches): acceptance tests, tests with code, the gate; one repair attempt' },
     { title: 'Review', detail: 'the review loop over the units the batch built, once' },
-    { title: 'Commit', detail: 'when agents commit: the full gate, then one commit with every task’s Task and Proposal trailers; one repair over the batch when that gate fails; the branch pushed after it when agents push' },
+    { title: 'Commit', detail: 'when agents commit: the full gate, then one commit with every task’s Task and Proposal trailers and a Verified line saying what ran; one repair over the batch when that gate fails; the branch pushed after it when agents push' },
     { title: 'Record', detail: 'log the run in .claude/review/runs.jsonl (`discipline build record`)' },
   ],
 }

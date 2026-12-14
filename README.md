@@ -489,6 +489,14 @@ Every record points at the ones it came from, and commits name what they cover:
   writes them). Commit per task, or per proposal: a branch per proposal, a commit per task on it,
   squash-merged with every task's trailers. The choice can change during a project's life; the gate
   warns about commits since the policy's date that name nothing.
+- **Every commit says how it was verified** in a `Verified:` trailer (at the end of the message, in the
+  same final paragraph as `Task:`/`Proposal:`; the tools read it only there): what actually ran on the
+  committed tree (`gate`, or `gate (cached)` when its pass on the same code was reused; `review`;
+  `affected` for a batch's per-task checks), or `Verified: none (<reason>)`. `discipline build commit`
+  writes it; for a person's own commit, `discipline build stamp [--none "<reason>"]` prints it from the
+  records `discipline gate` writes, running nothing (`git commit --trailer "$(discipline build stamp)"`).
+  The gate warns about commits since the policy's date without one; `discipline trace` shows it per
+  commit, and the retro counts commits by it.
 - **Decisions** say where they came from (`from:` a proposal, a task or an assumption, empty for one
   that came from nowhere in particular), and the gate fails on a `from:` that names something that
   doesn't exist; tasks built from an answer say which (`from:`).
@@ -695,6 +703,7 @@ computed from and what it points at:
 | **Flow** | How long from accepted to built to reviewed? | Review lagging behind building. |
 | **Review coverage** | Which units and lenses are stale, and for how long? | Where the risk is now. |
 | **Cost** | Agents and minutes per run, per fixed finding, per built task. | What a change costs, and whether it is getting cheaper. |
+| **Commits verified** | How was each commit checked (its `Verified:` line)? | Many commits with `none` or no line: the gate before every commit, and people stamping their own. |
 
 A signal without enough data says so instead of showing a misleading number. `--since` narrows it to
 a period (since the last retro, say), and `--json` is what the report and `/discipline:retro` read.
@@ -901,7 +910,7 @@ skill, when task files are inconsistent (an unknown status,
 a missing proposal or dependency, a dependency cycle, two building tasks owning the same paths), and when
 a decision's `from:` names a proposal, task or assumption that doesn't exist. It warns, never fails, about what waits for a person or is merely
 untidy: open and answered assumptions, blocked tasks, spec markers that point nowhere, commits without
-trailers, over-budget handover files.
+trailers or without a `Verified:` line, over-budget handover files.
 
 ## The `discipline` command
 
@@ -911,7 +920,7 @@ trailers, over-budget handover files.
 | `discipline check` | The gate checks. |
 | `discipline gate [--affected [--since REV]] [--no-cache] [--json]` | Run the project's gate, or with `--affected` only the checks the changed files affect (`affectedGate`); timed, logged and cached by scope. |
 | `discipline tasks new · list · plan · start · built · set` | Tasks from accepted proposals: create one; every task with its state (`--json` for a tracker); what can start next; mark one building, then built after its checks (records the units the review loop reviews next); block, drop or re-ready one. |
-| `discipline build plan · prepare · integrate · commit · push · repair · reopen · cleanup · record` | The build loop's bookkeeping: what to build with the settings, each builder's brief (with the `builder` overlay) and when a batch closes (`--batch`); a builder's place (in place or a worktree) and guard; bringing a worktree's work back; committing through the gate with trailers; pushing the branch to its upstream when agents push (`commits.push`; never forced, never the default branch unless `commits.pushDefault`); confining one repair to a batch whose gate fails, and putting it back to building when it still fails; clearing what a dead run left; logging the run to `.claude/review/runs.jsonl`. |
+| `discipline build plan · prepare · integrate · commit · stamp · push · repair · reopen · cleanup · record` | The build loop's bookkeeping: what to build with the settings, each builder's brief (with the `builder` overlay) and when a batch closes (`--batch`); a builder's place (in place or a worktree) and guard; bringing a worktree's work back; committing through the gate with trailers and a `Verified:` line saying what ran; printing that line for a person's own commit (`stamp`, running nothing); pushing the branch to its upstream when agents push (`commits.push`; never forced, never the default branch unless `commits.pushDefault`); confining one repair to a batch whose gate fails, and putting it back to building when it still fails; clearing what a dead run left; logging the run to `.claude/review/runs.jsonl`. |
 | `discipline assumptions [list] · add · settle` | The checklists in `docs/assumptions/`: what is open, answered, to discuss or unclear; add questions (built on, or `--blocking`; `--json` for several); settle an answer into its decision and, when it asks for a change, a task. |
 | `discipline trace <proposal \| task \| assumption \| file>` | How and why something was built: the request, decisions, tasks, commits, review outcomes and answers (`--json` too). |
 | `discipline decisions new · list · confirm · search · index · check · migrate` | A new decision file (`--from` where it came from, `--supersedes` to replace one); the decisions in force, filtered by kind, who decided, area or spec section; people confirming a decision an agent recorded alone; search decisions, proposals, tasks and answered questions before asking or designing; the index; convert pre-0.5 decisions to front matter. |

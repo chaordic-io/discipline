@@ -32,6 +32,7 @@ are built as its tasks, like any other proposal's.
    | `cost` | agents or minutes per fixed finding rising | the lenses that cost the most for what they find |
    | `gates` | `growing` true (the later runs' median at least 1.25x the earlier runs') | make the gate faster (parallel tests, caching, a slow check made cheaper) in the gate's own files; for the checks while building, an `affectedGate` in `.claude/review/project.json` (the checks the changed files affect, from the stack's own tools; builders and fixers run it through `discipline gate --affected`) or a narrower one when it is set but slow; the full gate stays before every commit |
    | `quality` | `batch.propose` is `smaller` or `larger` | `build.batch` in `.claude/review/project.json` (`{"tasks": N, "lines": M}`, one task by default): `smaller` lowers `tasks` (back to 1 if one task at a time is the only healthy size), `larger` raises it by one, citing `batch.why`; a batch is one task without an `affectedGate`, so a project without one proposes the `affectedGate` first and leaves `build.batch` as it is |
+   | `verified` | a low `verifiedShare`; many `none` or `missing` | a note in `.agents/WORKING.md` that every commit passes the gate first and people stamp their own (`discipline build stamp`, `Verified: none (<reason>)` when nothing ran); the `reasons` say what skipped the gate |
 
 3. **Look at the records behind each one** before proposing anything: the findings themselves
    (`discipline review show <unit>`, `discipline review evidence --since <date>`,

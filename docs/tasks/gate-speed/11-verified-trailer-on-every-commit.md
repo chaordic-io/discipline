@@ -1,13 +1,19 @@
 ---
 title: 'Verified: trailer on every commit'
 proposal: docs/proposals/gate-speed.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/skills/, README.md, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/check.py, plugins/discipline/src/discipline/trace.py, plugins/discipline/src/discipline/signals.py, plugins/discipline/src/discipline/report.py, plugins/discipline/src/discipline/tasks.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/workflows/build-loop.js, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_check.py, plugins/discipline/tests/test_trace.py, plugins/discipline/tests/test_signals.py, plugins/discipline/tests/test_report.py, plugins/discipline/tests/test_plugin.py, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [gate-speed/10]  # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: []                     # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_check.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-14T16:32:48.021Z'
+base: 3d82ed50f5943d287e8486d99626871c4c58d65f
+built: '2026-12-14T16:51:46.882Z'
+built-tree: 894bccba8ddb7da03f15b37de32b305550ed3503
+units: [cli, feedback, gate, method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -39,3 +45,13 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+- `build commit` writes `Verified:` after `Task:`/`Proposal:`; `affected` comes from the runs log's
+  passing `verify` gate lines (decision
+  docs/decisions/2026-12-14-the-verified-line-is-worked-out-from-the-records-never-from-.md).
+- `build stamp` reads the working tree, the gate cache and the ledger; `--none` while checks ran: the
+  checks win, a note on standard error. Exit 0 for `none` too.
+- Parsing (`trace.parse_verified`): case and spaces free, reasons may hold commas and parentheses,
+  unknown names kept, `none` beside other names is `none`, a line naming nothing is no line.
+- Retro `verified` counts from the first stamped commit, 5 commits for the share; the check warns
+  from `commits.since` (in this repository that is every commit since 2026-12-01).
+- The `smoke` slot is in `build.verified_value` but nothing sets it until gate-speed/12.

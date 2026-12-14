@@ -14,6 +14,10 @@ this project.
 - **Every commit names what it covers,** in git trailers at the end of its message: `Task: <proposal>/<NN>`
   (one per task) and `Proposal: <name>`, so `discipline trace` can link the code to the request, the
   decisions and the review. `discipline build commit` writes them; a commit outside any task has none.
+  Every commit also says how it was verified, in a `Verified:` trailer in the same final paragraph
+  (`discipline build commit` writes it; for any other commit, run `discipline gate`, then `discipline
+  build stamp` prints it, e.g. `git commit --trailer "$(discipline build stamp)"`; `Verified: none
+  (<reason>)` when nothing ran).
 
 <!-- ADAPT: the granularity the user chose in bootstrap batch 3, with the date; keep `commits` in
 .claude/review/project.json the same (the tools read it there):

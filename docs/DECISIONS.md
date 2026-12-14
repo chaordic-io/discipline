@@ -8,6 +8,7 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
+| 2026-12-14 | [The Verified line is worked out from the records, never from what an agent says ran](decisions/2026-12-14-the-verified-line-is-worked-out-from-the-records-never-from-.md) | technical | agent | build |  |
 | 2026-12-14 | [The affected gate gets code files only; deletions run the full gate](decisions/2026-12-14-the-affected-gate-gets-code-files-only-deletions-run-the-ful.md) | technical | agent | build |  |
 | 2026-12-14 | [Review context is computed from the records and carried by the plan](decisions/2026-12-14-review-context-is-computed-from-the-records-and-carried-by-t.md) | technical | agent | review |  |
 | 2026-12-14 | [One commit per batch; every commit passes the full gate](decisions/2026-12-14-one-commit-per-batch-every-commit-passes-the-full-gate.md) | product | people (maintainer) | build, review |  |

@@ -366,6 +366,103 @@ class BuildTest(unittest.TestCase):
         r.review_all("billing")
         r.ok("build", "commit", "invoicing/01", "--reviewed")
 
+    def verified(self) -> str:
+        return self.repo.git("log", "-1", "--format=%(trailers:key=Verified,valueonly)").strip()
+
+    def test_the_commit_says_what_ran_on_the_committed_tree(self):
+        """docs/proposals/gate-speed.md §3.8: `Verified:` after the trailers: `gate` when the commit's gate
+        ran, `gate (cached)` when it reused the verification's pass on the same code, `review` only with
+        --reviewed (the review checked)."""
+        r = self.repo
+        self.build_numbers()
+        r.ok("build", "commit", "invoicing/01", "--no-cache")
+        self.assertEqual(self.verified(), "gate")
+        body = r.git("log", "-1", "--format=%B").rstrip("\n").splitlines()
+        self.assertEqual(body[-3:], ["Task: invoicing/01", "Proposal: invoicing", "Verified: gate"])
+        self.json("build", "prepare", "invoicing/02")
+        r.write("src/pages/home.py", "home = 1\n")
+        r.write("tests/pages/test_home.py", "def test(): pass\n")
+        self.json("build", "integrate", "invoicing/02")
+        r.ok("tasks", "built", "invoicing/02")
+        r.review_all("core")
+        r.ok("build", "commit", "invoicing/02", "--reviewed")
+        self.assertEqual(self.verified(), "gate (cached), review")
+
+    def test_the_verified_value_per_combination_reads_back_as_written(self):
+        build = build_module()
+        from discipline import trace  # noqa: PLC0415
+        for gate in (False, True):
+            for cached in (False, True):
+                for reviewed in (False, True):
+                    for smoke in (False, True):
+                        for affected in (False, True):
+                            value = build.verified_value(gate, cached, reviewed, smoke, affected)
+                            want = [n for n, on in (("gate (cached)" if cached else "gate", gate), ("review", reviewed),
+                                                    ("smoke", smoke), ("affected", affected)) if on]
+                            self.assertEqual(value, ", ".join(want) or "none")
+                            self.assertEqual(trace.verified_value(value), value)  # what trace and retro read
+                            parsed = trace.parse_verified(value)
+                            self.assertEqual(parsed["none"], not want)
+                            self.assertEqual(parsed["cached"], gate and cached)
+        self.assertEqual(build.verified_value(reason="docs only, a typo"), "none (docs only, a typo)")
+        # One line, and parentheses that would end the reason early made brackets: it reads back whole.
+        odd = build.verified_value(reason="  no (real)\n change ")
+        self.assertEqual(odd, "none (no [real] change)")
+        self.assertEqual(trace.parse_verified(odd)["reason"], "no [real] change")
+        self.assertEqual(build.verified_value(gate=True, reason="ignored: something ran"), "gate")
+        self.assertEqual(build.message([], "Fix", "none (typo)").splitlines()[-1], "Verified: none (typo)")
+        self.assertNotIn("Verified", build.message([], "Fix"))
+
+    def test_stamp_reports_what_the_records_show_ran_on_the_tree_running_nothing(self):
+        """`discipline build stamp` for a person's own commit: nothing recorded is `none` (with --none, the
+        reason); a full gate pass on this code is `gate`; every changed unit reviewed adds `review`; a
+        change to the code after the pass loses it. It runs nothing: the gate here would fail."""
+        r = self.repo
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        self.assertEqual(r.ok("build", "stamp").strip(), "Verified: none")
+        out = r.run("build", "stamp", "--none", "a comment only")
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, "Verified: none (a comment only)"))
+        self.assertIn("note: the full gate has not passed on this code", out.stderr)
+        self.assertIn("not every lens of billing is reviewed", out.stderr)
+        r.ok("gate")
+        self.assertEqual(r.ok("build", "stamp").strip(), "Verified: gate")
+        r.review_all("billing")
+        self.assertEqual(r.ok("build", "stamp").strip(), "Verified: gate, review")
+        noted = r.run("build", "stamp", "--none", "nothing ran")
+        self.assertEqual(noted.stdout.strip(), "Verified: gate, review")  # the records win
+        self.assertIn("names them rather than the reason", noted.stderr)
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project["gate"] = "exit 1"  # stamp never runs it: the line stays what the records show
+        r.write(".claude/review/project.json", json.dumps(project))
+        self.assertEqual(r.ok("build", "stamp").strip(), "Verified: review")  # a different gate passed nothing
+        project["gate"] = "true"
+        r.write(".claude/review/project.json", json.dumps(project))
+        self.assertEqual(r.ok("build", "stamp").strip(), "Verified: gate, review")
+        r.write("src/billing/numbers.py", "seq = 2\n")
+        self.assertEqual(r.ok("build", "stamp").strip(), "Verified: none")
+        self.assertEqual(len([g for g in self.runs() if g.get("kind") == "gate"]), 1)  # only `discipline gate` ran
+
+    def test_stamp_says_affected_only_for_an_affected_pass_on_this_code(self):
+        """`discipline build stamp` reads `affected` from the gate cache: a pass of `discipline gate
+        --affected` on this code (whatever command the files made), not a full pass, and lost once the code
+        changes or the cache is one git tracks (other machines' passes; review finding records#2)."""
+        r = self.repo
+        self.set_affected_gate("true {files}")
+        r.ok("build", "prepare", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        self.assertEqual(self.json("gate", "--affected", "--json")["scope"], "affected")
+        self.assertEqual(r.ok("build", "stamp").strip(), "Verified: affected")
+        r.ok("gate")
+        self.assertEqual(r.ok("build", "stamp").strip(), "Verified: gate, affected")
+        r.write("src/billing/numbers.py", "seq = 2\n")
+        self.assertEqual(r.ok("build", "stamp").strip(), "Verified: none")
+        r.ok("gate")  # a full pass alone is not the affected checks
+        self.assertEqual(r.ok("build", "stamp").strip(), "Verified: gate")
+        self.assertEqual(self.json("gate", "--affected", "--json")["scope"], "affected")
+        self.assertEqual(r.ok("build", "stamp").strip(), "Verified: gate, affected")
+        r.git("add", "-f", ".claude/review/gate.jsonl")  # a tracked cache: no code tree is read
+        self.assertEqual(r.ok("build", "stamp").strip(), "Verified: none")
+
     def test_a_worktree_has_the_uncommitted_records_and_its_patch_applies_on_them(self):
         r = self.repo
         r.write("docs/SPEC.md", "# Spec\n\n## Numbers\nOne sequence.\n")  # uncommitted, as after the answers step
@@ -594,6 +691,35 @@ class BatchTest(unittest.TestCase):
         self.assertEqual([(g["scope"], g["step"], g["tasks"]) for g in gates if g.get("kind") == "gate"],
                          [("affected", "verify", ["invoicing/01"]), ("affected", "verify", ["invoicing/02"]),
                           ("full", "commit", ["invoicing/01", "invoicing/02"])])  # every commit passes the full gate
+
+    def test_a_batch_verified_with_the_affected_checks_says_so(self):
+        """gate-speed.md §3.8: `affected` names the batch's per-task checks; the commit's full gate ran (an
+        affected pass is not a full one), and the review ran with --reviewed."""
+        r = self.repo
+        self.build("invoicing/01", "billing/numbers")
+        self.build("invoicing/02", "pages/home", 1, "invoicing/01")
+        r.review_all("billing", "core")
+        r.ok("build", "commit", "invoicing/01", "invoicing/02", "--reviewed")
+        self.assertEqual(r.git("log", "-1", "--format=%(trailers:key=Verified,valueonly)").strip(), "gate, review, affected")
+        # Verified with the full gate instead (`tasks built` without --affected): no `affected`.
+        self.json("build", "prepare", "invoicing/03")
+        r.write("src/schema/tables.py", "x = 1\n")
+        r.write("tests/schema/test_tables.py", "def test(): pass\n")
+        self.json("build", "integrate", "invoicing/03")
+        r.ok("tasks", "built", "invoicing/03", "--strict")
+        r.ok("build", "commit", "invoicing/03")
+        self.assertEqual(r.git("log", "-1", "--format=%(trailers:key=Verified,valueonly)").strip(), "gate (cached)")
+
+    def test_the_latest_verification_of_a_task_decides_whether_its_batch_says_affected(self):
+        """build.affected_verified: verified with the affected checks, then again with the full gate, the
+        task's latest passing verification is the full gate's, so the commit names no `affected` (review
+        finding records#2)."""
+        r = self.repo
+        self.build("invoicing/01", "billing/numbers")
+        r.ok("build", "reopen", "invoicing/01")  # building again, its start kept: both verifications count
+        r.ok("tasks", "built", "invoicing/01", "--strict")
+        r.ok("build", "commit", "invoicing/01")
+        self.assertNotIn("affected", r.git("log", "-1", "--format=%(trailers:key=Verified,valueonly)"))
 
     def test_a_failing_batch_gate_gets_one_repair_over_the_joint_paths_then_goes_back_to_building(self):
         r = self.repo

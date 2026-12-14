@@ -30,12 +30,19 @@
                           run the gate (timed and logged in the runs log with the tasks it commits, the
                           batch; not run again when it already passed with the same command on the
                           same code, as after `tasks built` when the review changed no code, unless
-                          --no-cache), then commit with `Task:` and `Proposal:` trailers: changes to
+                          --no-cache), then commit with `Task:` and `Proposal:` trailers and a
+                          `Verified:` line (`gate`, or `gate (cached)` when its pass was reused;
+                          `review` with --reviewed; `affected` when the tasks were verified with the
+                          affected checks): changes to
                           tracked files, and new files only under the tasks' paths, the records, or
                           seen by the tasks' verification; other new files are left out and named, and
                           a left-out code file refuses the commit (the gate would pass on a tree that
                           isn't committed); refused too while another task's unverified changes are in
                           the tree, and with --reviewed while a named task's units await review
+    discipline build stamp [--none REASON]
+                          print the `Verified:` line for a person's own commit, running nothing: what
+                          the records show ran on the working tree as it is (`gate`, `review`,
+                          `affected`), or `none` (`none (REASON)` with --none) when nothing did
     discipline build push
                           push the current branch to its upstream (to the remote branch it tracks,
                           never forced); refused on the default branch unless `commits.pushDefault`
@@ -79,6 +86,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Callable
 
 from . import gate as gates, overlays, review, tasks, trace, work
 
@@ -319,16 +327,50 @@ def strays(t: tasks.Task, started: str, now: str) -> list[str]:
     return tasks.not_allowed(t, started, changed, t.owns + others)
 
 
-def message(ts: list[tasks.Task], text: str = "") -> str:
+def message(ts: list[tasks.Task], text: str = "", verified: str = "") -> str:
     """The commit message: one task's title, or for a batch a subject naming its tasks and a body listing
-    each with its title; then every task's `Task:` and every proposal's `Proposal:` trailer."""
+    each with its title; then every task's `Task:` and every proposal's `Proposal:` trailer, and the
+    `Verified:` line (`verified_value`) when given."""
     proposals = sorted({Path(t.proposal).stem for t in ts if t.proposal})
     subject = text.strip() or (ts[0].title if len(ts) == 1 else f"{len(ts)} tasks: {', '.join(t.id for t in ts)}")
     lines = [subject, ""]
     if len(ts) > 1:
         lines += [f"- {t.id}: {t.title}" for t in ts] + [""]
     lines += [f"Task: {t.id}" for t in ts] + [f"Proposal: {p}" for p in proposals]
+    if verified:
+        lines.append(f"Verified: {verified}")
     return "\n".join(lines) + "\n"
+
+
+def verified_value(gate: bool = False, cached: bool = False, reviewed: bool = False, smoke: bool = False,
+                   affected: bool = False, reason: str = "") -> str:
+    """The value of a `Verified:` line (docs/proposals/gate-speed.md §3.8): what ran on the committed
+    tree, in the order `trace.VERIFIED_CHECKS` gives: `gate` (`gate (cached)` when its pass on the same
+    code was reused), `review`, `smoke`, `affected` (the checks each task of the batch was verified with);
+    `none`, with `reason` in parentheses when given, when nothing ran. The reason is kept to one line, its
+    parentheses made brackets, so the line reads back as it was written (`trace.parse_verified`)."""
+    ran = [name for name, on in (("gate (cached)" if cached else "gate", gate), ("review", reviewed),
+                                  ("smoke", smoke), ("affected", affected)) if on]
+    if ran:
+        return ", ".join(ran)
+    why = " ".join(str(reason or "").replace("(", "[").replace(")", "]").split())
+    return f"{trace.NONE} ({why})" if why else trace.NONE
+
+
+def affected_verified(ts: list[tasks.Task]) -> bool:
+    """Whether the latest passing verification (`tasks built`) of any of the tasks, since it started, ran
+    the affected checks rather than the full gate, as the gate runs in the runs log record them (a
+    batch's per-task checks, gate-speed.md §3.4)."""
+    ids = {t.id: tasks.stamp_ms(t.started) for t in ts}
+    latest: dict[str, str] = {}
+    for g in review.gates():
+        named = g.get("tasks") if isinstance(g.get("tasks"), list) else []
+        if g.get("step") != "verify" or g.get("passed") is not True:
+            continue
+        for tid in named:
+            if tid in ids and (g.get("started") or 0) >= ids[tid]:
+                latest[tid] = str(g.get("scope") or "full")
+    return "affected" in latest.values()
 
 
 def verified_new(t: tasks.Task) -> set[str]:
@@ -401,7 +443,9 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
         git("add", "--", *keep)
     if not set(git("diff", "--cached", "--name-only").stdout.splitlines()) - {runs_log, ""}:
         raise BuildError("nothing to commit")  # the gate's own line in the runs log is not the tasks' work
-    r = subprocess.run(["git", "commit", "-q", "-F", "-"], cwd=review.ROOT, input=message(ts, text),
+    # What ran on the tree committed: the gate (run, or its pass reused), the review when `reviewed` checked it.
+    verified = verified_value(gate=gate, cached=bool(reused), reviewed=reviewed, affected=affected_verified(ts))
+    r = subprocess.run(["git", "commit", "-q", "-F", "-"], cwd=review.ROOT, input=message(ts, text, verified),
                        capture_output=True, text=True)
     if r.returncode != 0:
         raise BuildError(f"git commit failed (is a git identity configured?): {(r.stderr or r.stdout).strip()[:400]}")
@@ -473,14 +517,61 @@ def reopen(tids: list[str]) -> list[str]:
     return [t.id for t in ts]
 
 
-def untraced_commits(limit: int = 200) -> list[str]:
-    """Commits since `commits.since` that name no task or proposal in their trailers (merges aside), so
-    `discipline trace` can't tie them to anything. Empty when no date is set."""
+def _commits_since(keep: Callable[[dict], bool], limit: int = 200) -> list[str]:
+    """The short SHAs of the commits since `commits.since` (merges aside) for which `keep(commit)` holds,
+    among the last `limit` commits (`trace.commits`). Empty when no date is set. The one filter behind
+    every commit check of `discipline check`."""
     since = str(settings()["commits"].get("since") or "")
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", since):
         return []
     return [c["short"] for c in trace.commits(limit)
-            if c["date"] >= since and len(c["parents"]) <= 1 and not c["tasks"] and not c["proposals"]]
+            if c["date"] >= since and len(c["parents"]) <= 1 and keep(c)]
+
+
+def untraced_commits() -> list[str]:
+    """Commits since `commits.since` that name no task or proposal in their trailers (merges aside), so
+    `discipline trace` can't tie them to anything. Empty when no date is set."""
+    return _commits_since(lambda c: not c["tasks"] and not c["proposals"])
+
+
+def unstamped_commits() -> list[str]:
+    """Commits since `commits.since` without a readable `Verified:` line (merges aside), so nobody can tell
+    how they were checked (gate-speed.md §3.8; `Verified: none (<reason>)` is a stamp). Empty when no
+    date is set."""
+    return _commits_since(lambda c: not c["verified"])
+
+
+def stamp(reason: str = "") -> tuple[str, list[str]]:
+    """The `Verified:` line for a person's own commit, from what the records show ran on the working tree
+    as it is now, running nothing: `gate` when the full gate passed on this code (the local gate cache),
+    `review` when every unit the tree changes since HEAD is reviewed at its current content (each of its
+    lenses current in the ledger; a baseline is not a review), `affected` when the affected checks passed
+    on this code; `none` (`none (<reason>)` with `reason`) when none of them did. Returns the line and
+    notes for the person: what the records don't show, and a reason given though checks ran (the records
+    win: the line says what ran)."""
+    tree = review.snapshot_tree()
+    code = "" if gates.gate_cache_tracked() else gates.code_tree(tree)
+    gate_ok = bool(gates.gate_passed_at(gates.gate_command(), code, "full"))
+    affected_ok = bool(gates.gate_passed_at(None, code, "affected"))
+    head = review.head_tree()
+    changed = tasks.changed_since(head, tree) if head else review.repo_files()
+    units = sorted({u for f in changed if (u := review.unit_of(f))})
+    reviewed_ok = False
+    if units:
+        ledger = review.reviewed()
+        review_set, _, hashes = review.review_units(review.repo_files(), ledger, set(units))
+        base = review.baselined()
+        reviewed_ok = all(review.pair_state(u["id"], lens, hashes[u["id"]][lens], ledger, base) == "ok"
+                          for u in review_set for lens in u["lenses"])
+    notes = []
+    if not gate_ok:
+        notes.append("the full gate has not passed on this code (`discipline gate` runs it)")
+    if units and not reviewed_ok:
+        notes.append(f"not every lens of {', '.join(units)} is reviewed at its current content")
+    value = verified_value(gate=gate_ok, reviewed=reviewed_ok, affected=affected_ok, reason=reason)
+    if reason.strip() and not value.startswith(trace.NONE):
+        notes.append("the records show checks ran on this tree, so the line names them rather than the reason")
+    return f"Verified: {value}", notes
 
 
 def working_policy(text: str) -> tuple[str, str, str] | None:
@@ -614,6 +705,9 @@ def main(argv: list[str] | None = None) -> int:
     co.add_argument("--message", default="", help="the subject line (default: the task's title)")
     co.add_argument("--reviewed", action="store_true", help="refuse tasks whose units await review since they were built")
     co.add_argument("--no-cache", action="store_true", help="run the gate even when it already passed on this code")
+    st = sub.add_parser("stamp")
+    st.add_argument("--none", default="", metavar="REASON",
+                    help="why nothing ran: `Verified: none (REASON)` when the records show no check ran on this tree")
     sub.add_parser("push")
     sub.add_parser("cleanup")
     sub.add_parser("record").add_argument("file", help="JSON: {started, agents, tasks, repairs, flakes}")
@@ -643,6 +737,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"committed {sha}: {', '.join(a.ids)}")
             if left:
                 print(f"left out, new files outside the tasks' paths and the records: {', '.join(left)}")  # the build loop logs this line
+        elif a.cmd == "stamp":
+            line, notes = stamp(a.none)
+            for note in notes:
+                print(f"note: {note}", file=sys.stderr)
+            print(line)
         elif a.cmd == "push":
             done = push()
             print(f"pushed {done['branch']} to {done['remote']}/{done['upstream']} ({done['commit'][:12]})")

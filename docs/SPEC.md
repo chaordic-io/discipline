@@ -242,6 +242,31 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   path may not move a new file out of the unit that covered it at the task's base; a path matching none of the task's new files, and a rewrite
   that adds no path, are refused; the allowance applies to verifying a task, not to `build integrate`'s
   check of what changed meanwhile.
+- **`Verified:` on every commit** (docs/proposals/gate-speed.md §3.8): every commit says how it was
+  verified in a `Verified:` line, what actually ran on the committed tree: `gate` (`gate (cached)` when
+  the commit reused the full gate's pass on the same code), `review`, `smoke` (the project's smoke
+  command, gate-speed/12), `affected` (the affected checks a batch's tasks were verified with), in that
+  order and comma separated; or `none`, `none (<reason>)` with a reason. `discipline build commit` writes
+  it after the `Task:` and `Proposal:` trailers: `gate` or `gate (cached)` always (nothing is committed
+  without the gate), `review` with `--reviewed`, `affected` when the latest passing verification of any
+  of its tasks since it started ran the affected gate (its line in `runs.jsonl`). `discipline build stamp
+  [--none "<reason>"]` prints the line for a person's own commit, running nothing: from the records about
+  the working tree as it is, `gate` when the full gate (the project's `gate` command) passed on this code
+  (the gate cache), `review` when every unit the tree changes since HEAD has every lens current in the
+  ledger at its content (a baseline is not a review), `affected` when the affected gate passed on this
+  code; `none (<reason>)` when none did. Reading a line, the key and the names are case-insensitive and
+  extra spaces don't matter; a reason may hold commas and parentheses; a name the plugin doesn't know is
+  kept (a project may add its own); a line naming nothing is no line. `discipline check` warns (never
+  fails) about commits since `commits.since` (merges aside) without one, as for commits without task
+  trailers; `discipline trace` shows each commit's line, or that it has none; `discipline retro` counts
+  commits by it (the `verified` signal) and `discipline report` draws the share verified. Conventions
+  built (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md, task gate-speed/11): with
+  `--none` while the records show checks ran on the tree, `stamp` names the checks and says on standard
+  error that the reason was not used; `stamp` reads the working tree (what the gate ran on), not the
+  index; a line naming `none` beside other names reads as `none`; a reason written by the tools is kept to
+  one line, its parentheses made brackets; the retro counts commits from the first one carrying a line
+  (history from before a project stamped says nothing), while `discipline check` warns from
+  `commits.since` like the trailer warning.
 
 **What the records show: `discipline retro [--since YYYY-MM-DD] [--json]`** (docs/proposals/feedback-loop.md
 §3, "Signals"; `plugins/discipline/src/discipline/signals.py`): the signals of the §3 table, computed
@@ -280,6 +305,14 @@ docs/decisions/2026-12-14-gate-speed-answers-reviewers-always-know-why-code-chan
 
 `discipline report` draws the gate time as a line over weeks, and first-time quality as bars by batch
 size with a table of the counts.
+
+One signal reads the commits' `Verified:` lines (docs/proposals/gate-speed.md §3.8):
+- **`verified`, commits verified:** the commits (merges aside) from the first one carrying a
+  `Verified:` line, counted as verified (it names a check), `none`, or missing (no readable line); the
+  share verified (over all of them, from 5 commits), the commits per line as written, the checks named,
+  the reasons given with `none`, and the counts per ISO week. The report draws the counts and the share
+  as bars, the commits per line, and the weeks as lines. (The first stamped commit as the start and the
+  5 commits: assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md, task gate-speed/11.)
 
 **The visual report: `discipline report [--since YYYY-MM-DD] [--out PATH]`** (docs/proposals/feedback-loop.md
 §3; `plugins/discipline/src/discipline/report.py`): the same data as `discipline retro --json`, written

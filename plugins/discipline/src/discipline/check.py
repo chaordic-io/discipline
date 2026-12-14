@@ -24,7 +24,8 @@ don't. Each check reads only the project's own files:
   `.agents/WORKING.md` "Git" states ("The user commits": user, user; "Agents commit as the user":
   agent, user; "Agents commit and push": agent, agent), and are one of their values; since
   `commits.since`, commits without `Task:` or `Proposal:` trailers (warnings: a small fix outside any
-  task is legitimate); a policy that lets agents commit with no `commits` setting is a warning;
+  task is legitimate), and commits without a `Verified:` line (warnings; `none (<reason>)` counts as
+  one); a policy that lets agents commit with no `commits` setting is a warning;
 - work files: on the default branch, work files of merged branches left behind (warnings);
 - handover budgets: files every session reads that have grown past their budget (warnings).
 """
@@ -79,6 +80,17 @@ def check_units(units: dict, files: list[str]) -> list[str]:
     return out
 
 
+# How many commits a commit warning of `discipline check` lists before it says " …".
+SHAS_SHOWN = 10
+
+
+def _commits_warning(shas: list[str], since: str, what: str) -> str:
+    """The warning for commits since `since` that `what` (a description in the plural), listing the first
+    `SHAS_SHOWN` of them and " …" when there are more: the shared form of every commit warning."""
+    shown = ", ".join(shas[:SHAS_SHOWN]) + (" …" if len(shas) > SHAS_SHOWN else "")
+    return f"{len(shas)} commits since {since} {what}: {shown}"
+
+
 def run(root: Path | None = None) -> Result:
     root = root or review.ROOT
     res = Result()
@@ -127,14 +139,21 @@ def run(root: Path | None = None) -> Result:
     res.section("tasks", *tasks.problems())
     try:
         untraced = build.untraced_commits()
+        unstamped = build.unstamped_commits()
         res.section("commits", *build.policy_problems())
     except tasks.TaskError as e:
         res.section("commits", [str(e)])
-        untraced = []
+        untraced, unstamped = [], []
+    since = build.settings()["commits"]["since"] if untraced or unstamped else ""
     if untraced:
-        res.section("commits", warnings=[f"{len(untraced)} commits since {build.settings()['commits']['since']} name no task or "
-                                         f"proposal (`Task:` / `Proposal:` trailers), so `discipline trace` can't tie them to "
-                                         f"anything: {', '.join(untraced[:10])}" + (" …" if len(untraced) > 10 else "")])
+        res.section("commits", warnings=[_commits_warning(untraced, since, "name no task or proposal (`Task:` / "
+                                                          "`Proposal:` trailers), so `discipline trace` can't tie them to "
+                                                          "anything")])
+    if unstamped:
+        res.section("commits", warnings=[_commits_warning(unstamped, since, "have no `Verified:` line saying how they "
+                                                          "were checked (`discipline build commit` writes it; for your own "
+                                                          "commit, `discipline build stamp` prints it, `Verified: none "
+                                                          "(<reason>)` when nothing ran)")])
     res.section("assumptions", warnings=assumptions.warnings())
     left = work.leftovers()
     if left:

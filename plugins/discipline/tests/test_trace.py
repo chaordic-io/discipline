@@ -110,6 +110,25 @@ class TraceTest(unittest.TestCase):
             self.assertEqual(sorted(d["title"] for d in v["decisions"]), ["Pages are numbered", "Pages by hand"], ref)
         self.assertEqual([d["title"] for d in self.trace("invoicing/1")["decisions"]], ["Numbers from a sequence"])
 
+    def test_each_commit_shows_its_verified_line(self):
+        """docs/proposals/gate-speed.md §3.8: `discipline trace` shows how each commit was verified. The
+        build commit reused the pass `tasks built` left on the same code: `gate (cached)`."""
+        r = self.repo
+        [c] = self.trace("invoicing/01")["tasks"][0]["commits"]
+        self.assertEqual(c["verified"], "gate (cached)")
+        self.assertIn("(Trace Test; Verified: gate (cached))", r.ok("trace", "invoicing/01"))
+        f = self.trace("src/billing/numbers.py")
+        self.assertEqual([c["verified"] for c in f["commits"]], ["", "gate (cached)"])
+        md = r.ok("trace", "src/billing/numbers.py")
+        self.assertIn("(no task; no `Verified:` line)", md)
+        self.assertIn("(invoicing/01; Verified: gate (cached))", md)
+        # A person's commit naming the proposal, stamped by hand in another case and spacing.
+        r.write("src/billing/numbers.py", "seq = 3\n")
+        r.commit("by hand\n\nProposal: invoicing\nverified:  NONE ( typo,  in a comment )")
+        [other] = self.trace("invoicing")["otherCommits"]
+        self.assertEqual(other["verified"], "none (typo, in a comment)")
+        self.assertIn("by hand (Verified: none (typo, in a comment))", r.ok("trace", "invoicing"))
+
     def test_an_unknown_reference_says_what_it_takes(self):
         out = self.repo.run("trace", "nothing-here")
         self.assertEqual(out.returncode, 2)
@@ -128,6 +147,39 @@ class RequestHeadingTest(unittest.TestCase):
                 p = Path(d) / "p.md"
                 p.write_text(f"---\ntitle: x\n---\n{heading}\n\n<!-- hint -->\nAnn asked for numbers.\n\n## Summary\n\n- y\n")
                 self.assertEqual(trace.request_of(p), "Ann asked for numbers.")
+
+
+class VerifiedLineTest(unittest.TestCase):
+    """Reading a `Verified:` line's value (docs/proposals/gate-speed.md §3.8): case, spaces, `none` with
+    and without a reason, reasons holding commas and parentheses, and what isn't a stamp."""
+
+    def test_the_tricky_values(self):
+        cases = {
+            "gate, review": {"none": False, "reason": "", "checks": ["gate", "review"], "cached": False},
+            "  GATE (Cached) ,review,  smoke ,affected ": {"none": False, "reason": "", "checks": ["gate", "review", "smoke", "affected"], "cached": True},
+            "gate(cached)": {"none": False, "reason": "", "checks": ["gate"], "cached": True},
+            "gate (slow)": {"none": False, "reason": "", "checks": ["gate"], "cached": False},
+            "gate, gate, e2e": {"none": False, "reason": "", "checks": ["gate", "e2e"], "cached": False},  # a project's own
+            "none": {"none": True, "reason": "", "checks": [], "cached": False},
+            "None ()": {"none": True, "reason": "", "checks": [], "cached": False},
+            "NONE (docs only, no code)": {"none": True, "reason": "docs only, no code", "checks": [], "cached": False},
+            "none ( a (nested)   reason )": {"none": True, "reason": "a (nested) reason", "checks": [], "cached": False},
+            "gate, none (forgot)": {"none": True, "reason": "forgot", "checks": [], "cached": False},
+            "gate\x1dreview": {"none": False, "reason": "", "checks": ["gate", "review"], "cached": False},  # two lines
+        }
+        for value, want in cases.items():
+            self.assertEqual(trace.parse_verified(value), want, value)
+        for nothing in ("", "   ", ",", " , ,", "(cached)", None):
+            self.assertIsNone(trace.parse_verified(nothing), nothing)
+            self.assertEqual(trace.verified_value(nothing), "")
+
+    def test_written_the_one_way_and_read_back(self):
+        for value, text in (("gate (cached), review", "gate (cached), review"), (" Gate ,REVIEW", "gate, review"),
+                            ("none", "none"), ("none(why, not)", "none (why, not)")):
+            self.assertEqual(trace.verified_value(value), text)
+            self.assertEqual(trace.verified_value(text), text)  # a fixed point
+            self.assertEqual(trace.parse_verified(text), trace.parse_verified(value))
+
 
 if __name__ == "__main__":
     unittest.main()
