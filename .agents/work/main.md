@@ -25,9 +25,8 @@ accepted (13 tasks; 01 committed bd4cf55; 10-13 from published practice, PRACTIC
 from the README by task 06). All 13 built, reviewed and committed (06, the docs, is
 23096bd; make check green afterwards). Next: the maintainer restarts the session (new skills and
 workflows load at start). All open assumptions were confirmed by the
-maintainer on 2026-12-14 (decisions 2026-12-14-the-maintainer-confirms-*). Open for the maintainer:
-the evals proposal; an affectedGate for this repository (STATUS follow-up); dating and
-tagging 0.7.0. Untracked docs/.allmend,
+maintainer on 2026-12-14 (decisions 2026-12-14-the-maintainer-confirms-*). 0.7.0 tagged and pushed 2026-12-14 (maintainer: "let's tag and push
+0.7.0 now"). Open for the maintainer: the evals proposal (later, maintainer 2026-12-14); an affectedGate for this repository (STATUS follow-up). Untracked docs/.allmend,
 docs/AGENTS.md, docs/Inbox.md, docs/templates/, docs/views/ are not ours. Git identity set locally.
 
 ## In progress

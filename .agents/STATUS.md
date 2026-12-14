@@ -26,16 +26,15 @@ proposal and decisions, and the user's words that ordered it, with the date. -->
 4. **Tracker sync** — later: the rule and `tasks list --json` exist; inbound and outbound sync through
    a connector, and tracker priority ordering the queue, don't.
 5. **Delivery adapter** — later: a per-project delivery step after integration, behind the gate.
-6. **Feedback loop: signals, a visual report, a retro, overlays** — built (0.7.0, unreleased): accepted
+6. **Feedback loop: signals, a visual report, a retro, overlays** — released in 0.7.0 (2026-12-14): accepted
    2026-12-08, tasks in docs/tasks/feedback-loop/ all done (`docs/proposals/feedback-loop.md`; maintainer,
    2026-12-08: "how could we make the plugin more adaptable and self-improving?", "I think we can have
    it."). Takes in the former "Metrics" item.
 7. **Holdout acceptance scenarios** — later: scenarios builders can't see, checked after the build.
 8. **Eval sets for the prompts** — next: proposal written (`docs/proposals/evals.md`), waiting for answers (maintainer, 2026-12-08: "I think we do
    another Eval proposal?"); labels harvested from the review history, run outside the gate.
-9. **Gate speed: measured, cached, affected-only while building, batched commits** — built (0.7.0,
-   unreleased: never tagged or published, so it ships in 0.7.0; maintainer, 2026-12-14: "this becomes
-   0.7.0"). `docs/proposals/gate-speed.md`, accepted 2026-12-14 with the recommendations; tasks 01-13 in
+9. **Gate speed: measured, cached, affected-only while building, batched commits** — released in
+   0.7.0 (2026-12-14; maintainer: "this becomes 0.7.0", "let's tag and push 0.7.0 now"). `docs/proposals/gate-speed.md`, accepted 2026-12-14 with the recommendations; tasks 01-13 in
    `docs/tasks/gate-speed/` (01 review context first: "Reviewers should know why something changes.
    This is fundamental."; 07-09 who pushes and the build-loop follow-ups; 10-13 from published
    practice; 06 the docs, last). Its assumptions wait in `docs/assumptions/gate-speed.md`. This

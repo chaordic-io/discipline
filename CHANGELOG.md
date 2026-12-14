@@ -5,7 +5,7 @@ version has to do (`/discipline:upgrade` walks through it). Versions follow sema
 before 1.0, a minor release may need migration steps, listed under **Migration**; from 1.0 on, a minor
 release adds without breaking and only a major one needs migration steps.
 
-## 0.7.0 (unreleased)
+## 0.7.0 (2026-12-14)
 
 The release that closes the feedback loop: what the repository already records about the method is
 read back as signals, drawn in a report, and turned into a proposal of changes to the project's own

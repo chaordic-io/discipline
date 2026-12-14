@@ -748,9 +748,10 @@ class GateSpeedDocsTest(unittest.TestCase):
     def release(self) -> str:
         return FeedbackLoopDocsTest.release(self)
 
-    def test_0_7_0_is_unreleased_until_the_maintainer_dates_it(self) -> None:
-        # §Q-a: 0.7.0 was never published, so gate speed ships in it; the maintainer dates it when tagging.
-        self.assertEqual(re.findall(r"^## 0\.7\.0\b.*$", self.CHANGELOG, re.M), ["## 0.7.0 (unreleased)"])
+    def test_0_7_0_carries_gate_speed_and_its_release_date(self) -> None:
+        # §Q-a: 0.7.0 was never published, so gate speed ships in it; the maintainer dated it when tagging
+        # (2026-12-14, "let's tag and push 0.7.0 now").
+        self.assertEqual(re.findall(r"^## 0\.7\.0\b.*$", self.CHANGELOG, re.M), ["## 0.7.0 (2026-12-14)"])
         self.assertIn("docs/proposals/gate-speed.md", self.release())
 
     def test_the_release_migrates_every_new_setting_and_field(self) -> None:
