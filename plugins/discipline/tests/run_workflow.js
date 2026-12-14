@@ -18,11 +18,16 @@ const agent = async (prompt, opts) => {
 const pipeline = (items, first, then) => Promise.all(items.map(async (x) => then(await first(x), x)))
 const parallel = (fns) => Promise.all(fns.map((f) => f()))
 const run = new Function('agent', 'args', 'log', 'phase', 'parallel', 'pipeline', 'workflow', 'budget', `return (async () => {${body}\n})`)
-// A nested workflow returns what `workflows` scripts for its name, or fails as an unknown one would.
+// A nested workflow returns what `workflows` scripts for its name, or fails as an unknown one would; a list
+// scripts its calls in order, the last result repeating.
 const calls = []
 const workflow = async (name, a) => {
   calls.push({ name, args: a })
-  if (input.workflows && name in input.workflows) return input.workflows[name]
+  if (input.workflows && name in input.workflows) {
+    const scripted = input.workflows[name]
+    if (!Array.isArray(scripted)) return scripted
+    return scripted[Math.min(calls.filter((c) => c.name === name).length, scripted.length) - 1]
+  }
   throw new Error(`unknown workflow ${name}`)
 }
 const logs = []

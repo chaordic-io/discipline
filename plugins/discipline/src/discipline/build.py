@@ -1,14 +1,28 @@
 """The build loop's bookkeeping: `discipline build <command>`.
 
-    discipline build plan [--max N] [--stop-at P] [--stop-at-5h P]
+    discipline build plan [--max N] [--stop-at P] [--stop-at-5h P] [--batch ID ...]
                           what can be built now (`tasks plan`), with the settings the build workflow
                           needs and the usage quota, as JSON; each task's `brief` is its task file,
-                          then the project's builder overlay (.agents/overlays/builder.md) if any
-    discipline build prepare ID [--worktree | --resume]
+                          then the project's builder overlay (.agents/overlays/builder.md) if any;
+                          `batch` gives the batch limits (`build.batch`) and, with --batch (the open
+                          batch: built tasks not yet committed), its changed lines and why it closes
+                          now ("" while another task may join it: then at most one task is picked)
+    discipline build prepare ID [--worktree | --resume] [--batch ID ...]
                           start the task and write .claude/build/task.json, which the builder's guard
                           reads; its JSON carries the same `brief` as `plan`; with --worktree, in a fresh detached worktree of the repository as it
                           is (parallel builds); with --resume, write the task file again for a task
-                          already building in the repository (a repair after integrate)
+                          already building in the repository (a repair after integrate); with
+                          --batch, the task joins the open batch (in place): its built tasks count as
+                          done for the task's dependencies
+    discipline build repair ID ... | --end
+                          confine one repair builder to a batch whose full gate fails: the task file
+                          names every task of the batch and their joint paths; --end removes it, adds
+                          the units the repair changed to every task of the batch (so `commit
+                          --reviewed` waits for their review) and prints them as JSON ({units, tasks})
+    discipline build reopen ID ...
+                          put a batch whose gate still fails after its repair back to `building`; each
+                          task records its batch-mates (`batch:`), whose paths `tasks built --strict`
+                          then allows
     discipline build integrate ID
                           bring a worktree's changes into the repository as a patch, then remove the
                           worktree; without a worktree, just clear the task file
@@ -32,7 +46,14 @@
 The workflow (`/discipline:build-loop`) runs these; they also work by hand. Settings come from
 .claude/review/project.json: `gate` (a runnable command), `affectedGate` (optional: the checks affected
 by the changed files, which builders run through `discipline gate --affected`), `build` ({"concurrency":
-1, "maxTasks": 8}) and `commits` ({"by": "user" | "agent", "granularity": "task" | "proposal", "since": "<date>"}).
+1, "maxTasks": 8, "batch": {"tasks": 1, "lines": M}}) and `commits` ({"by": "user" | "agent",
+"granularity": "task" | "proposal", "since": "<date>"}).
+
+Batches (`build.batch`, docs/proposals/gate-speed.md §3.4): the loop builds up to `tasks` tasks (and
+until `lines` changed lines of code, when set), each verified with `tasks built --strict --affected`,
+then reviews the batch once, runs the full gate once and makes one commit with every task's trailers.
+A batch closes early at a task that stands alone (`alone: yes`), when nothing more is ready, at the task
+limit or the usage limit. Without an `affectedGate` a batch is one task whatever the setting.
 
 Parallel builds need the code committed: only the records (docs/, .agents/, .claude/review/) may be
 uncommitted, and the worktree gets them as they are in the repository (the tree the task started from),
@@ -57,7 +78,7 @@ STATE = review.ROOT / ".claude" / "build"
 WORKTREES = STATE / "worktrees"
 TASK_FILE = "task.json"
 
-DEFAULTS = {"build": {"concurrency": 1, "maxTasks": 8},
+DEFAULTS = {"build": {"concurrency": 1, "maxTasks": 8, "batch": {"tasks": 1}},
             "commits": {"by": "user", "granularity": "task", "since": ""}}
 
 
@@ -104,24 +125,94 @@ def brief(task_file: str) -> str:
     return overlays.apply(text, overlays.BUILDER, "the brief above, for every task")
 
 
-def plan(max_tasks: int | None = None, stop_at: float | None = None, stop_at_5h: float | None = None) -> dict:
+def _positive(value) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def batch_limits(setting, affected: bool) -> dict:
+    """The batch the build loop may build before it reviews, gates and commits (`build.batch` in
+    .claude/review/project.json): {tasks: N (default 1), lines: M (None: no limit)}. Without an
+    affected gate the batch is one task whatever the setting: each task's verification then needs the
+    full gate anyway, and batching would save nothing. A value that isn't a positive whole number is the
+    default."""
+    setting = setting if isinstance(setting, dict) else {}
+    return {"tasks": (_positive(setting.get("tasks")) or 1) if affected else 1, "lines": _positive(setting.get("lines"))}
+
+
+def batch_closes(count: int, lines: int, limits: dict, alone: bool = False, next_alone: bool = False,
+                 more_ready: bool = True, usage_ok: bool = True) -> str:
+    """Why the open batch (`count` verified tasks, `lines` changed lines of code) closes now, or "" while
+    another task may join it: a task in it stands alone, it holds N tasks, it reached M changed lines, the
+    next task stands alone, nothing more is ready, or the usage limit is reached. An empty batch never
+    closes. The build loop applies the first three itself after each verification (build-loop.js `full`)."""
+    if count <= 0:
+        return ""
+    if alone:
+        return "a task in it stands alone"
+    if count >= limits.get("tasks", 1):
+        return f"it holds {count} task{'s' if count != 1 else ''}, the limit"
+    if limits.get("lines") and lines >= limits["lines"]:
+        return f"it changed {lines} lines, the limit is {limits['lines']}"
+    if next_alone:
+        return "the next task stands alone"
+    if not more_ready:
+        return "nothing more is ready"
+    if not usage_ok:
+        return "the usage limit is reached"
+    return ""
+
+
+def open_batch(ids: list[str]) -> list[tasks.Task]:
+    """The tasks of the build loop's open batch: built (verified), not yet committed."""
+    ts = [tasks.find_valid(tid) for tid in ids]
+    wrong = [t.id for t in ts if t.status != "built"]
+    if wrong:
+        raise BuildError(f"an open batch holds only built tasks: {', '.join(wrong)}")
+    return ts
+
+
+def plan(max_tasks: int | None = None, stop_at: float | None = None, stop_at_5h: float | None = None,
+         batch: list[str] | None = None) -> dict:
+    """What can be built now, with the settings, the quota and the batch: `batch` is the loop's open batch
+    (verified, uncommitted tasks). While one is open, at most one task is picked, built in place (parallel
+    worktrees start from HEAD), and none once the batch must close (`batch.close` says why)."""
     s = settings()
-    n = max(1, int(max_tasks or s["build"]["concurrency"] or 1))
-    queue = tasks.plan(n)
+    affected = gates.affected_gate_command()
+    limits = batch_limits(s["build"]["batch"], bool(affected))
+    held = open_batch(batch or [])
+    lines = sum(tasks.task_lines(t) for t in held)
+    alone = any(t.alone for t in held)
+    full = batch_closes(len(held), lines, limits, alone)
+    n = 0 if full else 1 if held else max(1, int(max_tasks or s["build"]["concurrency"] or 1))
+    queue = tasks.plan(n, batch=[t.id for t in held])
+    quota = review.quota(stop_at, stop_at_5h)
+    next_alone = not queue["selected"] and any(w["reason"] == tasks.ALONE_WAIT for w in queue["waiting"])
+    close = full or batch_closes(len(held), lines, limits, alone, next_alone, bool(queue["selected"]), bool(quota.get("ok")))
     project = tasks.project()
     for item in queue["selected"]:
         item["brief"] = brief(item["file"])
     return {**queue, "settings": {**s, "gate": gates.gate_command(),
-                                  "affectedGate": gates.affected_gate_command(),
+                                  "affectedGate": affected,
                                   "fixGate": project.get("fixGate") or "",
                                   "targetedChecks": project.get("targetedChecks") or ""},
-            "quota": review.quota(stop_at, stop_at_5h),
+            "batch": {"limits": limits, "open": [t.id for t in held], "lines": lines, "close": close},
+            "quota": quota,
             "now": review.now_ms()}  # the first round's is when the run started (`record`)
 
 
-def prepare(tid: str, worktree: bool = False, resume: bool = False) -> dict:
+def prepare(tid: str, worktree: bool = False, resume: bool = False, batch: list[str] | None = None) -> dict:
+    """Start a task for a builder. `batch`: the loop's open batch, whose built tasks count as done for the
+    task's dependencies; its work is uncommitted, so the task is built in place, never in a worktree."""
     t = tasks.find_valid(tid)
     path = review.ROOT
+    if batch:
+        if worktree:
+            raise BuildError("a task joining an open batch is built in place: the batch's work isn't committed, "
+                             "so a worktree of HEAD wouldn't have it")
+        open_batch(batch)
+        if t.alone and not resume:
+            # As `tasks.plan` holds it back (ALONE_WAIT): its batch holds only it.
+            raise BuildError(f"{tid} stands alone: commit the open batch ({', '.join(batch)}) first")
     if resume:
         if worktree:
             raise BuildError("--resume works in the repository itself, not in a worktree")
@@ -137,7 +228,7 @@ def prepare(tid: str, worktree: bool = False, resume: bool = False) -> dict:
         path = worktree_of(tid)
         if path.exists():
             raise BuildError(f"{tid} has a worktree already ({path.relative_to(review.ROOT)}); `discipline build cleanup` first")
-    t = tasks.start(tid)
+    t = tasks.start(tid, batch or ())
     if worktree:
         WORKTREES.mkdir(parents=True, exist_ok=True)
         git("worktree", "add", "--detach", str(path), "HEAD")
@@ -202,8 +293,10 @@ def strays(t: tasks.Task, started: str, now: str) -> list[str]:
 
 
 def message(ts: list[tasks.Task], text: str = "") -> str:
+    """The commit message: one task's title, or for a batch a subject naming its tasks and a body listing
+    each with its title; then every task's `Task:` and every proposal's `Proposal:` trailer."""
     proposals = sorted({Path(t.proposal).stem for t in ts if t.proposal})
-    subject = text.strip() or (ts[0].title if len(ts) == 1 else f"{', '.join(proposals)}: {len(ts)} tasks")
+    subject = text.strip() or (ts[0].title if len(ts) == 1 else f"{len(ts)} tasks: {', '.join(t.id for t in ts)}")
     lines = [subject, ""]
     if len(ts) > 1:
         lines += [f"- {t.id}: {t.title}" for t in ts] + [""]
@@ -286,6 +379,71 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
     return git("rev-parse", "--short", "HEAD").stdout.strip(), left, reused
 
 
+# The first line `build commit` prints when the gate fails: the build loop's batch repair starts on it.
+GATE_FAILS = "nothing committed: the gate"
+
+
+def repair(tids: list[str]) -> dict:
+    """Confine one repair builder to a batch whose full gate fails before its commit: the task file the
+    builder's guard reads (.claude/build/task.json) names every task of the batch and their joint paths,
+    and the tree before the repair (`before`), so `discipline build repair --end` (`end_repair`) knows what
+    it changed."""
+    ts = open_batch(tids)
+    owns = list(dict.fromkeys(o for t in ts for o in t.owns))
+    folder = review.ROOT / ".claude" / "build"
+    folder.mkdir(parents=True, exist_ok=True)
+    before = review.snapshot_tree()
+    review.pin_trees({before})
+    # Not a task id: `discipline gate --affected` then compares with HEAD, which is the whole batch's work.
+    ident = "batch " + ", ".join(t.id for t in ts)
+    (folder / TASK_FILE).write_text(json.dumps({"id": ident, "owns": owns, "title": f"repair of {ident}",
+                                                "file": ts[0].rel(), "tasks": [t.id for t in ts],
+                                                "before": before}, indent=1) + "\n")
+    return {"ids": [t.id for t in ts], "owns": owns, "path": str(review.ROOT)}
+
+
+# Loop state, not the repair's work: the gate's runs log and cache, the review loop's state, the task file.
+REPAIR_IGNORED = (".claude/review/", ".claude/build/")
+
+
+def end_repair() -> dict:
+    """End a batch repair: remove its task file, and add the units of the files the repair changed (from
+    the tree before it to the tree now, loop state aside) to every task of the batch, so `build commit
+    --reviewed` waits until they are reviewed, even in a unit no task had changed. Returns {units: the
+    units the repair changed, tasks: the batch}; both empty without a repair's task file."""
+    path = review.ROOT / ".claude" / "build" / TASK_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    path.unlink(missing_ok=True)
+    data = data if isinstance(data, dict) else {}
+    before, tids = str(data.get("before") or ""), data.get("tasks")
+    if not (before and isinstance(tids, list) and review.tree_exists(before)):
+        return {"units": [], "tasks": []}
+    changed = [f for f in tasks.changed_since(before) if not f.startswith(REPAIR_IGNORED) and f != gates.GATE_CACHE_FILE]
+    units = sorted({u for f in changed if (u := review.unit_of(f))})
+    by_id = {t.id: t for t in tasks.all_tasks() if not t.error}
+    ts = [by_id[tid] for tid in tids if isinstance(tid, str) and tid in by_id]
+    if units:
+        for t in ts:
+            tasks.write(t, units=sorted(set(t.units) | set(units)))
+    return {"units": units, "tasks": [t.id for t in ts]}
+
+
+def reopen(tids: list[str]) -> list[str]:
+    """Put a batch whose full gate still fails after its repair back to `building`: nothing was committed,
+    and a built task would count as done once reviewed, letting the tasks that depend on it start on code
+    that fails the gate. Its base is kept, and it records its batch-mates (`batch:`): its base predates
+    their work and the repair, so `discipline tasks built --strict` verifies it again with their paths
+    allowed too (`tasks.may_own_of`)."""
+    ts = open_batch(tids)
+    for t in ts:
+        mates = [x.id for x in ts if x.id != t.id]
+        tasks.write(t, status="building", built="", **{"built-tree": ""}, **({"batch": mates} if mates else {}))
+    return [t.id for t in ts]
+
+
 def untraced_commits(limit: int = 200) -> list[str]:
     """Commits since `commits.since` that name no task or proposal in their trailers (merges aside), so
     `discipline trace` can't tie them to anything. Empty when no date is set."""
@@ -328,10 +486,17 @@ def main(argv: list[str] | None = None) -> int:
     pl.add_argument("--max", type=int, help="how many tasks at once (default: build.concurrency)")
     pl.add_argument("--stop-at", type=float)
     pl.add_argument("--stop-at-5h", type=float)
+    pl.add_argument("--batch", nargs="+", default=[], metavar="ID", help="the open batch: built tasks not yet committed")
     pr = sub.add_parser("prepare")
     pr.add_argument("id")
     pr.add_argument("--worktree", action="store_true")
     pr.add_argument("--resume", action="store_true", help="write the task file again for a task already building here")
+    pr.add_argument("--batch", nargs="+", default=[], metavar="ID",
+                    help="the open batch the task joins: its built tasks count as done for the task's dependencies")
+    rp = sub.add_parser("repair")
+    rp.add_argument("ids", nargs="*")
+    rp.add_argument("--end", action="store_true", help="remove the repair's task file")
+    sub.add_parser("reopen").add_argument("ids", nargs="+")
     sub.add_parser("integrate").add_argument("id")
     co = sub.add_parser("commit")
     co.add_argument("ids", nargs="+")
@@ -343,9 +508,20 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     try:
         if a.cmd == "plan":
-            print(json.dumps(plan(a.max, a.stop_at, a.stop_at_5h)))
+            print(json.dumps(plan(a.max, a.stop_at, a.stop_at_5h, a.batch)))
         elif a.cmd == "prepare":
-            print(json.dumps(prepare(a.id, a.worktree, a.resume)))
+            print(json.dumps(prepare(a.id, a.worktree, a.resume, a.batch)))
+        elif a.cmd == "repair":
+            if a.end == bool(a.ids):
+                raise BuildError("name the batch's tasks, or --end alone")
+            if a.end:
+                ended = end_repair()
+                print("the repair's task file is removed")
+                print(json.dumps(ended))  # the build loop reviews these units before the commit
+            else:
+                print(json.dumps(repair(a.ids)))
+        elif a.cmd == "reopen":
+            print(f"building again, nothing committed: {', '.join(reopen(a.ids))}")
         elif a.cmd == "integrate":
             print(json.dumps(integrate(a.id)))
         elif a.cmd == "commit":

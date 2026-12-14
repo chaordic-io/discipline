@@ -116,7 +116,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   repository that doesn't ignore it yet it is never a task's change (`tasks built --strict`) nor part of
   a commit. A cache git already tracks (committed before it was ignored) holds other clones' passes, so it
   is treated as absent: neither read nor written, and its changes stay out of `build commit`'s commits
-  (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md). Conventions built (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md, task
+  (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a16). Conventions built (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md, task
   gate-speed/03): a skipped gate is not logged in `runs.jsonl` (nothing ran, and a zero-second pass
   would skew gate time); the code tree is a SHA-256 over the snapshot's entries (mode, object, path)
   outside the records, not a git tree object; `tasks built --json` carries `gateReused` (the time of
@@ -147,6 +147,48 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   under `docs/`, `.agents/`, `.claude/review/` and `.claude/build/` left out as from the cache's code
   tree; deleted files are not given, and when the only changes are deletions the full gate runs; with
   no changed code files nothing runs, it passes and nothing is logged.
+- **Batches** (docs/proposals/gate-speed.md §3.4; decision
+  docs/decisions/2026-12-14-one-commit-per-batch-every-commit-passes-the-full-gate.md): `build.batch` in
+  `.claude/review/project.json`, `{"tasks": N, "lines": M}`, is how much the build loop builds before it
+  reviews and commits: N tasks (default 1, today's behaviour) and, when set, M changed lines of code
+  (`git diff --numstat` from each task's base to the tree it was verified at, added plus deleted, the
+  records left out as from the gate's code tree). A value that isn't a positive whole number is the
+  default. Without an `affectedGate` a batch is one task whatever the setting. When a batch may hold
+  more than one task, each task is verified with `discipline tasks built --strict --affected`, whose
+  `--json` carries the task's `lines`. A task may be `alone: yes` in its front matter (optional, no when
+  absent; `discipline tasks new --alone`): it is never picked beside another task nor while a batch is
+  open (`discipline build prepare <id> --batch <ids>` refuses it too), and its batch holds only it. `discipline build plan --batch <ids>` plans with the open batch
+  (built, uncommitted tasks): a task depending on one of them may start (dependent tasks share a batch
+  once the earlier one verified), at most one task is picked and it is built in place
+  (`discipline build prepare <id> --batch <ids>`; a worktree is refused, as the batch's work is not
+  committed), and `batch.close` says why the batch closes now: a task in it stands alone, it holds N
+  tasks, it changed M lines or more, the next task stands alone, nothing more is ready, or the usage
+  limit is reached (`build.batch_closes`, in that order). The build loop also closes it after a
+  verification that fills it, when a task fails, and at the task limit. Closing: one review of the
+  batch's units, then `discipline build commit` with every task (the full gate, cached when the code is
+  unchanged, then one commit). A closing review that doesn't complete stops the loop, the batch
+  reported uncommitted: its work stays in the tree, and the next task's commit would take it in. A batch's commit subject names its tasks (`<n> tasks: <id>, <id>`) and
+  its body lists each with its title, before every task's `Task:` and `Proposal:` trailers. When the
+  commit's gate fails (its message starts `nothing committed: the gate`), one repair builder gets the
+  gate's output and every task's brief, confined to their joint paths (`discipline build repair
+  <ids>`, which writes the builder's task file with the tree before the repair; `--end` removes it,
+  adds the units of the files the repair changed to every task of the batch, so `build commit
+  --reviewed` waits for their review, and prints them as JSON, `{units, tasks}`); the review runs again
+  over the batch's units and those (only what the repair changed is stale), then the commit. Still
+  failing: nothing is committed, `discipline build reopen <ids>` puts the tasks back to `building`
+  (their base kept, `built` and `built-tree` cleared, so the tasks that depend on them don't start on
+  code failing the gate; each records its batch-mates as `batch:`, and `discipline tasks built
+  --strict` allows their paths too, as its base predates their work and the repair), and the loop
+  stops. Conventions built (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md,
+  task gate-speed/05): the lines limit closes a batch once it is reached (a task's lines are known only
+  after it is built); `build.concurrency` still applies to the first round of a batch (parallel
+  worktrees), later tasks join one at a time in place; a failing commit gate gets the repair whatever
+  the batch size, one task included; the repair is reviewed before it is committed; a commit that fails
+  for another reason gets no repair. At the usage limit the open batch is neither reviewed nor committed
+  (the review would stop at once under the same usage guard): the loop stops with it reported
+  uncommitted, to be reviewed and committed before building on (assumed 2026-12-14, not confirmed;
+  docs/assumptions/gate-speed.md, review finding review-loop#3). A batch repair's assumptions name the
+  task they belong to and are listed under its proposal (the batch's first task when they name none).
 
 **What the records show: `discipline retro [--since YYYY-MM-DD] [--json]`** (docs/proposals/feedback-loop.md
 §3, "Signals"; `plugins/discipline/src/discipline/signals.py`): the signals of the §3 table, computed

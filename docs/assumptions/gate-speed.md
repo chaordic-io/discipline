@@ -181,4 +181,62 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Other:
   <!-- review: {"file": "plugins/discipline/src/discipline/tasks.py", "lens": "contracts", "title": "`discipline gate --since REV` without `--affected` ignores REV, although the help promises exit 2 for an unknown REV", "unit": "records"} -->
 
+- [ ] **A27. How are a task's changed lines counted for the `lines` limit of build.batch?** — built (task gate-speed/05 · plugins/discipline/src/discipline/tasks.py changed_lines / task_lines; docs/SPEC.md §6.1 Batches)
+  The proposal says 'M changed lines' but not which lines. Leaving out the same records as the gate cache's code tree keeps task files and review logs from filling a batch.
+  - [x] Lines added plus deleted (git diff --numstat) from the task's base to the tree it was verified at, with docs/, .agents/, .claude/review/ and .claude/build/ left out; binary files count nothing _(recommended, built)_
+  - [ ] Every changed line, records included
+  - [ ] Only added lines
+  - [ ] Other:
+
+- [ ] **A28. When does the lines limit close a batch?** — built (task gate-speed/05 · plugins/discipline/src/discipline/build.py batch_closes; build-loop.js full)
+  The proposal says the batch closes 'when the next task would pass M changed lines', which can't be known before the task is built.
+  - [x] Once the batch's lines reach M (a task's lines are known only after it is built, so the batch may go past M by one task) _(recommended, built)_
+  - [ ] Estimate a task's lines before building it and close before it would pass M
+  - [ ] Other:
+
+- [ ] **A29. Does build.concurrency still apply once batches are on?** — built (task gate-speed/05 · plugins/discipline/src/discipline/build.py plan / prepare --batch)
+  Parallel worktrees need the code committed, and an open batch's work isn't. With the default batch of 1 and concurrency above 1, a round is still committed as one commit, as before.
+  - [x] Yes, for a batch's first round (parallel worktrees from HEAD); later tasks join the open batch one at a time, in place, because its work isn't committed _(recommended, built)_
+  - [ ] No parallel worktrees while batching
+  - [ ] Other:
+
+- [ ] **A30. Does a failing commit gate get the batch repair even when the batch is one task (the default)?** — built (task gate-speed/05 · plugins/discipline/workflows/build-loop.js closeBatch / repairBatch)
+  At batch size 1 the commit gate fails only when the review's fixer broke something. Applying the repair everywhere keeps one code path, but it changes the default slightly: one more attempt before the loop stops.
+  - [x] Yes: any failing commit gate gets one repair over the batch, a single task included _(recommended, built)_
+  - [ ] Only batches of more than one task; a single task's failing commit gate still just stops the loop as before
+  - [ ] Other:
+
+- [ ] **A31. Is the batch repair reviewed before it is committed?** — built (task gate-speed/05 · plugins/discipline/workflows/build-loop.js repairBatch)
+  The proposal reviews first and gates second, so without a second review the repair's changes would be committed unreviewed.
+  - [x] Yes: after the repair the review loop runs again over the batch's units (incremental: only what the repair changed is stale), then the commit _(recommended, built)_
+  - [ ] No: commit straight after the repair, through the gate only
+  - [ ] Other:
+
+- [ ] **A32. What does 'the tasks stay building' mean for a batch whose gate still fails, when `tasks built` already marked its tasks built?** — built (task gate-speed/05 · plugins/discipline/src/discipline/build.py reopen; build-loop.js closeBatch)
+  Left built, the tasks count as done once reviewed and their dependents would start. Side effect: if two tasks in the batch own overlapping paths, `discipline check` reports both building, which also needs a person.
+  - [x] Put them back to building (`discipline build reopen`): base kept, built and built-tree cleared, so tasks that depend on them don't start on code that fails the gate _(recommended, built)_
+  - [ ] Leave them built and only stop the loop
+  - [ ] Mark them blocked with the gate output as the reason
+  - [ ] Other:
+
+- [ ] **A33. May a task whose paths overlap a task in the open batch join that batch?** — built (task gate-speed/05 · plugins/discipline/src/discipline/tasks.py plan (batch))
+  Answer Q-a 2 lets dependent tasks share a batch, and dependent tasks often extend the same files. Each task is still verified only against its own base.
+  - [x] Yes: the batch's built tasks don't claim their paths (chains of tasks often touch the same files) _(recommended, built)_
+  - [ ] No: they claim their paths, so an overlapping task waits for the next batch
+  - [ ] Other:
+
+- [ ] **A34. Is `alone` written into every new task file?** — built (task gate-speed/05 · plugins/discipline/src/discipline/tasks.py new; bootstrap templates/docs/tasks/README.md)
+  Writing it only when set leaves new task files as they were, so no migration is needed. The tasks README template documents the field.
+  - [x] Only when set (`tasks new --alone` writes `alone: yes`); a missing field means no _(recommended, built)_
+  - [ ] Always written as `alone: no`
+  - [ ] Other:
+
+- [ ] **A35. At a usage stop, the closing review gets the same usage guard and stops at once, so the batch never commits** — built (plugins/discipline/workflows/build-loop.js:304)
+  Review (behaviour): Task gate-speed/05 says the batch closes at a usage stop and is then reviewed once, gated and committed. When the plan's quota is not ok, closeBatch calls `discipline:review-loop` with the same `stopAt`/`stopAt5h`. The review loop's first plan checks the same quota and returns `stoppedForQuota` (review-loop.js:425). So `reviewed` is false, nothing is committed, and the run stops with 'usage limit reached during the review'. The test `test_the_open_batch_is_closed_and_committed_at_the_usage_and_task_limits` mocks the review as clean and asserts a commit that can't happen when both loops use the same thresholds. The spec doesn't say whether the closing review should go past the guard. It matters because a batch of several verified tasks is left uncommitted at every usage stop.
+  - [x] Skip the review and commit at a usage stop and report the open batch under `results.uncommitted` with a clear stop reason (and fix the test to match) _(recommended, built)_
+  - [ ] Current: the closing review runs under the same usage guard and stops at once; nothing is committed and the tasks stay built and review-pending
+  - [ ] Run the closing review without the usage guard so the batch is committed, going past the limit by one review
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/workflows/build-loop.js", "lens": "behaviour", "title": "At a usage stop, the closing review gets the same usage guard and stops at once, so the batch never commits", "unit": "review-loop"} -->
+
 ## Settled

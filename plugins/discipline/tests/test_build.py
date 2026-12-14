@@ -6,6 +6,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
@@ -35,7 +36,9 @@ class BuildTest(unittest.TestCase):
         plan = self.json("build", "plan")
         self.assertEqual([t["id"] for t in plan["selected"]], ["invoicing/01"])  # concurrency 1 by default
         self.assertIn("## Brief", plan["selected"][0]["brief"])
-        self.assertEqual(plan["settings"]["build"], {"concurrency": 1, "maxTasks": 8})
+        # build.batch defaults to one task, today's behaviour (docs/proposals/gate-speed.md §3.4, §Q-a 1)
+        self.assertEqual(plan["settings"]["build"], {"concurrency": 1, "maxTasks": 8, "batch": {"tasks": 1}})
+        self.assertEqual(plan["batch"], {"limits": {"tasks": 1, "lines": None}, "open": [], "lines": 0, "close": ""})
         self.assertEqual(plan["settings"]["commits"]["by"], "user")
         self.assertEqual(plan["settings"]["gate"], "true")
         self.assertEqual(plan["settings"]["affectedGate"], "")  # none set: the builder gets the prose
@@ -415,6 +418,299 @@ class BuildTest(unittest.TestCase):
             self.assertNotIn("Traceback", out.stderr)
         self.assertEqual(r.run("build", "record", "missing.json").returncode, 2)
         self.assertEqual(self.runs(), [])
+
+
+class BatchRulesTest(unittest.TestCase):
+    """docs/proposals/gate-speed.md §3.4 and §5: the batch limits and the closing rules as pure functions,
+    over tables. Decision 2026-12-14-one-commit-per-batch-every-commit-passes-the-full-gate."""
+
+    def test_the_limits_come_from_build_batch_and_need_an_affected_gate(self):
+        from discipline import build  # noqa: PLC0415
+        table = [
+            # (build.batch, affectedGate set, limits)
+            (None, True, {"tasks": 1, "lines": None}),                       # the default: one task, today's behaviour
+            ({"tasks": 1}, True, {"tasks": 1, "lines": None}),
+            ({"tasks": 3}, True, {"tasks": 3, "lines": None}),
+            ({"tasks": 3, "lines": 500}, True, {"tasks": 3, "lines": 500}),
+            ({"tasks": 3, "lines": 500}, False, {"tasks": 1, "lines": 500}),  # no affectedGate: one task whatever it says
+            ({"lines": 200}, True, {"tasks": 1, "lines": 200}),
+            ({"tasks": 0, "lines": -5}, True, {"tasks": 1, "lines": None}),  # not positive: the default
+            ({"tasks": "3", "lines": 2.5}, True, {"tasks": 1, "lines": None}),  # not whole numbers
+            ({"tasks": True}, True, {"tasks": 1, "lines": None}),            # a boolean is not a number here
+            ("3", True, {"tasks": 1, "lines": None}),                        # not an object
+        ]
+        for setting, affected, want in table:
+            with self.subTest(setting=setting, affected=affected):
+                self.assertEqual(build.batch_limits(setting, affected), want)
+
+    def test_when_a_batch_closes(self):
+        from discipline import build  # noqa: PLC0415
+        three, lines = {"tasks": 3, "lines": None}, {"tasks": 3, "lines": 500}
+        table = [
+            # (count, lines changed, limits, keyword arguments, why it closes; "" while a task may join)
+            (0, 0, three, {"more_ready": False, "usage_ok": False}, ""),  # an empty batch never closes
+            (1, 10, {"tasks": 1, "lines": None}, {}, "it holds 1 task, the limit"),
+            (1, 10, three, {}, ""),
+            (2, 10, three, {}, ""),
+            (3, 10, three, {}, "it holds 3 tasks, the limit"),
+            (4, 10, three, {}, "it holds 4 tasks, the limit"),
+            (1, 499, lines, {}, ""),
+            (1, 500, lines, {}, "it changed 500 lines, the limit is 500"),
+            (2, 900, lines, {}, "it changed 900 lines, the limit is 500"),
+            (1, 10_000, three, {}, ""),  # no lines limit
+            (1, 10, three, {"alone": True}, "a task in it stands alone"),
+            (3, 900, lines, {"alone": True}, "a task in it stands alone"),  # the first rule that applies names it
+            (1, 10, three, {"next_alone": True}, "the next task stands alone"),
+            (1, 10, three, {"more_ready": False}, "nothing more is ready"),
+            (1, 10, three, {"usage_ok": False}, "the usage limit is reached"),
+            (3, 10, three, {"more_ready": False}, "it holds 3 tasks, the limit"),
+        ]
+        for count, changed, limits, kw, want in table:
+            with self.subTest(count=count, lines=changed, limits=limits, **kw):
+                self.assertEqual(build.batch_closes(count, changed, limits, **kw), want)
+
+    def test_the_build_loop_closes_a_full_batch_with_the_same_rules(self):
+        # build-loop.js `full` applies the first three rules after each verification, in the same words.
+        script = (PLUGIN / "workflows" / "build-loop.js").read_text()
+        for words in ("a task in it stands alone", "the limit", "lines, the limit is"):
+            self.assertIn(words, script)
+        self.assertIn(f"const GATE_FAILS = '{build_module().GATE_FAILS}'", script)
+
+
+class BatchTest(unittest.TestCase):
+    """Batches in `discipline build` (docs/proposals/gate-speed.md §3.4): the plan and the start of a task
+    joining an open batch, its changed lines, the batch's repair, its reopening, and its one commit."""
+
+    def setUp(self):
+        self.repo = TaskRepo()
+        r = self.repo
+        r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/", "tests/billing/")
+        r.ok("tasks", "new", "Pages", "--proposal", "invoicing", "--owns", "src/pages/", "tests/pages/",
+             "--depends-on", "invoicing/01")
+        r.ok("tasks", "new", "Schema", "--proposal", "invoicing", "--owns", "src/schema/", "tests/schema/", "--alone")
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project["affectedGate"] = "true {files}"
+        project["build"] = {"batch": {"tasks": 3, "lines": 50}}
+        r.write(".claude/review/project.json", json.dumps(project))
+        r.commit("tasks")
+
+    def tearDown(self):
+        self.repo.close()
+
+    def json(self, *args: str) -> dict:
+        return json.loads(self.repo.ok(*args))
+
+    def build(self, tid: str, path: str, lines: int = 1, *batch: str) -> dict:
+        r = self.repo
+        self.json("build", "prepare", tid, *(("--batch", *batch) if batch else ()))
+        r.write(f"src/{path}.py", "x = 1\n" * lines)
+        r.write(f"tests/{path.split('/')[0]}/test_{path.split('/')[1]}.py", "def test(): pass\n")
+        self.json("build", "integrate", tid)
+        return self.json("tasks", "built", tid, "--strict", "--affected", "--json")
+
+    def test_a_dependent_task_joins_the_open_batch_once_the_earlier_one_verified(self):
+        r = self.repo
+        plan = self.json("build", "plan", "--max", "3")
+        self.assertEqual(plan["batch"], {"limits": {"tasks": 3, "lines": 50}, "open": [], "lines": 0, "close": ""})
+        self.assertEqual([t["id"] for t in plan["selected"]], ["invoicing/01"])  # the schema stands alone: not beside it
+        self.assertEqual({w["id"]: w["reason"] for w in plan["waiting"]}["invoicing/03"], build_module().tasks.ALONE_WAIT)
+        built = self.build("invoicing/01", "billing/numbers", 3)
+        self.assertEqual(built["lines"], 4)  # code and test lines; the task file under docs/ isn't counted
+        self.assertEqual(built["gateScope"], "affected")
+        # Without the batch, the dependent waits for invoicing/01 to be reviewed; joining it, it may start.
+        self.assertIn("depends on invoicing/01", {w["id"]: w["reason"] for w in self.json("build", "plan")["waiting"]}["invoicing/02"])
+        plan = self.json("build", "plan", "--max", "3", "--batch", "invoicing/01")
+        self.assertEqual([t["id"] for t in plan["selected"]], ["invoicing/02"])  # one at a time, in place
+        self.assertEqual(plan["batch"], {"limits": {"tasks": 3, "lines": 50}, "open": ["invoicing/01"], "lines": 4, "close": ""})
+        refused = r.run("build", "prepare", "invoicing/02", "--worktree", "--batch", "invoicing/01")
+        self.assertIn("built in place", refused.stderr)
+        self.assertIn("depends on invoicing/01", r.run("build", "prepare", "invoicing/02").stderr)
+        self.build("invoicing/02", "pages/home", 1, "invoicing/01")
+        # The task that stands alone waits until the batch is committed, and the batch closes for it.
+        plan = self.json("build", "plan", "--batch", "invoicing/01", "invoicing/02")
+        self.assertEqual(plan["selected"], [])
+        self.assertEqual({w["id"]: w["reason"] for w in plan["waiting"]}["invoicing/03"], build_module().tasks.ALONE_WAIT)
+        self.assertEqual(plan["batch"]["close"], "the next task stands alone")
+        self.assertEqual(plan["batch"]["lines"], 6)
+        self.assertIn("only built tasks", r.run("build", "plan", "--batch", "invoicing/03").stderr)
+
+    def test_a_full_batch_picks_nothing_more(self):
+        r = self.repo
+        self.build("invoicing/01", "billing/numbers", 60)
+        plan = self.json("build", "plan", "--batch", "invoicing/01")
+        self.assertEqual((plan["selected"], plan["batch"]["close"]), ([], "it changed 61 lines, the limit is 50"))
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project["affectedGate"] = ""  # without one, a batch is one task whatever build.batch says
+        r.write(".claude/review/project.json", json.dumps(project))
+        plan = self.json("build", "plan", "--batch", "invoicing/01")
+        self.assertEqual((plan["batch"]["limits"], plan["batch"]["close"]), ({"tasks": 1, "lines": 50}, "it holds 1 task, the limit"))
+
+    def test_one_commit_names_every_task_of_the_batch(self):
+        r = self.repo
+        self.build("invoicing/01", "billing/numbers")
+        self.build("invoicing/02", "pages/home", 1, "invoicing/01")
+        r.ok("build", "commit", "invoicing/01", "invoicing/02")
+        log = r.git("log", "-1", "--format=%B")
+        self.assertEqual(log.splitlines()[0], "2 tasks: invoicing/01, invoicing/02")
+        self.assertIn("- invoicing/01: Numbers\n- invoicing/02: Pages\n", log)
+        self.assertEqual(r.git("log", "-1", "--format=%(trailers:key=Task,valueonly)").split(), ["invoicing/01", "invoicing/02"])
+        files = r.git("show", "--name-only", "--format=", "HEAD").split()
+        self.assertTrue({"src/billing/numbers.py", "src/pages/home.py"} <= set(files), files)
+        gates = [json.loads(x) for x in (r.root / ".claude/review/runs.jsonl").read_text().splitlines()]
+        self.assertEqual([(g["scope"], g["step"], g["tasks"]) for g in gates if g.get("kind") == "gate"],
+                         [("affected", "verify", ["invoicing/01"]), ("affected", "verify", ["invoicing/02"]),
+                          ("full", "commit", ["invoicing/01", "invoicing/02"])])  # every commit passes the full gate
+
+    def test_a_failing_batch_gate_gets_one_repair_over_the_joint_paths_then_goes_back_to_building(self):
+        r = self.repo
+        self.build("invoicing/01", "billing/numbers")
+        self.build("invoicing/02", "pages/home", 1, "invoicing/01")
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project["gate"] = "echo broken; exit 1"
+        r.write(".claude/review/project.json", json.dumps(project))
+        failed = r.run("build", "commit", "invoicing/01", "invoicing/02")
+        self.assertEqual(failed.returncode, 2)
+        self.assertTrue(failed.stderr.startswith(build_module().GATE_FAILS), failed.stderr)  # the loop's repair starts on it
+        self.assertIn("broken", failed.stderr)
+        out = self.json("build", "repair", "invoicing/01", "invoicing/02")
+        self.assertEqual(out["owns"], ["src/billing/", "tests/billing/", "src/pages/", "tests/pages/"])
+        guard = json.loads((r.root / ".claude/build/task.json").read_text())
+        self.assertEqual((guard["id"], guard["owns"], guard["tasks"]),
+                         ("batch invoicing/01, invoicing/02", out["owns"], ["invoicing/01", "invoicing/02"]))
+        r.ok("build", "repair", "--end")
+        self.assertFalse((r.root / ".claude/build/task.json").exists())
+        self.assertEqual(r.run("build", "repair").returncode, 2)  # neither tasks nor --end
+        self.assertIn("building again, nothing committed: invoicing/01, invoicing/02", r.ok("build", "reopen", "invoicing/01", "invoicing/02"))
+        for f in ("docs/tasks/invoicing/01-numbers.md", "docs/tasks/invoicing/02-pages.md"):
+            meta = r.meta(f)
+            self.assertEqual((meta["status"], meta["built"], meta["built-tree"]), ("building", "", ""), f)
+            self.assertTrue(meta["base"])  # kept: `tasks built` verifies it again from where it started
+        self.assertEqual(r.git("log", "-1", "--format=%s").strip(), "tasks")  # nothing committed
+        self.assertIn("only built tasks", r.run("build", "reopen", "invoicing/01").stderr)
+
+    def test_a_task_that_stands_alone_never_joins_an_open_batch_by_hand(self):
+        # Regression: `build plan` held it back (ALONE_WAIT), but `build prepare --batch` started it.
+        r = self.repo
+        self.build("invoicing/01", "billing/numbers")
+        refused = r.run("build", "prepare", "invoicing/03", "--batch", "invoicing/01")
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("invoicing/03 stands alone: commit the open batch (invoicing/01) first", refused.stderr)
+        self.assertEqual(r.meta("docs/tasks/invoicing/03-schema.md")["status"], "ready")
+        self.json("build", "prepare", "invoicing/03")  # on its own it starts
+
+    def break_gate(self) -> None:
+        r = self.repo
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project["gate"] = "echo broken; exit 1"
+        r.write(".claude/review/project.json", json.dumps(project))
+
+    def test_the_batch_repair_adds_the_units_it_changed_to_every_task_so_the_commit_waits_for_their_review(self):
+        # Regression: the repair changed a unit no task of the batch had changed, and `commit --reviewed`
+        # checked only the units the tasks recorded, so the repair's change went in unreviewed.
+        r = self.repo
+        units = json.loads((r.root / ".claude/review/units.json").read_text())
+        lenses = units["units"][0]["lenses"]
+        units["units"] = [{"id": "helpers", "include": ["src/billing/helpers/**"], "lenses": lenses},
+                          {"id": "billing", "include": ["src/billing/**"], "exclude": ["src/billing/helpers/**"], "lenses": lenses},
+                          {"id": "core", "include": ["src/**"], "exclude": ["src/billing/**"], "lenses": lenses}]
+        r.write(".claude/review/units.json", json.dumps(units))
+        r.commit("a unit for the helpers")
+        self.build("invoicing/01", "billing/numbers")
+        self.build("invoicing/02", "pages/home", 1, "invoicing/01")
+        self.assertNotIn("helpers", r.meta("docs/tasks/invoicing/01-numbers.md")["units"])
+        r.review_all("billing", "core")
+        self.break_gate()
+        self.json("build", "repair", "invoicing/01", "invoicing/02")
+        r.write("src/billing/helpers/fmt.py", "def fmt(x):\n    return str(x)\n")  # the repair, in 01's paths
+        ended = r.ok("build", "repair", "--end").strip().splitlines()
+        self.assertEqual(json.loads(ended[-1]), {"units": ["helpers"], "tasks": ["invoicing/01", "invoicing/02"]})
+        for f in ("docs/tasks/invoicing/01-numbers.md", "docs/tasks/invoicing/02-pages.md"):
+            self.assertIn("helpers", r.meta(f)["units"], f)
+        refused = r.run("build", "commit", "invoicing/01", "invoicing/02", "--reviewed")
+        self.assertIn("not reviewed since they were built", refused.stderr)
+        self.assertIn("helpers:", refused.stderr)
+        # Without a repair's task file there is nothing to add.
+        self.assertEqual(json.loads(r.ok("build", "repair", "--end").strip().splitlines()[-1]), {"units": [], "tasks": []})
+
+    def test_a_reopened_batch_can_be_verified_again_strictly(self):
+        # Regression: each task's base predates its batch-mates' work and the repair, so `tasks built
+        # --strict` refused their files as outside what the task owns, and the batch stayed building.
+        r = self.repo
+        self.build("invoicing/01", "billing/numbers")
+        self.build("invoicing/02", "pages/home", 1, "invoicing/01")
+        self.break_gate()
+        self.json("build", "repair", "invoicing/01", "invoicing/02")
+        r.write("src/billing/numbers.py", "x = 2\n")  # the repair, in 01's paths
+        r.write("src/pages/home.py", "y = 2\n")      # and in 02's
+        r.ok("build", "repair", "--end")
+        r.ok("build", "reopen", "invoicing/01", "invoicing/02")
+        self.assertEqual(r.meta("docs/tasks/invoicing/01-numbers.md")["batch"], ["invoicing/02"])
+        self.assertEqual(r.meta("docs/tasks/invoicing/02-pages.md")["batch"], ["invoicing/01"])
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project["gate"] = "true"
+        r.write(".claude/review/project.json", json.dumps(project))
+        for tid in ("invoicing/01", "invoicing/02"):
+            self.assertEqual(self.json("tasks", "built", tid, "--strict", "--affected", "--json")["status"], "built", tid)
+        # The batch-mates' paths only: a file nobody in the batch owns is still refused.
+        r.ok("build", "reopen", "invoicing/01", "invoicing/02")
+        r.write("src/schema/tables.py", "t = 1\n")
+        self.assertIn("outside what it owns: src/schema/tables.py", r.run("tasks", "built", "invoicing/01", "--strict").stderr)
+        # Started afresh, a task is no longer part of that batch.
+        (r.root / "src/schema/tables.py").unlink()
+        r.ok("tasks", "set", "invoicing/01", "ready")
+        r.ok("tasks", "start", "invoicing/01")
+        self.assertFalse(r.meta("docs/tasks/invoicing/01-numbers.md").get("batch"))
+
+
+class ChangedLinesTest(unittest.TestCase):
+    """`tasks.changed_lines` over real trees: `git diff --numstat` parsed, the records left out."""
+
+    def setUp(self):
+        self.repo = TaskRepo()
+        root = self.repo.root
+        self.patches = [mock.patch.object(review_module(), "ROOT", root),
+                        mock.patch.object(review_module(), "INDEX", root / ".claude/review/snapshot.index")]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.repo.close()
+
+    def test_the_lines_of_code_changed_between_two_trees(self):
+        r, tasks = self.repo, build_module().tasks
+        before = review_module().snapshot_tree()
+        table = [
+            # (what changes, the change, lines of code counted)
+            ("a new text file", lambda: r.write("src/core/a.py", "x\ny\nz\n"), 3),
+            ("a changed line: one deleted, one added", lambda: r.write("src/core/a.py", "x\nY\nz\n"), 2),
+            ("a binary file", lambda: (r.root / "src/core/logo.bin").write_bytes(b"\x00\x01\x02\xff" * 8), 0),
+            ("a deleted file", lambda: (r.root / "src/billing/invoice.py").unlink(), 1),
+            ("under .claude/build/", lambda: r.write(".claude/build/notes.txt", "a\nb\nc\n"), 0),
+            ("under docs/", lambda: r.write("docs/notes.md", "a\nb\n"), 0),
+            ("under .agents/", lambda: r.write(".agents/work/x.md", "a\n"), 0),
+            ("under .claude/review/", lambda: r.write(".claude/review/extra.json", "{}\n"), 0),
+        ]
+        for what, change, lines in table:
+            with self.subTest(what):
+                change()
+                now = review_module().snapshot_tree()
+                self.assertEqual(tasks.changed_lines(before, now), lines)
+                before = now
+        self.assertEqual(tasks.changed_lines("", before), 0)
+        self.assertEqual(tasks.changed_lines("0" * 40, before), 0)  # a tree that is gone
+        self.assertEqual(tasks.changed_lines(before, ""), 0)
+
+
+def build_module():
+    from discipline import build  # noqa: PLC0415
+    return build
+
+
+def review_module():
+    from discipline import review  # noqa: PLC0415
+    return review
 
 
 class AddManyTest(unittest.TestCase):

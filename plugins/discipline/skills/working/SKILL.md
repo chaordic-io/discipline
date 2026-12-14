@@ -147,7 +147,8 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
   [--spec <section> ...] [--acceptance <test> ...]`, then fill in each task's brief (what to build, the
   spec sections and decisions it rests on, what done looks like). Splitting the steps is technical work:
   no second approval. `owns` names the paths the task changes; `--exclusive` marks one that must run
-  alone (a rename across the code, a dependency upgrade). A task still being worked out is `--draft`.
+  alone (a rename across the code, a dependency upgrade); `--alone` one the build loop commits in a batch
+  of its own (a migration, shared configuration, the gate itself). A task still being worked out is `--draft`.
 - **The queue** is the accepted proposals, oldest first, each one's tasks in order.
   `discipline tasks plan` names the next task that can start (`--max N` for several at once, with
   paths that don't overlap): its proposal is accepted, every task it depends on is done, no blocking
@@ -176,7 +177,14 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
   when `commits.by` in `.claude/review/project.json` is `agent`. It stops when nothing is ready, when a
   task still fails verification after one repair, or at the usage or task limit. Before each round it
   processes answered assumptions (`discipline doc answers`). With `build.concurrency` above 1, tasks
-  whose paths don't overlap are built in parallel worktrees (the code must be committed first).
+  whose paths don't overlap are built in parallel worktrees (the code must be committed first). With
+  `build.batch` above one task and an `affectedGate`, it builds a batch before it reviews: each task
+  verified with `discipline tasks built --strict --affected` (a task depending on one in the batch may
+  join it), then one review of the batch's units, one full gate and one commit with every task's
+  trailers. The batch closes at its task or changed-lines limit, at a task marked `alone`, when nothing
+  more is ready, or at the task limit (at the usage limit the loop stops with the batch verified, not
+  reviewed or committed); a batch whose full gate fails gets one repair over all its tasks, and if it
+  still fails nothing is committed and its tasks go back to building.
 - **Commits name what they cover,** whoever commits: `Task: <id>` and `Proposal: <name>` trailers at the
   end of the message (`discipline build commit` writes them), per task or per proposal as
   `.agents/WORKING.md` says.

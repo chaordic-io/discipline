@@ -23,6 +23,11 @@ def plan(selected, by="agent", answered=0, ok=True, waiting=()) -> dict:
 
 
 OK = {"ok": True, "output": "fine"}
+
+
+def built_json(tid: str, units: list, lines: int) -> dict:
+    """A passing `tasks built --json` step: its last line is the task as JSON, with its units and changed lines."""
+    return {"ok": True, "output": "the affected gate passed\n" + json.dumps({"id": tid, "units": units, "lines": lines})}
 BUILT = {"finished": True, "assumptions": [], "summary": "built it, with tests", "problems": []}
 CLEAN_REVIEW = {"reviewed": ["billing"], "failedUnits": [], "stoppedForQuota": False}
 
@@ -228,6 +233,193 @@ class BuildLoopTest(unittest.TestCase):
         self.assertIn("--stop-at 80", out["prompts"]["plan:1"])
         out = self.run_loop({**self.happy(), "plan:2": plan([task("invoicing/02")])}, {"maxTasks": 1})
         self.assertEqual(out["result"]["stopped"], "task limit reached (1)")
+
+    # ---------------------------------------------------------------- batches (docs/proposals/gate-speed.md §3.4)
+
+    def batched(self, selected, limits=None, open_=(), lines=0, close="", **kw) -> dict:
+        p = plan(selected, **kw)
+        p["settings"] = {**p["settings"], "affectedGate": "go test {files}"}
+        p["batch"] = {"limits": limits or {"tasks": 3, "lines": None}, "open": list(open_), "lines": lines, "close": close}
+        return p
+
+    def batch_of_two(self, **over) -> dict:
+        """invoicing/01, then invoicing/02 (which depends on it) joining its batch; then nothing more is ready."""
+        one, two = task("invoicing/01"), {**task("invoicing/02", ("pages",)), "dependsOn": ["invoicing/01"]}
+        r = {"plan:1": self.batched([one]), "prepare:invoicing/01": {"ok": True, "path": "/repo"}, "build:invoicing/01": BUILT,
+             "integrate:invoicing/01": OK, "built:invoicing/01": built_json("invoicing/01", ["billing"], 10),
+             "plan:2": self.batched([two], open_=["invoicing/01"], lines=10),
+             "prepare:invoicing/02": {"ok": True, "path": "/repo"}, "build:invoicing/02": BUILT,
+             "integrate:invoicing/02": OK, "built:invoicing/02": built_json("invoicing/02", ["pages"], 5),
+             "plan:3": self.batched([], open_=["invoicing/01", "invoicing/02"], lines=15, close="nothing more is ready"),
+             "commit:3": OK, "plan:4": self.batched([])}
+        r.update(over)
+        return r
+
+    def test_a_batch_builds_its_tasks_then_reviews_them_once_and_makes_one_commit(self):
+        out = self.run_loop(self.batch_of_two())
+        r, p = out["result"], out["prompts"]
+        self.assertEqual((r["built"], r["committed"], r["stopped"]),
+                         (["invoicing/01", "invoicing/02"], ["invoicing/01", "invoicing/02"], "nothing left to build"))
+        # Each task verified with the affected gate; the full gate runs once, at the batch's commit.
+        self.assertIn("tasks built invoicing/01 --strict --affected --json", p["built:invoicing/01"])
+        self.assertIn("tasks built invoicing/02 --strict --affected --json", p["built:invoicing/02"])
+        self.assertNotIn("commit:1", p)
+        self.assertNotIn("commit:2", p)
+        self.assertIn("`discipline build commit invoicing/01 invoicing/02 --reviewed`", p["commit:3"])
+        # The dependent joins the open batch, in place; the plan is told what the batch holds.
+        self.assertIn("`discipline build plan --batch invoicing/01`", p["plan:2"])
+        self.assertIn("`discipline build prepare invoicing/02 --batch invoicing/01`", p["prepare:invoicing/02"])
+        self.assertIn("--batch invoicing/01 invoicing/02`", p["plan:3"])
+        self.assertIn("`discipline build plan`", p["plan:4"])  # committed: no batch open any more
+        self.assertEqual(out["calls"], [{"name": "discipline:review-loop", "args": {"units": ["billing", "pages"]}}])
+        self.assertTrue(any("closes: nothing more is ready" in line for line in out["logs"]), out["logs"])
+
+    def test_a_batch_closes_by_itself_when_it_is_full(self):
+        # build-loop.js `full`, the first three rules of build.py `batch_closes` (tests/test_build.py BatchRulesTest)
+        one = task("invoicing/01")
+        table = [
+            # (limits, lines the task changed, alone, closes at once)
+            ({"tasks": 1, "lines": None}, 10, False, True),
+            ({"tasks": 3, "lines": None}, 10, False, False),
+            ({"tasks": 3, "lines": 100}, 99, False, False),
+            ({"tasks": 3, "lines": 100}, 100, False, True),
+            ({"tasks": 3, "lines": None}, 10, True, True),
+        ]
+        for limits, lines, alone, closes in table:
+            with self.subTest(limits=limits, lines=lines, alone=alone):
+                responses = {"plan:1": self.batched([{**one, "alone": alone}], limits), "prepare:invoicing/01": {"ok": True, "path": "/repo"},
+                             "build:invoicing/01": BUILT, "integrate:invoicing/01": OK,
+                             "built:invoicing/01": built_json("invoicing/01", ["billing"], lines), "commit:1": OK,
+                             "plan:2": self.batched([], limits, open_=[] if closes else ["invoicing/01"],
+                                                    close="" if closes else "nothing more is ready"),
+                             "commit:2": OK, "plan:3": self.batched([], limits)}
+                out = self.run_loop(responses)
+                self.assertEqual("commit:1" in out["prompts"], closes)
+                self.assertEqual(out["result"]["committed"], ["invoicing/01"])
+                self.assertEqual(len(out["calls"]), 1)  # one review either way
+
+    def test_the_open_batch_is_closed_at_the_usage_limit_without_review_or_commit_and_committed_at_the_task_limit(self):
+        # At the usage limit the closing review would run under the same usage guard and stop at once
+        # (review-loop.js stoppedForQuota), so the batch is reported uncommitted instead of being committed.
+        # The old expectation (reviewed and committed) is changed by an assumption built 2026-12-14
+        # (review finding review-loop#3, listed in docs/assumptions/gate-speed.md), not confirmed yet.
+        out = self.run_loop(self.batch_of_two(**{"plan:2": {**self.batched([task("invoicing/02")], open_=["invoicing/01"]), "quota": {"ok": False}},
+                                                 "commit:2": OK}))
+        r = out["result"]
+        self.assertEqual((r["committed"], r["uncommitted"], r["stopped"]),
+                         ([], ["invoicing/01"], "usage limit reached: invoicing/01 verified, not reviewed or committed"))
+        self.assertNotIn("prepare:invoicing/02", out["prompts"])
+        self.assertNotIn("commit:2", out["prompts"])
+        self.assertEqual(out["calls"], [])
+        out = self.run_loop(self.batch_of_two(**{"commit:2": OK}), {"maxTasks": 1})
+        r = out["result"]
+        self.assertEqual((r["committed"], r["stopped"]), (["invoicing/01"], "task limit reached (1)"))
+        self.assertIn("build commit invoicing/01 --reviewed", out["prompts"]["commit:2"])
+
+    def test_a_failing_task_closes_the_batch_without_committing_its_changes(self):
+        fail = {"ok": False, "output": "code changed without a test"}
+        out = self.run_loop(self.batch_of_two(**{"built:invoicing/02": fail, "resume:invoicing/02": OK, "repair:invoicing/02": BUILT,
+                                                 "built-again:invoicing/02": fail}))
+        r = out["result"]
+        self.assertEqual((r["built"], r["committed"], r["uncommitted"]), (["invoicing/01"], [], ["invoicing/01"]))
+        self.assertIn("--strict --affected --json", out["prompts"]["built-again:invoicing/02"])
+        self.assertIn("invoicing/02 failed verification and stays building", r["stopped"])
+        self.assertEqual(out["calls"], [{"name": "discipline:review-loop", "args": {"units": ["billing"]}}])
+
+    GATE_FAILED = {"ok": False, "output": "nothing committed: the gate (`make check`) fails:\nFAIL test_totals"}
+
+    def test_a_failing_batch_gate_gets_one_repair_over_every_task_then_review_and_commit_again(self):
+        fixed = {**BUILT, "assumptions": [{"question": "Round totals?", "options": ["Half up", "Banker's"]}]}
+        out = self.run_loop(self.batch_of_two(**{"commit:3": self.GATE_FAILED, "confine:3": OK, "batch-repair:3": fixed,
+                                                 "unconfine:3": OK, "assumptions:batch-repair:3": OK, "commit-again:3": OK}))
+        r, p = out["result"], out["prompts"]
+        self.assertEqual((r["committed"], r["stopped"], r["run"]["repairs"]), (["invoicing/01", "invoicing/02"], "nothing left to build", 1))
+        self.assertIn("`discipline build repair invoicing/01 invoicing/02`", p["confine:3"])
+        repair = p["batch-repair:3"]
+        self.assertEqual(out["types"]["batch-repair:3"], "discipline:builder")
+        for text in ("Build invoicing/01.", "Build invoicing/02.", "Together they own: src/01/, src/02/", "FAIL test_totals",
+                     "fix the code, not the tests", "`discipline gate --affected`"):
+            self.assertIn(text, repair)
+        self.assertIn("`discipline build repair --end`", p["unconfine:3"])
+        self.assertIn('"task":"invoicing/01"', p["assumptions:batch-repair:3"])
+        self.assertIn("build commit invoicing/01 invoicing/02 --reviewed", p["commit-again:3"])
+        self.assertEqual(len(out["calls"]), 2)  # the repair is reviewed before it is committed
+        self.assertNotIn("reopen:3", p)
+
+    def test_a_batch_gate_that_still_fails_commits_nothing_and_puts_the_tasks_back_to_building(self):
+        for over in ({"confine:3": OK, "batch-repair:3": BUILT, "unconfine:3": OK, "commit-again:3": self.GATE_FAILED},
+                     {"confine:3": OK, "batch-repair:3": {**BUILT, "finished": False, "problems": ["can't see why"]}, "unconfine:3": OK},
+                     {"confine:3": {"ok": False, "output": "only built tasks"}}):
+            with self.subTest(over=sorted(over)):
+                out = self.run_loop(self.batch_of_two(**{"commit:3": self.GATE_FAILED, "reopen:3": OK, **over}))
+                r = out["result"]
+                self.assertEqual(r["committed"], [])
+                self.assertIn("`discipline build reopen invoicing/01 invoicing/02`", out["prompts"]["reopen:3"])
+                self.assertIn("after one repair: nothing committed, the tasks are building again", r["stopped"])
+                self.assertNotIn("plan:4", out["prompts"])
+
+    def test_the_review_after_a_batch_repair_covers_the_units_the_repair_changed(self):
+        # Regression: the repair changed a shared helper in a unit no task of the batch had changed, and
+        # that unit was never handed to the review before the commit.
+        ended = {"ok": True, "output": "the repair's task file is removed\n" + json.dumps({"units": ["shared", "billing"], "tasks": ["invoicing/01", "invoicing/02"]})}
+        out = self.run_loop(self.batch_of_two(**{"commit:3": self.GATE_FAILED, "confine:3": OK, "batch-repair:3": BUILT,
+                                                 "unconfine:3": ended, "commit-again:3": OK}))
+        self.assertEqual(out["result"]["committed"], ["invoicing/01", "invoicing/02"])
+        self.assertEqual([c["args"] for c in out["calls"]], [{"units": ["billing", "pages"]}, {"units": ["billing", "pages", "shared"]}])
+
+    def test_a_batch_repair_whose_review_does_not_complete_commits_nothing_and_reopens_nothing(self):
+        out = self.run_loop(self.batch_of_two(**{"commit:3": self.GATE_FAILED, "confine:3": OK, "batch-repair:3": BUILT,
+                                                 "unconfine:3": OK, "commit-again:3": OK, "reopen:3": OK}),
+                            workflows={"discipline:review-loop": [CLEAN_REVIEW, {**CLEAN_REVIEW, "failedUnits": ["billing"]}]})
+        r, p = out["result"], out["prompts"]
+        self.assertEqual(len(out["calls"]), 2)
+        self.assertNotIn("commit-again:3", p)
+        self.assertNotIn("reopen:3", p)
+        self.assertNotIn("plan:4", p)
+        self.assertEqual((r["committed"], r["stopped"]), ([], "the review of the batch repair did not complete; nothing committed"))
+
+    def test_an_incomplete_review_of_a_batch_stops_the_loop_so_no_later_commit_takes_it_in(self):
+        # Regression: the loop planned again, and the next task's commit (`git add -u`) took in the batch's
+        # unreviewed work under its own trailers.
+        out = self.run_loop(self.batch_of_two(), workflows={"discipline:review-loop": {**CLEAN_REVIEW, "failedUnits": ["pages"]}})
+        r = out["result"]
+        self.assertEqual((r["built"], r["committed"], r["uncommitted"]), (["invoicing/01", "invoicing/02"], [], ["invoicing/01", "invoicing/02"]))
+        self.assertEqual(r["stopped"], "the review of invoicing/01, invoicing/02 did not complete; nothing committed")
+        self.assertNotIn("commit:3", out["prompts"])
+        self.assertNotIn("plan:4", out["prompts"])
+        out = self.run_loop(self.happy(**{"plan:2": plan([task("invoicing/02")])}), workflows={})  # the review loop can't run here
+        self.assertEqual((out["result"]["committed"], out["result"]["uncommitted"]), ([], ["invoicing/01"]))
+        self.assertNotIn("plan:2", out["prompts"])
+
+    def test_a_failed_plan_step_closes_the_open_batch(self):
+        out = self.run_loop(self.batch_of_two(**{"plan:2": None, "commit:2": OK}))
+        r = out["result"]
+        self.assertEqual((r["committed"], r["stopped"]), (["invoicing/01"], "the plan step failed"))
+        self.assertEqual(out["calls"], [{"name": "discipline:review-loop", "args": {"units": ["billing"]}}])
+        self.assertIn("build commit invoicing/01 --reviewed", out["prompts"]["commit:2"])
+
+    def test_a_batch_repairs_assumptions_go_to_the_proposal_of_the_task_they_name(self):
+        other = {**task("payments/02", ("pages",)), "proposal": "docs/proposals/payments.md", "owns": ["src/payments/"]}
+        a = [{"question": "Round totals?", "options": ["Half up", "Banker's"], "task": "payments/02"},
+             {"question": "Currency?", "options": ["EUR", "USD"]},
+             {"question": "Gaps?", "options": ["No", "Yes"], "task": "nobody/09"}]
+        responses = self.batch_of_two(**{"plan:2": self.batched([other], open_=["invoicing/01"], lines=10),
+                                         "prepare:payments/02": {"ok": True, "path": "/repo"}, "build:payments/02": BUILT,
+                                         "integrate:payments/02": OK, "built:payments/02": built_json("payments/02", ["pages"], 5),
+                                         "plan:3": self.batched([], open_=["invoicing/01", "payments/02"], close="nothing more is ready"),
+                                         "commit:3": self.GATE_FAILED, "confine:3": OK, "batch-repair:3": {**BUILT, "assumptions": a},
+                                         "unconfine:3": OK, "assumptions:batch-repair:3": OK, "commit-again:3": OK})
+        out = self.run_loop(responses)
+        self.assertIn("in `task` the id of the task above it belongs to", out["prompts"]["batch-repair:3"])
+        listed = json.loads(out["prompts"]["assumptions:batch-repair:3"].rsplit("\n", 1)[1])
+        self.assertEqual([(x["task"], x["proposal"]) for x in listed],
+                         [("payments/02", "docs/proposals/payments.md"), ("invoicing/01", "docs/proposals/invoicing.md"),
+                          ("invoicing/01", "docs/proposals/invoicing.md")])  # unnamed or unknown: the batch's first task
+
+    def test_a_commit_that_fails_for_another_reason_gets_no_repair(self):
+        out = self.run_loop(self.happy(**{"commit:1": {"ok": False, "output": "nothing to commit"}}))
+        self.assertNotIn("confine:1", out["prompts"])
+        self.assertEqual(out["result"]["stopped"], "commit failed")
 
     def test_nothing_ready_reports_what_waits(self):
         waits = [{"id": "invoicing/03", "reason": "waits on blocking assumptions docs/assumptions/invoicing.md#a1"}]

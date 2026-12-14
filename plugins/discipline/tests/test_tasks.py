@@ -137,6 +137,30 @@ class ParallelTest(unittest.TestCase):
         self.assertEqual(failed.returncode, 2)
         self.assertIn("overlap those of invoicing/01", failed.stderr)
 
+    def test_a_task_that_stands_alone_is_never_picked_beside_another(self):
+        # docs/proposals/gate-speed.md §3.4: `alone: yes` (optional, no when absent) commits a task in a batch
+        # of its own; `tasks new --alone` writes it, and a file without it reads as no.
+        r = self.repo
+        path = r.ok("tasks", "new", "Migration", "--proposal", "invoicing", "--owns", "migrations/", "--alone").strip()
+        r.ok("tasks", "new", "Docs page", "--proposal", "invoicing", "--owns", "src/pages/")
+        r.ok("tasks", "new", "Help page", "--proposal", "invoicing", "--owns", "src/help/")
+        self.assertEqual(r.meta(path)["alone"], "yes")
+        self.assertIn("alone: yes                   # yes: committed in a batch of its own", (r.root / path).read_text())
+        self.assertNotIn("alone", r.meta("docs/tasks/invoicing/02-docs-page.md"))
+        plan = r.plan("--max", "3")
+        self.assertEqual([(t["id"], t["alone"]) for t in plan["selected"]], [("invoicing/01", True)])
+        self.assertEqual([w["reason"] for w in plan["waiting"]], ["queued", "queued"])
+        listed = {t["id"]: t["alone"] for t in json.loads(r.ok("tasks", "list", "--json"))}
+        self.assertEqual(listed, {"invoicing/01": True, "invoicing/02": False, "invoicing/03": False})
+        r.ok("tasks", "set", "invoicing/01", "draft")
+        plan = r.plan("--max", "3")
+        self.assertEqual([t["id"] for t in plan["selected"]], ["invoicing/02", "invoicing/03"])
+        # Behind a task picked first, it waits for the next batch.
+        r.ok("tasks", "new", "Seed data", "--proposal", "invoicing", "--owns", "seeds/", "--alone")
+        plan = r.plan("--max", "3")
+        self.assertEqual({w["id"]: w["reason"] for w in plan["waiting"]}["invoicing/04"],
+                         "stands alone: waits until the open batch is committed")
+
     def test_an_exclusive_task_runs_alone(self):
         r = self.repo
         r.ok("tasks", "new", "Rename money type", "--proposal", "invoicing", "--owns", "src/", "--exclusive")

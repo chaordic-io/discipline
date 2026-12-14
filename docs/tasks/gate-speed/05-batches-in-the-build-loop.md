@@ -1,13 +1,19 @@
 ---
 title: Batches in the build loop
 proposal: docs/proposals/gate-speed.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/skills/, README.md, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/tasks.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/workflows/build-loop.js, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_build_loop.py, plugins/discipline/tests/test_tasks.py, plugins/discipline/tests/test_plugin.py, plugins/discipline/tests/run_workflow.js, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [gate-speed/01, gate-speed/03, gate-speed/04] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: []                     # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_build_loop.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-14T14:11:08.157Z'
+base: 3443cf647cddcca2370ba36ed7255229d2914b74
+built: '2026-12-14T14:31:25.315Z'
+built-tree: 6ee348b9a2c4e1fb989af6013400620762758eab
+units: [cli, method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -44,3 +50,17 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- Closing rules: `build.batch_limits` and `build.batch_closes` (pure, table tests in
+  `tests/test_build.py` BatchRulesTest); the plan applies them with the open batch (`--batch`), the
+  workflow applies the first three itself after a verification (`full`), so the default batch of one
+  task runs exactly the rounds it ran before. Technical decision:
+  docs/decisions/2026-12-14-a-batch-is-closed-by-the-plan-and-by-the-loop-a-batch-whose-.md.
+- New commands: `build plan --batch`, `build prepare --batch`, `build repair <ids> | --end`,
+  `build reopen <ids>`; `tasks new --alone`; `tasks built --json` carries `lines`.
+- Assumptions reported to the loop (listed in docs/assumptions/gate-speed.md): lines counted as code
+  lines added plus deleted, records left out; the lines limit closes once reached; concurrency still
+  applies to a batch's first round; the repair applies to any failing commit gate, one task included;
+  the repair is reviewed before its commit; a batch whose gate still fails goes back to `building`;
+  `alone` is written only when set; this repository's own `build.batch` (§Q-a 3) is left for the
+  maintainer, since it needs an `affectedGate` first and `.claude/review/project.json` isn't this task's.

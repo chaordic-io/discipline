@@ -1,13 +1,13 @@
 export const meta = {
   name: 'build-loop',
-  description: 'Build accepted proposals: plan ready tasks → builder per task → verify (tests, gate) → list assumptions → review loop → commit, until nothing is ready',
-  whenToUse: 'To build the tasks of accepted proposals unattended. Each round plans what can start (`discipline build plan`), builds it, verifies it with `discipline tasks built`, lists the builders’ assumptions, runs the review loop over what was built, and commits when the commit policy lets agents commit. Args: { maxTasks?: number (default build.maxTasks, 8), concurrency?: number (default build.concurrency, 1; more builds tasks whose paths don’t overlap in parallel worktrees), review?: boolean (default true), stopAt?: number, stopAt5h?: number (usage limits, as in the review loop) }. Progress: `discipline tasks list`.',
+  description: 'Build accepted proposals: plan ready tasks → builder per task → verify (tests, gate) → list assumptions → review loop → commit, a task or a batch at a time, until nothing is ready',
+  whenToUse: 'To build the tasks of accepted proposals unattended. Each round plans what can start (`discipline build plan`), builds it, verifies it with `discipline tasks built`, and lists the builders’ assumptions; when the batch closes (`build.batch`, one task by default), it runs the review loop over what the batch built, and commits it when the commit policy lets agents commit. Args: { maxTasks?: number (default build.maxTasks, 8), concurrency?: number (default build.concurrency, 1; more builds tasks whose paths don’t overlap in parallel worktrees), review?: boolean (default true), stopAt?: number, stopAt5h?: number (usage limits, as in the review loop) }. Progress: `discipline tasks list`.',
   phases: [
-    { title: 'Plan', detail: 'process answered assumptions; pick the tasks that can start' },
-    { title: 'Build', detail: 'one builder per task, inside its paths; in parallel worktrees when concurrency > 1' },
-    { title: 'Verify', detail: 'bring the work back, then `discipline tasks built --strict`: acceptance tests, tests with code, the gate; one repair attempt' },
-    { title: 'Review', detail: 'the review loop over the units the round built' },
-    { title: 'Commit', detail: 'when agents commit: the gate, then one commit with Task and Proposal trailers' },
+    { title: 'Plan', detail: 'process answered assumptions; pick the tasks that can start, or close the open batch' },
+    { title: 'Build', detail: 'one builder per task, inside its paths; in parallel worktrees when concurrency > 1 and no batch is open' },
+    { title: 'Verify', detail: 'bring the work back, then `discipline tasks built --strict` (with `--affected` in batches): acceptance tests, tests with code, the gate; one repair attempt' },
+    { title: 'Review', detail: 'the review loop over the units the batch built, once' },
+    { title: 'Commit', detail: 'when agents commit: the full gate, then one commit with every task’s Task and Proposal trailers; one repair over the batch when that gate fails' },
     { title: 'Record', detail: 'log the run in .claude/review/runs.jsonl (`discipline build record`)' },
   ],
 }
@@ -30,6 +30,24 @@ export const meta = {
 // - Nothing failing the gate is committed: `discipline build commit` runs the gate first. Nothing
 //   unverified or unreviewed either: no commit while a task that failed verification has its changes in
 //   the tree, and `--reviewed` refuses tasks whose recorded units (`tasks built --json`) await review.
+// - Batches (`build.batch`, docs/proposals/gate-speed.md §3.4; decision 2026-12-14-one-commit-per-batch-
+//   every-commit-passes-the-full-gate): verified tasks join the open batch, each verified with the affected
+//   gate when the batch may hold more than one task. `discipline build plan --batch <open>` picks at most one
+//   task to join it (built in place: the batch's work isn't committed, so no worktree) and says when it
+//   must close (nothing more ready, the next task stands alone). The loop closes it itself, without another
+//   plan, when it is full after a verification (`full`: the same first three rules as build.py
+//   `batch_closes`), when a task fails, at the task or usage limit. Closing: one review of the batch's
+//   units, then `build commit` with every task (the full gate, then one commit). A review that doesn't
+//   complete stops the loop: the batch's work stays in the tree, and the next task's commit would take it
+//   in. At the usage limit the batch is neither reviewed nor committed (the review runs under the same
+//   usage guard): the loop stops and reports it uncommitted (assumed, docs/assumptions/gate-speed.md).
+//   With the default batch of one task, a round is exactly what it was before batches.
+// - A batch whose full gate fails gets one repair builder with the gate's output and every task's brief,
+//   confined to their joint paths (`build repair`), then the review of the batch's units and those the
+//   repair changed (`build repair --end` prints them and adds them to the tasks; incremental: only what
+//   the repair changed is stale) and the commit again. Still failing: nothing is committed, the tasks go back to building
+//   (`build reopen`, so the tasks that depend on them don't start on code failing the gate), and the loop
+//   stops.
 // - A builder that reports it didn't finish gets the repair attempt with its own problems as the brief.
 // - A failure stops the loop rather than being worked around: a task that can't be verified after one
 //   repair stays `building`, for a person or the next session, and the result says why.
@@ -60,7 +78,7 @@ const TASK = {
   properties: {
     id: { type: 'string' }, title: { type: 'string' }, file: { type: 'string' }, proposal: { type: 'string' },
     owns: { type: 'array', items: { type: 'string' } }, units: { type: 'array', items: { type: 'string' } },
-    brief: { type: 'string' },
+    brief: { type: 'string' }, alone: { type: 'boolean', description: 'committed in a batch of its own' },
   },
   required: ['id', 'title', 'file', 'owns', 'brief'],
 }
@@ -73,7 +91,8 @@ const PLAN = {
     reviewPending: { type: 'array', items: { type: 'object' } },
     done: { type: 'number' },
     assumptions: { type: 'object', description: 'counts: open, blocking, answered, discuss, unclear' },
-    settings: { type: 'object', description: 'build {concurrency, maxTasks}, commits {by, granularity}, gate, affectedGate, fixGate, targetedChecks' },
+    settings: { type: 'object', description: 'build {concurrency, maxTasks, batch}, commits {by, granularity}, gate, affectedGate, fixGate, targetedChecks' },
+    batch: { type: 'object', description: 'limits {tasks, lines}, open (task ids), lines, close (why the open batch closes now, "" while a task may join it)' },
     quota: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
     now: { type: 'number', description: 'the time of the plan (ms); the first round\'s is when the run started' },
   },
@@ -104,6 +123,15 @@ const BUILT = {
     problems: { type: 'array', items: { type: 'string' }, description: 'anything you could not finish or verify' },
   },
   required: ['finished', 'assumptions', 'summary', 'problems'],
+}
+// The batch repair works for several tasks at once: each assumption names the task it belongs to, so it is
+// listed under that task's proposal.
+const BATCH_BUILT = {
+  ...BUILT,
+  properties: {
+    ...BUILT.properties,
+    assumptions: { type: 'array', items: { ...ASSUMPTION, properties: { ...ASSUMPTION.properties, task: { type: 'string', description: 'the id of the batch\'s task it belongs to' } } } },
+  },
 }
 const STEP = {
   type: 'object',
@@ -140,6 +168,34 @@ ${fixing ? `\nThe task is not verified yet (\`discipline tasks built --strict\`,
 Follow the builder's rules (CLAUDE.md and /discipline:working: spec first, tests in the same change, assumptions built on and reported, never commit). While iterating run targeted checks (${settings.targetedChecks || 'the tests of what you touched'}); before you finish, run the fast gate: ${fastGate(settings)}. The loop runs the full gate (${settings.gate || 'the project gate'}) itself.
 Return finished=true only when the task is built and your fast gate passes. Report every assumption (question, options with the built one first, where it shows, a line of context). If the brief leaves a blocking question (a very high bar: its wrong answer would take the product or a large piece of work in a different direction, or destroy what can't be recovered), change nothing and return it under \`blocking\`.`
 
+// The one repair of a batch whose full gate fails before its commit: every task's brief, their joint paths.
+const batchRepairPrompt = (batch, settings, output) => {
+  const owns = [...new Set(batch.flatMap((t) => t.owns))]
+  return `You are repairing a batch of tasks of accepted proposals, built, verified and reviewed together: the project's full gate (${settings.gate || 'the project gate'}) fails on them, so nothing is committed.
+Work in the repository root.
+
+The tasks, each with its brief:
+${batch.map((t) => `----- ${t.id} ("${t.title}"), ${t.file}\n${t.brief}`).join('\n')}
+-----
+
+Together they own: ${owns.join(', ')} (and you may update docs/). Stay inside those paths.
+
+The gate's output:
+${output}
+
+Find why the gate fails and fix it within what the briefs ask for: fix the code, not the tests or the checks. Follow the builder's rules (CLAUDE.md and /discipline:working: spec first, tests in the same change, assumptions built on and reported, never commit). While iterating run the checks that failed (${settings.targetedChecks || 'the tests of what you touched'}); before you finish, run the fast gate: ${fastGate(settings)}. The loop runs the full gate again itself.
+Return finished=true only when the failure is fixed and your fast gate passes. Report every assumption (question, options with the built one first, where it shows, a line of context, and in \`task\` the id of the task above it belongs to).`
+}
+
+// Whether the open batch is full after a verification: the first three rules of build.py `batch_closes`,
+// with its words (a task in it stands alone, N tasks, M changed lines); "" while another task may join.
+const full = (batch, lines, limits) => batch.some((t) => t.alone) ? 'a task in it stands alone'
+  : batch.length >= (limits.tasks || 1) ? `it holds ${batch.length} task${batch.length === 1 ? '' : 's'}, the limit`
+    : limits.lines && lines >= limits.lines ? `it changed ${lines} lines, the limit is ${limits.lines}` : ''
+
+// `discipline build commit` says this when the gate fails (build.py GATE_FAILS): the batch repair starts on it.
+const GATE_FAILS = 'nothing committed: the gate'
+
 // The JSON line `tasks built --json` printed, from a step's verbatim output (null when there is none).
 const builtJson = (output) => {
   const line = String(output || '').split('\n').reverse().find((l) => l.trim().startsWith('{'))
@@ -154,21 +210,134 @@ let answersTried = -1 // the answered count last processed: never retried while 
 let runStarted = null // the first plan's `now`: when this run started
 const tasksStarted = []
 let repairs = 0
+// The open batch: tasks verified and not yet reviewed and committed, with the lines of code they changed.
+let open = []
+let openLines = 0
+let limits = { tasks: 1, lines: null } // build.batch as the plan gives it: one task without an affectedGate
+let settings = {}
+const ids = (batch) => batch.map((t) => t.id).join(' ')
+
+// The review loop over the units a batch built; true when it reviewed them all.
+const reviewUnits = async (units) => {
+  phase('Review')
+  try {
+    const rev = await workflow('discipline:review-loop', { ...(units.length ? { units } : {}), ...(stopAt ? { stopAt } : {}), ...(stopAt5h ? { stopAt5h } : {}) })
+    const ok = !!rev && !rev.aborted && !rev.stoppedForQuota && !(rev.failedUnits && rev.failedUnits.length)
+    if (rev && rev.stoppedForQuota) stopped = stopped || 'usage limit reached during the review'
+    if (!ok) log('the review did not complete; the built tasks stay review-pending and are not committed')
+    return ok
+  } catch (e) {
+    log(`the review loop could not run here (${String(e).slice(0, 200)}); run /discipline:review-loop, then commit`)
+    return false
+  }
+}
+
+// List assumptions in docs/assumptions/ (the loop does it, so parallel builders never number items at once).
+const listAssumptions = async (label, items, id) => {
+  const listed = await spawn(
+    `From the repository root: write this JSON verbatim to .claude/build/assumptions.json (a quoted heredoc, so nothing is interpolated), run \`${RP} assumptions add --json .claude/build/assumptions.json && rm .claude/build/assumptions.json\`, and return ok=true if it exited 0 with its output.\n${JSON.stringify(items)}`,
+    { label, phase: 'Verify', schema: STEP, effort: 'low' },
+  )
+  if (listed && listed.ok) results.assumptions += items.length
+  else results.failures.push({ id, why: 'could not list its assumptions: ' + JSON.stringify(items).slice(0, 300) })
+}
+
+// The task a batch repair's assumption belongs to: the one it names, else the batch's first.
+const ownerOf = (batch, x) => batch.find((t) => t.id === x.task) || batch[0]
+
+// One repair of a batch whose full gate failed (`failed`, the commit step's result): confined to the tasks'
+// joint paths, then the review of what it changed and the commit again. Returns the last commit's result,
+// or null when the review didn't complete. The review covers the batch's units and those the repair
+// changed (`build repair --end` prints them, and adds them to the tasks, so `--reviewed` waits for them).
+const repairBatch = async (round, batch, units, command, failed) => {
+  const confined = await run(`confine:${round}`, 'Commit', `${RP} build repair ${ids(batch)}`)
+  if (!confined || !confined.ok) return { ok: false, output: `could not confine the repair to the batch: ${confined ? confined.output : 'the step failed'}` }
+  repairs += 1
+  const fix = await spawn(batchRepairPrompt(batch, settings, failed.output), { label: `batch-repair:${round}`, phase: 'Commit', schema: BATCH_BUILT, agentType: BUILDER })
+  const ended = await run(`unconfine:${round}`, 'Commit', `${RP} build repair --end`)
+  if (!fix || fix.finished === false) return { ok: false, output: `the repair did not finish: ${fix ? (fix.problems || []).join('; ') : 'the step failed'}` }
+  const items = (fix.assumptions || []).map((x) => { const t = ownerOf(batch, x); return { ...x, proposal: t.proposal, task: t.id } })
+  if (items.length) await listAssumptions(`assumptions:batch-repair:${round}`, items, batch[0].id)
+  const touched = builtJson(ended && ended.output)
+  const reviewed = [...new Set([...units, ...(touched && Array.isArray(touched.units) ? touched.units : [])])]
+  if (doReview && !(await reviewUnits(reviewed))) return null // not reviewed: not committed, and not reopened
+  return run(`commit-again:${round}`, 'Commit', command)
+}
+
+// Close the open batch: one review of its units, then one commit through the full gate when agents commit.
+// `unverified`: tasks whose integrated changes failed verification, which a commit would take in too.
+// `quota`: the usage limit is reached, so the review (under the same usage guard) would stop at once:
+// nothing is reviewed or committed, and the batch is reported as uncommitted.
+const closeBatch = async (round, why, unverified = [], quota = false) => {
+  const batch = open
+  open = []
+  openLines = 0
+  if (!batch.length) return
+  if (batch.length > 1 || limits.tasks > 1) log(`the batch of ${batch.map((t) => t.id).join(', ')} closes: ${why}`)
+  const agentsCommit = settings.commits && settings.commits.by === 'agent'
+  if (quota) {
+    // Assumed (review-loop#3, docs/assumptions/gate-speed.md): the batch is left verified, unreviewed and
+    // uncommitted at a usage stop, rather than reviewed past the limit.
+    log(`not reviewed or committed: the usage limit is reached; review and commit ${ids(batch)} before building on`)
+    if (agentsCommit) results.uncommitted = batch.map((t) => t.id)
+    stopped = stopped || `usage limit reached: ${batch.map((t) => t.id).join(', ')} verified, not reviewed or committed`
+    return
+  }
+  const units = [...new Set(batch.flatMap((t) => t.units || []))]
+  const reviewed = doReview ? await reviewUnits(units) : false
+  if (agentsCommit && unverified.length) {
+    log(`not committed: ${unverified.join(', ')} failed verification with its changes in the tree, and a commit would take them in too`)
+    results.uncommitted = batch.map((t) => t.id)
+    return
+  }
+  if (doReview && !reviewed) {
+    // Its work stays in the tree: the next task's commit would take it in unreviewed, so the loop stops.
+    if (agentsCommit) results.uncommitted = batch.map((t) => t.id)
+    stopped = stopped || `the review of ${batch.map((t) => t.id).join(', ')} did not complete; nothing committed`
+    return
+  }
+  if (!agentsCommit) return
+  phase('Commit')
+  const command = `${RP} build commit ${ids(batch)}${doReview ? ' --reviewed' : ''}`
+  let c = await run('commit:' + round, 'Commit', command)
+  if (c && !c.ok && String(c.output || '').includes(GATE_FAILS)) {
+    log(`the full gate fails for ${batch.map((t) => t.id).join(', ')}: one repair over the batch`)
+    c = await repairBatch(round, batch, units, command, c)
+    if (c === null) { stopped = stopped || 'the review of the batch repair did not complete; nothing committed'; return }
+    if (!c || !c.ok) {
+      await run(`reopen:${round}`, 'Commit', `${RP} build reopen ${ids(batch)}`)
+      results.failures.push({ id: batch.map((t) => t.id).join(','), why: `the full gate still fails after one repair: ${c ? String(c.output || '').slice(-400) : 'the step failed'}` })
+      stopped = stopped || `the full gate fails for ${batch.map((t) => t.id).join(', ')} after one repair: nothing committed, the tasks are building again`
+      return
+    }
+  }
+  if (c && c.ok) {
+    results.committed.push(...batch.map((t) => t.id))
+    // New files the commit left out (someone else's) are named on this line: keep it in the run's log.
+    const left = (c.output || '').split('\n').find((l) => l.startsWith('left out, '))
+    if (left) { log(left.trim()); results.leftOut = (results.leftOut || []).concat(left.trim()) }
+  } else {
+    results.failures.push({ id: batch.map((t) => t.id).join(','), why: `not committed: ${c ? c.output.slice(-400) : 'the step failed'}` })
+    stopped = stopped || 'commit failed'
+  }
+}
 
 for (let round = 1; ; round++) {
   // ---------------------------------------------------------------- Plan
   phase('Plan')
   const want = A.concurrency ? `--max ${A.concurrency}` : ''
+  const joining = open.length ? `--batch ${ids(open)}` : ''
   const plan = await spawn(
-    `Run exactly \`${RP} build plan ${want} ${quotaArgs}\` from the repository root and return its JSON output as the structured result, unchanged. Do nothing else.`,
+    `Run exactly \`${[`${RP} build plan`, want, joining, quotaArgs].filter(Boolean).join(' ')}\` from the repository root and return its JSON output as the structured result, unchanged. Do nothing else.`,
     { label: `plan:${round}`, phase: 'Plan', schema: PLAN, effort: 'low' },
   )
-  if (!plan) { stopped = 'the plan step failed'; break }
+  if (!plan) { await closeBatch(round, 'the plan step failed'); stopped = stopped || 'the plan step failed'; break }
   if (runStarted === null && typeof plan.now === 'number') runStarted = plan.now
   results.rounds = round
-  const settings = plan.settings || {}
+  settings = plan.settings || {}
+  limits = (plan.batch && plan.batch.limits) || { tasks: 1, lines: null }
   const limit = maxTasks || (settings.build && settings.build.maxTasks) || 8
-  if (!plan.quota.ok) { stopped = 'usage limit reached'; break }
+  if (!plan.quota.ok) { await closeBatch(round, 'the usage limit is reached', [], true); stopped = stopped || 'usage limit reached'; break }
   const answered = (plan.assumptions && plan.assumptions.answered) || 0
   if (answered && answered !== answersTried) {
     answersTried = answered
@@ -180,24 +349,35 @@ for (let round = 1; ; round++) {
     if (done && done.ok) { log(`processed ${answered} answered assumption(s)`); continue }
     log('could not process the answered assumptions; building on')
   }
-  let batch = plan.selected.slice(0, Math.max(0, limit - started))
-  if (!batch.length) {
+  const picked = plan.selected.slice(0, Math.max(0, limit - started))
+  if (!picked.length && open.length) {
+    // The open batch can take no more: close it, then plan again (its review makes its tasks done, so the
+    // tasks depending on them may be ready), unless the task limit is reached.
+    await closeBatch(round, (plan.batch && plan.batch.close) || (started >= limit ? `task limit reached (${limit})` : 'nothing more is ready'))
+    if (!stopped && started >= limit) stopped = `task limit reached (${limit})`
+    if (stopped) break
+    continue
+  }
+  if (!picked.length) {
     stopped = started >= limit ? `task limit reached (${limit})` : (plan.waiting.length ? 'nothing ready: every remaining task waits (see waiting)' : 'nothing left to build')
     results.waiting = plan.waiting
     results.blocked = plan.blocked || []
     break
   }
-  started += batch.length
-  tasksStarted.push(...batch.map((t) => t.id))
-  const parallel = batch.length > 1
-  log(`round ${round}: building ${batch.map((t) => t.id).join(', ')}${parallel ? ' in parallel worktrees' : ''}`)
+  started += picked.length
+  tasksStarted.push(...picked.map((t) => t.id))
+  const parallel = picked.length > 1
+  log(`round ${round}: building ${picked.map((t) => t.id).join(', ')}${parallel ? ' in parallel worktrees' : ''}${open.length ? ` (joining the batch of ${open.map((t) => t.id).join(', ')})` : ''}`)
+  const joins = open.length ? ` --batch ${ids(open)}` : ''
+  // Verified with the affected gate when the batch may hold more than one task; the full gate runs at its commit.
+  const scope = limits.tasks > 1 ? ' --affected' : ''
 
   // ---------------------------------------------------------------- Build
   phase('Build')
   const built = await pipeline(
-    batch,
+    picked,
     (task) => spawn(
-      `From the repository root run exactly \`${RP} build prepare ${task.id}${parallel ? ' --worktree' : ''}\`. Return ok=true if it exited 0, its JSON's \`path\` as \`path\`, and otherwise its error as \`error\`. Do nothing else.`,
+      `From the repository root run exactly \`${RP} build prepare ${task.id}${parallel ? ' --worktree' : ''}${joins}\`. Return ok=true if it exited 0, its JSON's \`path\` as \`path\`, and otherwise its error as \`error\`. Do nothing else.`,
       { label: `prepare:${task.id}`, phase: 'Build', schema: PREPARED, effort: 'low' },
     ),
     (prep, task) => {
@@ -222,14 +402,7 @@ for (let round = 1; ; round++) {
     }
     const items = (r.b.assumptions || []).map((x) => ({ ...x, proposal: task.proposal, task: task.id }))
     if (r.b.blocking) items.push({ ...r.b.blocking, proposal: task.proposal, task: task.id, blocking: true })
-    if (items.length) {
-      const listed = await spawn(
-        `From the repository root: write this JSON verbatim to .claude/build/assumptions.json (a quoted heredoc, so nothing is interpolated), run \`${RP} assumptions add --json .claude/build/assumptions.json && rm .claude/build/assumptions.json\`, and return ok=true if it exited 0 with its output.\n${JSON.stringify(items)}`,
-        { label: `assumptions:${task.id}`, phase: 'Verify', schema: STEP, effort: 'low' },
-      )
-      if (listed && listed.ok) results.assumptions += items.length
-      else results.failures.push({ id: task.id, why: 'could not list its assumptions: ' + JSON.stringify(items).slice(0, 300) })
-    }
+    if (items.length) await listAssumptions(`assumptions:${task.id}`, items, task.id)
     if (r.b.blocking) {
       await run(`integrate:${task.id}`, 'Verify', `${RP} build integrate ${task.id} && ${RP} tasks set ${task.id} ready`)
       log(`${task.id} waits on a blocking question; nothing built`)
@@ -246,7 +419,7 @@ for (let round = 1; ; round++) {
     if (problems.length) results.problems.push({ id: task.id, finished: r.b.finished !== false, problems })
     let check = r.b.finished === false
       ? { ok: false, output: `The builder stopped before finishing. What it reported as not done:\n${problems.map((x) => `- ${x}`).join('\n') || '- (nothing said; check the brief against what was built)'}` }
-      : await run(`built:${task.id}`, 'Verify', `${RP} tasks built ${task.id} --strict --json`)
+      : await run(`built:${task.id}`, 'Verify', `${RP} tasks built ${task.id} --strict${scope} --json`)
     if (check && !check.ok) {
       // One repair, in the repository itself (the work is integrated by now), confined to the task again.
       const resumed = await run(`resume:${task.id}`, 'Verify', `${RP} build prepare ${task.id} --resume`)
@@ -254,7 +427,7 @@ for (let round = 1; ; round++) {
       const repair = resumed && resumed.ok
         ? await spawn(builderPrompt(task, settings, null, check.output), { label: `repair:${task.id}`, phase: 'Verify', schema: BUILT, agentType: BUILDER })
         : null
-      if (repair && repair.finished !== false) check = await run(`built-again:${task.id}`, 'Verify', `${RP} build integrate ${task.id} && ${RP} tasks built ${task.id} --strict --json`)
+      if (repair && repair.finished !== false) check = await run(`built-again:${task.id}`, 'Verify', `${RP} build integrate ${task.id} && ${RP} tasks built ${task.id} --strict${scope} --json`)
       else if (repair) check = { ok: false, output: `the repair did not finish either: ${(repair.problems || []).join('; ')}` }
       else if (!resumed || !resumed.ok) check = { ok: false, output: `could not confine the repair to the task: ${resumed ? resumed.output : 'the step failed'}` }
       // Resumed but not integrated again: clear the task file the resume wrote (integrate does, for a task
@@ -269,41 +442,16 @@ for (let round = 1; ; round++) {
     }
     // The units `tasks built` recorded (what the task really changed, docs/ included), not the plan's guess.
     const rec = builtJson(check.output)
-    verified.push(rec && Array.isArray(rec.units) ? { ...task, units: rec.units } : task)
+    verified.push({ ...task, ...(rec && Array.isArray(rec.units) ? { units: rec.units } : {}), lines: (rec && Number(rec.lines)) || 0 })
     results.built.push(task.id)
   }
 
-  // ---------------------------------------------------------------- Review
-  let reviewed = false
-  if (doReview && verified.length) {
-    phase('Review')
-    const units = [...new Set(verified.flatMap((t) => t.units || []))]
-    try {
-      const rev = await workflow('discipline:review-loop', { ...(units.length ? { units } : {}), ...(stopAt ? { stopAt } : {}), ...(stopAt5h ? { stopAt5h } : {}) })
-      reviewed = !!rev && !rev.aborted && !rev.stoppedForQuota && !(rev.failedUnits && rev.failedUnits.length)
-      if (rev && rev.stoppedForQuota) stopped = 'usage limit reached during the review'
-      if (!reviewed) log('the review did not complete; the built tasks stay review-pending and are not committed')
-    } catch (e) {
-      log(`the review loop could not run here (${String(e).slice(0, 200)}); run /discipline:review-loop, then commit`)
-    }
-  }
-
-  // ---------------------------------------------------------------- Commit
-  const agentsCommit = settings.commits && settings.commits.by === 'agent'
-  if (agentsCommit && verified.length && unverified.length) {
-    log(`not committed: ${unverified.join(', ')} failed verification with its changes in the tree, and a commit would take them in too`)
-    results.uncommitted = verified.map((t) => t.id)
-  } else if (agentsCommit && verified.length && (reviewed || !doReview)) {
-    phase('Commit')
-    const c = await run('commit:' + round, 'Commit', `${RP} build commit ${verified.map((t) => t.id).join(' ')}${doReview ? ' --reviewed' : ''}`)
-    if (c && c.ok) {
-      results.committed.push(...verified.map((t) => t.id))
-      // New files the commit left out (someone else's) are named on this line: keep it in the run's log.
-      const left = (c.output || '').split('\n').find((l) => l.startsWith('left out, '))
-      if (left) { log(left.trim()); results.leftOut = (results.leftOut || []).concat(left.trim()) }
-    }
-    else { results.failures.push({ id: verified.map((t) => t.id).join(','), why: `not committed: ${c ? c.output.slice(-400) : 'the step failed'}` }); stopped = 'commit failed' }
-  }
+  // ---------------------------------------------------------------- Review and commit, when the batch closes
+  open.push(...verified)
+  openLines += verified.reduce((n, t) => n + t.lines, 0)
+  const why = halt ? 'a task failed' : full(open, openLines, limits)
+  if (open.length && why) await closeBatch(round, why, unverified)
+  else if (open.length) log(`the batch of ${open.map((t) => t.id).join(', ')} stays open (${openLines} lines changed)`)
   if (halt && !stopped) stopped = halt
   if (stopped) break
 }

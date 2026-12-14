@@ -35,6 +35,10 @@ Build step 6 of docs/proposals/gate-speed.md (§Q-a): documentation, consistent 
   approve`). Link PRACTICE.md ("How discipline relates to published practice") from the README, and add
   to PRACTICE.md the practices steps 10 to 13 now implement, with their sources (Osmani 2026, Hegazy
   2026), claiming only what is built.
+- STATUS follow-ups to add: the read-only reviewers' guard (hooks/readonly_guard.py) doesn't refuse
+  `discipline gate`, which writes runs.jsonl and gate.jsonl (the read-only check catches it afterwards);
+  code tasks keep failing on tests that pin docs (README command table, retro skill signals) unless they
+  own those files.
 - `tests/test_plugin.py`: pin the claims the docs make to the CLI where possible.
 
 ## Tests

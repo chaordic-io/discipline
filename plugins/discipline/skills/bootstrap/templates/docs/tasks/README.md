@@ -6,7 +6,7 @@ never conflict over statuses. Accepting a proposal (`status: accepted`) is the a
 its tasks.
 
 ```sh
-discipline tasks new "<title>" --proposal <name> --owns <paths> [--depends-on <id> ...] [--exclusive]
+discipline tasks new "<title>" --proposal <name> --owns <paths> [--depends-on <id> ...] [--exclusive] [--alone]
 discipline tasks plan              # what can be built next (JSON)
 discipline tasks start <id>        # building; snapshots the tree
 discipline tasks built <id>        # the gate passed; records the units it changed for the review loop
@@ -32,6 +32,7 @@ status: ready                # draft | ready | building | built | blocked | drop
 owns: [<paths this task changes>]
 depends-on: [<task ids>]
 exclusive: no                # yes: runs alone
+alone: no                    # yes: committed in a batch of its own (a migration, shared configuration, the gate); optional
 spec: [<the docs/SPEC.md sections>]
 acceptance: [<the tests or spec rules that show it works>]
 tracker:                     # the issue in the team's tracker, if any

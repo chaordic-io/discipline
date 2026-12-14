@@ -512,24 +512,23 @@ class RetroSkillTest(unittest.TestCase):
             self.assertIn(key, retro_help, key)
 
     def test_it_proposes_no_setting_the_code_does_not_read(self) -> None:
-        # E10, "claims match the code": until the build loop reads a batch size (gate-speed/05) or an
-        # affected-checks gate (gate-speed/04), the retro proposes neither; once one is built, name it here.
-        text = " ".join(self.TEXT.split())
-        code = " ".join(p.read_text() for p in (PLUGIN / "src" / "discipline").glob("*.py"))
-        code += (PLUGIN / "workflows" / "build-loop.js").read_text() if (PLUGIN / "workflows" / "build-loop.js").exists() else ""
+        # E10, "claims match the code": the retro proposes the batch size (`build.batch`, gate-speed/05) and
+        # the affected-checks gate (`affectedGate`, gate-speed/04), both built; the code is asserted directly.
+        from discipline import build, gate  # noqa: PLC0415
+        self.assertEqual(build.DEFAULTS["build"]["batch"], {"tasks": 1})
+        self.assertEqual(build.batch_limits({"tasks": 3, "lines": 40}, True), {"tasks": 3, "lines": 40})
+        self.assertTrue(callable(gate.affected_gate_command))
+        gate_help = subprocess.run([DISCIPLINE, "gate", "--help"], capture_output=True, text=True).stdout
+        self.assertIn("--affected", gate_help)
         quality = re.search(r"^\s*\| `quality` \|.*$", self.TEXT, re.M).group(0)
         gates = re.search(r"^\s*\| `gates` \|.*$", self.TEXT, re.M).group(0)
-        if "affectedGate" not in code:
-            self.assertNotIn("affectedGate", text)
-            self.assertIn("no affected-checks setting yet", gates)
-        else:  # built (gate-speed/04): the row names the setting and the command that runs it
-            self.assertIn("`affectedGate`", gates)
-            self.assertIn("`discipline gate --affected`", gates)
-            self.assertNotIn("no affected-checks setting yet", gates)
-        if '"batch"' not in (PLUGIN / "src" / "discipline" / "build.py").read_text():  # where build settings are read
-            self.assertNotIn("build.batch", text)
-            self.assertIn("there is no batch-size setting", quality)
-            self.assertIn("propose no change from it", quality)
+        self.assertIn("`affectedGate`", gates)
+        self.assertIn("`discipline gate --affected`", gates)
+        self.assertNotIn("no affected-checks setting yet", gates)
+        self.assertIn("`build.batch`", quality)
+        self.assertIn('`{"tasks": N, "lines": M}`', quality)
+        self.assertIn("`affectedGate`", quality)
+        self.assertNotIn("there is no batch-size setting", quality)
 
     def test_it_proposes_and_never_loosens_the_fixed_rules_or_sends_lessons(self) -> None:
         text = " ".join(self.TEXT.split())

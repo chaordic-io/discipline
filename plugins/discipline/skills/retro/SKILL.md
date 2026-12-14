@@ -31,7 +31,7 @@ are built as its tasks, like any other proposal's.
    | `coverage` | old `stale` or `never` pairs | a review run on those units (say so; it needs no proposal) |
    | `cost` | agents or minutes per fixed finding rising | the lenses that cost the most for what they find |
    | `gates` | `growing` true (the later runs' median at least 1.25x the earlier runs') | make the gate faster (parallel tests, caching, a slow check made cheaper) in the gate's own files; for the checks while building, an `affectedGate` in `.claude/review/project.json` (the checks the changed files affect, from the stack's own tools; builders and fixers run it through `discipline gate --affected`) or a narrower one when it is set but slow; the full gate stays before every commit |
-   | `quality` | `batch.propose` is `smaller` or `larger` | nothing yet: there is no batch-size setting to change (the build loop commits one task at a time), so report the signal and its `batch.why` under "Current state" and propose no change from it; batches will need an `affectedGate`, so a project without one may propose it first |
+   | `quality` | `batch.propose` is `smaller` or `larger` | `build.batch` in `.claude/review/project.json` (`{"tasks": N, "lines": M}`, one task by default): `smaller` lowers `tasks` (back to 1 if one task at a time is the only healthy size), `larger` raises it by one, citing `batch.why`; a batch is one task without an `affectedGate`, so a project without one proposes the `affectedGate` first and leaves `build.batch` as it is |
 
 3. **Look at the records behind each one** before proposing anything: the findings themselves
    (`discipline review show <unit>`, `discipline review evidence --since <date>`,
@@ -45,7 +45,8 @@ are built as its tasks, like any other proposal's.
    (`.agents/review-context.md`); overlays (`.agents/overlays/<name>.md`, where `<name>` is a lens,
    `builder` or a skill: they add to the plugin's text, never remove or replace it); the project's own
    lenses (`discipline lenses new <name> --why <reason>`) and the profile's `overrides`; the gate (its
-   lint configuration, tests, the checks it runs); `.agents/ENGINEERING.md`; `.agents/WORKING.md`
+   lint configuration, tests, the checks it runs); the build loop's batch size (`build.batch`) and the
+   `affectedGate` in `.claude/review/project.json`; `.agents/ENGINEERING.md`; `.agents/WORKING.md`
    (lessons); the templates in `docs/`. Never the plugin's files. A project's own lessons and principles
    go in `.agents/WORKING.md` and `.agents/ENGINEERING.md` (read at session start); an overlay for the
    `working` or `engineering` skill only adds to that skill's own procedure.

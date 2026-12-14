@@ -1,7 +1,7 @@
 """Tasks: the build steps of accepted proposals, one file each, and what can be built next.
 
     discipline tasks new "<title>" --proposal P --owns PATH ... [--depends-on ID ...] [--exclusive]
-                         [--spec S ...] [--acceptance A ...] [--draft]
+                         [--alone] [--spec S ...] [--acceptance A ...] [--draft]
                                       create docs/tasks/<proposal>/<NN>-<slug>.md
     discipline tasks list [--proposal P] [--json]
                                       every task with its state (done is worked out from the review ledger)
@@ -11,7 +11,9 @@
                                       mark a task built, after checking it: its acceptance tests exist
                                       and changed, code didn't change without a test (unless waived,
                                       with the reason), and the project's gate passes; records the
-                                      units it changed, which the review loop then reviews; every gate
+                                      units it changed, which the review loop then reviews (--json:
+                                      with the lines of code it changed, for the build loop's batch
+                                      limit); every gate
                                       run is timed and logged in .claude/review/runs.jsonl; a gate
                                       that passed with the same command on the same code (the
                                       records under docs/, .agents/, .claude/review/ and
@@ -32,9 +34,13 @@ the proposal is the approval: only tasks of proposals that are `accepted` or `bu
     owns:        the paths this task changes (directories or files); nobody else edits them meanwhile
     depends-on:  task ids that must be done first
     exclusive:   yes when it must run alone (a rename across the code, a dependency upgrade)
+    alone:       yes when it is committed in a batch of its own (a migration, a change to shared
+                 configuration or to the gate itself); optional, no when absent
     spec, acceptance, tracker
-    started, base, built, built-tree, units, blocked-by: written by the commands (built-tree: the
-                 working tree `tasks built` verified, so `build commit` knows which new files are the task's)
+    started, base, built, built-tree, units, blocked-by, batch: written by the commands (built-tree: the
+                 working tree `tasks built` verified, so `build commit` knows which new files are the task's;
+                 batch: the other tasks of a batch `build reopen` put back to building, whose paths
+                 `tasks built --strict` then allows, as they were built and repaired together)
 
 Done is not a status: a built task is done when every lens of every unit it changed has been reviewed
 since it was built (`.claude/review/ledger.jsonl`). A dependency must be done, not only built, before
@@ -75,6 +81,7 @@ COMMENTS = {
     "owns": "the paths this task changes; nobody else edits them meanwhile",
     "depends-on": "task ids (<proposal>/<NN>) that must be done first",
     "exclusive": "yes: runs alone (renames across the code, dependency upgrades)",
+    "alone": "yes: committed in a batch of its own (migrations, shared configuration, the gate)",
     "spec": "the docs/SPEC.md section(s)",
     "acceptance": "the tests or spec rules that show it works",
     "tracker": "the issue in the team's tracker, if any (e.g. LIN-412)",
@@ -126,6 +133,8 @@ class Task:
     blocked_by: str = ""
     source: str = ""     # `from:` the answered assumption the task builds
     built_tree: str = ""  # the snapshot tree `built` verified: new files in it (and not in `base`) are the task's
+    alone: bool = False   # committed in a batch of its own (`build.batch`)
+    batch: list[str] = field(default_factory=list)  # the batch-mates `build reopen` recorded
     error: str = ""
 
     @property
@@ -157,7 +166,8 @@ def load(path: Path) -> Task:
     return Task(tid, path, _one(meta, "title"), _one(meta, "proposal"), _one(meta, "status"), lst("owns"),
                 lst("depends-on"), _one(meta, "exclusive").lower() in ("yes", "true"), lst("spec"), lst("acceptance"),
                 _one(meta, "tracker"), _one(meta, "started"), _one(meta, "base"), _one(meta, "built"), lst("units"),
-                _one(meta, "blocked-by"), _one(meta, "from"), built_tree=_one(meta, "built-tree"))
+                _one(meta, "blocked-by"), _one(meta, "from"), built_tree=_one(meta, "built-tree"),
+                alone=_one(meta, "alone").lower() in ("yes", "true"), batch=lst("batch"))
 
 
 def all_tasks(directory: Path | None = None) -> list[Task]:
@@ -194,7 +204,7 @@ def slug(title: str) -> str:
 
 def new(title: str, proposal: str, owns: list[str], depends_on: list[str] = (), exclusive: bool = False,
         spec: list[str] = (), acceptance: list[str] = (), draft: bool = False, directory: Path | None = None,
-        source: str = "", brief: str = "") -> Path:
+        source: str = "", brief: str = "", alone: bool = False) -> Path:
     directory = directory or DIR
     stem = Path(proposal).stem
     prop = PROPOSALS / f"{stem}.md"
@@ -210,6 +220,9 @@ def new(title: str, proposal: str, owns: list[str], depends_on: list[str] = (), 
     meta = {"title": title, "proposal": prop.relative_to(review.ROOT).as_posix() if prop.is_relative_to(review.ROOT) else str(prop),
             "status": "draft" if draft else "ready", "owns": list(owns), "depends-on": list(depends_on),
             "exclusive": "yes" if exclusive else "no", "spec": list(spec), "acceptance": list(acceptance), "tracker": ""}
+    if alone:  # optional: written only when set (after `exclusive`), so task files stay as they were without it
+        rest = {k: meta.pop(k) for k in ("spec", "acceptance", "tracker")}
+        meta = {**meta, "alone": "yes", **rest}
     if source:
         meta["from"] = source
     body = BODY.replace("## Brief\n\n", f"## Brief\n\n{brief}\n\n", 1) if brief else BODY
@@ -400,7 +413,15 @@ def why_waiting(t: Task, by_id: dict[str, Task], questions: dict[str, int], appr
     return ""
 
 
-def plan(max_tasks: int = 1, tasks: list[Task] | None = None) -> dict:
+# Why a ready task that stands alone waits while a batch is open or another task is picked beside it.
+ALONE_WAIT = "stands alone: waits until the open batch is committed"
+
+
+def plan(max_tasks: int = 1, tasks: list[Task] | None = None, batch: list[str] | tuple[str, ...] = ()) -> dict:
+    """The tasks that can start now, up to `max_tasks`. `batch` is the build loop's open batch: tasks
+    built and verified but not yet reviewed and committed. A task depending on one of them may start
+    (dependent tasks share a batch once the earlier one verified), and a task that stands alone
+    (`alone: yes`) waits until the batch is committed; it is never picked beside another task either."""
     tasks = all_tasks() if tasks is None else tasks
     by_id = {t.id: t for t in tasks}
     statuses = {}
@@ -414,12 +435,14 @@ def plan(max_tasks: int = 1, tasks: list[Task] | None = None) -> dict:
     rows = ledger_rows()  # once: the ledger only grows, and this runs at every session start
     pending = {t.id: unreviewed(t, rows) for t in tasks if t.status == "built"}
     done = {t.id: t.status == "built" and bool(t.built) and not pending.get(t.id) for t in tasks}
+    in_batch = {tid: True for tid in batch if tid in by_id and by_id[tid].status == "built"}
+    after = {**done, **in_batch}  # for dependencies: the open batch's tasks count as done
     for t in tasks:
         if t.status != "ready" or t.error:
             continue
         if t.proposal not in statuses:
             statuses[t.proposal] = proposal_status(t)
-        reason = why_waiting(t, by_id, questions, approved(t, statuses[t.proposal]), blocking, done)
+        reason = why_waiting(t, by_id, questions, approved(t, statuses[t.proposal]), blocking, after)
         if not reason and reviewing:
             busy = sorted(reviewing & set(units_of(t.owns)))
             if busy:
@@ -430,14 +453,16 @@ def plan(max_tasks: int = 1, tasks: list[Task] | None = None) -> dict:
                 reason = "an exclusive task runs alone" if alone else "exclusive: waits until nothing else is building"
             elif clash:
                 reason = f"its paths overlap those of {clash}"
-            elif len(selected) >= max_tasks:
+            elif len(selected) >= max_tasks or any(s["alone"] for s in selected):
                 reason = "queued"
+            elif t.alone and (in_batch or selected):
+                reason = ALONE_WAIT
         if reason:
             waiting.append({"id": t.id, "title": t.title, "reason": reason})
             continue
         selected.append({"id": t.id, "title": t.title, "file": t.rel(), "proposal": t.proposal, "owns": t.owns,
                          "units": units_of(t.owns), "spec": t.spec, "acceptance": t.acceptance,
-                         "dependsOn": t.depends_on, "exclusive": t.exclusive, "tracker": t.tracker})
+                         "dependsOn": t.depends_on, "exclusive": t.exclusive, "alone": t.alone, "tracker": t.tracker})
         claimed.append((t.id, t.owns))
         alone = alone or t.exclusive
     from . import assumptions  # noqa: PLC0415
@@ -570,13 +595,16 @@ def find_valid(tid: str) -> Task:
     return t
 
 
-def start(tid: str) -> Task:
+def start(tid: str, batch: list[str] | tuple[str, ...] = ()) -> Task:
+    """Mark a ready task building. `batch` is the build loop's open batch (`plan`): built tasks in it
+    count as done for this task's dependencies."""
     t = find_valid(tid)
     if t.status != "ready":
         raise TaskError(f"{tid} is {t.status}, not ready")
     tasks = all_tasks()
     by_id = {x.id: x for x in tasks}
-    reason = why_waiting(t, by_id, question_units(), approved(t, proposal_status(t)))
+    in_batch = {d: True for d in batch if d in by_id and by_id[d].status == "built"}
+    reason = why_waiting(t, by_id, question_units(), approved(t, proposal_status(t)), done=in_batch or None)
     others = [(x.id, x.owns) for x in tasks if x.status == "building"] + other_branches()
     clash = next((who for who, owns in others if overlaps(t.owns, owns)), None)
     if clash and not reason:
@@ -588,7 +616,8 @@ def start(tid: str) -> Task:
         raise TaskError(f"{tid} can't start: {reason}")
     base = review.snapshot_tree()
     review.pin_trees({base})
-    write(t, status="building", started=now_stamp(), base=base, built="", **{"built-tree": ""}, units=[], **{"blocked-by": ""})
+    write(t, status="building", started=now_stamp(), base=base, built="", **{"built-tree": ""}, units=[], **{"blocked-by": ""},
+          **({"batch": []} if t.batch else {}))
     # The proposal is being built now: change only its status line, keeping its comments.
     prop = review.ROOT / t.proposal
     text = prop.read_text(encoding="utf-8")
@@ -604,6 +633,28 @@ def changed_since(base: str, now: str = "") -> list[str]:
     now = now or review.snapshot_tree()
     out = review._git("diff", "--name-only", "-z", "--no-renames", base, now).decode()
     return sorted(p for p in out.split("\0") if p)
+
+
+def changed_lines(base: str, now: str) -> int:
+    """The lines of code that differ between the trees `base` and `now` (added plus deleted), the records
+    under docs/, .agents/, .claude/review/ and .claude/build/ left out, as from the gate's code tree; a
+    binary file counts nothing. 0 when either tree is missing: the build loop's batch limit (`build.batch`
+    `lines`) then counts tasks only."""
+    from .gate import CODE_RECORDS  # noqa: PLC0415 -- gate imports this module
+    if not (base and now and review.tree_exists(base) and review.tree_exists(now)):
+        return 0
+    out = review._git("diff", "--numstat", "-z", "--no-renames", base, now).decode("utf-8", "surrogateescape")
+    total = 0
+    for entry in out.split("\0"):
+        parts = entry.split("\t", 2)
+        if len(parts) == 3 and not parts[2].startswith(CODE_RECORDS):
+            total += sum(int(x) for x in parts[:2] if x.isdigit())
+    return total
+
+
+def task_lines(t: Task) -> int:
+    """The lines of code a built task changed (`changed_lines` from its base to the tree it was verified at)."""
+    return changed_lines(t.base, t.built_tree)
 
 
 # Which files are tests, unless the project says (`testGlobs` in .claude/review/project.json).
@@ -651,8 +702,10 @@ def acceptance_path(entry: str) -> str | None:
     return None
 
 
-def check_built(t: Task, changed: list[str], strict: bool, no_tests: str, base: str = "") -> list[str]:
-    """Why the task can't be marked built yet ([] when it can, before the gate)."""
+def check_built(t: Task, changed: list[str], strict: bool, no_tests: str, base: str = "",
+                may_own: list[str] | None = None) -> list[str]:
+    """Why the task can't be marked built yet ([] when it can, before the gate). `may_own`: the paths it
+    may change (default: what it owns; `may_own_of`)."""
     problems = []
     for entry in t.acceptance:
         path = acceptance_path(entry)
@@ -669,7 +722,7 @@ def check_built(t: Task, changed: list[str], strict: bool, no_tests: str, base: 
         problems.append(f"code changed without a test ({', '.join(code[:5])}{' …' if len(code) > 5 else ''}): add "
                         "the tests, or waive it with the reason (`--no-tests \"<reason>\"`)")
     if strict:
-        outside = not_allowed(t, base, changed, t.owns)
+        outside = not_allowed(t, base, changed, t.owns if may_own is None else may_own)
         if outside:
             problems.append(f"changed files outside what it owns: {', '.join(outside[:10])}")
     return problems
@@ -737,12 +790,22 @@ def not_allowed(t: Task, base: str, changed: list[str], may_own: list[str]) -> l
     return out
 
 
+def may_own_of(t: Task) -> list[str]:
+    """The paths a build of `t` may change: what it owns and, for a task of a batch `build reopen` put back
+    to building, what its batch-mates own. Its base predates their work and the batch's joint repair, so
+    verifying it again sees their files changed too."""
+    if not t.batch:
+        return t.owns
+    by_id = {x.id: x for x in all_tasks()}
+    return list(dict.fromkeys(t.owns + [o for tid in t.batch if tid in by_id for o in by_id[tid].owns]))
+
+
 def built(tid: str, strict: bool = False, no_tests: str = "", gate: bool = True,
           cache: bool = True, affected: bool = False) -> tuple[Task, list[str], GateRun | None]:
     """Mark a task built, once it is verified: its acceptance tests exist and changed, code didn't
     change without a test (unless `no_tests` gives the reason), with `strict` nothing changed outside
     what it owns (`not_allowed`: docs/ and the branch work files aside, and no review state for its own
-    units), and the project's gate passes (not run again when it already passed on this code, unless
+    units; for a task of a reopened batch, what its batch-mates own too: `may_own_of`), and the project's gate passes (not run again when it already passed on this code, unless
     `cache` is off: `gate.gate_run`); with `affected`, the affected gate over the files changed since the
     task's base, in place of the full one (the full gate when the project has none). Returns the task,
     the files it changed outside what it owns (the records under docs/, .agents/ and .claude/review/
@@ -752,14 +815,15 @@ def built(tid: str, strict: bool = False, no_tests: str = "", gate: bool = True,
     if t.status != "building":
         raise TaskError(f"{tid} is {t.status}, not building (`discipline tasks start` it first)")
     now, run = "", None
+    may_own = may_own_of(t)
     if t.base and review.tree_exists(t.base):
         now = review.snapshot_tree()
         changed = changed_since(t.base, now)
         units = sorted({u for f in changed if (u := review.unit_of(f))})
-        outside = [f for f in changed if not owned(f, t.owns) and not f.startswith(RECORDS)]
+        outside = [f for f in changed if not owned(f, may_own) and not f.startswith(RECORDS)]
     else:
         changed, units, outside = [], units_of(t.owns), []
-    problems = check_built(t, changed, strict, no_tests, t.base if changed else "")
+    problems = check_built(t, changed, strict, no_tests, t.base if changed else "", may_own)
     if problems:
         raise TaskError(f"{tid} isn't built yet:\n- " + "\n- ".join(problems))
     if gate:
@@ -793,7 +857,7 @@ def set_status(tid: str, status: str, reason: str = "") -> Task:
 def as_json(t: Task, rows: list[dict] | None = None) -> dict:
     rows = ledger_rows() if rows is None else rows
     return {"id": t.id, "title": t.title, "file": t.rel(), "proposal": t.proposal, "status": t.status, "state": state(t, rows),
-            "owns": t.owns, "dependsOn": t.depends_on, "exclusive": t.exclusive, "spec": t.spec,
+            "owns": t.owns, "dependsOn": t.depends_on, "exclusive": t.exclusive, "alone": t.alone, "spec": t.spec,
             "acceptance": t.acceptance, "tracker": t.tracker, "started": t.started, "built": t.built,
             "units": t.units, "blockedBy": t.blocked_by, "reviewPending": unreviewed(t, rows) if t.status == "built" else []}
 
@@ -808,6 +872,8 @@ def main(argv: list[str] | None = None) -> int:
     n.add_argument("--owns", nargs="+", default=[])
     n.add_argument("--depends-on", nargs="+", default=[])
     n.add_argument("--exclusive", action="store_true")
+    n.add_argument("--alone", action="store_true",
+                   help="committed in a batch of its own (a migration, shared configuration, the gate itself)")
     n.add_argument("--spec", nargs="+", default=[])
     n.add_argument("--acceptance", nargs="+", default=[])
     n.add_argument("--draft", action="store_true", help="not ready to build yet")
@@ -832,7 +898,7 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     try:
         if a.cmd == "new":
-            path = new(a.title, a.proposal, a.owns, a.depends_on, a.exclusive, a.spec, a.acceptance, a.draft)
+            path = new(a.title, a.proposal, a.owns, a.depends_on, a.exclusive, a.spec, a.acceptance, a.draft, alone=a.alone)
             print(path.relative_to(review.ROOT))
         elif a.cmd == "list":
             tasks = [t for t in all_tasks() if not a.proposal or Path(t.proposal).stem == Path(a.proposal).stem]
@@ -855,7 +921,7 @@ def main(argv: list[str] | None = None) -> int:
             t, outside, run = built(a.id, a.strict, a.no_tests, cache=not a.no_cache, affected=a.affected)
             reused = run.reused if run else ""
             if a.json:
-                print(json.dumps({**as_json(t), "outside": outside, "gateReused": reused,
+                print(json.dumps({**as_json(t), "outside": outside, "gateReused": reused, "lines": task_lines(t),
                                   "gateScope": run.scope if run else "", "gateNote": run.note if run else ""}))
                 return 0
             if run and run.note:
