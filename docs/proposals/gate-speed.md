@@ -1,6 +1,6 @@
 ---
 title: Gate speed - measured, cached, affected-only while building, and batched commits; build-loop follow-ups
-status: accepted             # proposal | accepted | building | built | dropped
+status: building             # proposal | accepted | building | built | dropped
 date: 2026-12-14
 area: [build, review]
 decisions: [2026-12-14-one-commit-per-batch-every-commit-passes-the-full-gate.md, 2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md]
@@ -52,7 +52,7 @@ changes".
   tasks already built and waiting for review at the start of a round; a task that adds files can add
   them to `units.json` without owning it.
 - **The README says git is required**, with Subversion through git-svn.
-- About six days, in nine build steps; release 0.8.0.
+- About six days, in nine build steps; part of release 0.7.0, which was never published (§Q-a).
 
 ## Assumptions
 
@@ -228,7 +228,7 @@ push is reported and stops the loop, the commit stays. Bootstrap's batch 3 quest
 | 3 | Gate cache keyed by the code tree; `build commit` reuses `tasks built`'s pass | 0.5 d |
 | 4 | `affectedGate` and `discipline gate`; builder and fixer prompts name it; bootstrap and `/discipline:stack` | 1 d |
 | 5 | Batches in `build plan` and the build loop: limits, `alone`, one review, one full gate, one commit, batch repair | 1.5 d |
-| 6 | Spec, README (git required, Subversion through git-svn), CHANGELOG (0.8.0, migration notes for `project.json` and `alone`), WORKING template, CLAUDE.md | 0.5 d |
+| 6 | Spec, README (git required, Subversion through git-svn), CHANGELOG (0.7.0, migration notes for `project.json` and `alone`), WORKING template, CLAUDE.md | 0.5 d |
 | 7 | `commits.push`, its check against WORKING.md, the build loop pushing, bootstrap | 0.5 d |
 | 8 | The build loop reviews and commits review-pending tasks at the start of a round | 0.5 d |
 | 9 | `tasks built --strict` accepts units.json changes that only cover the task's new files | 0.5 d |
@@ -265,6 +265,8 @@ may propose a larger batch after 10 healthy batches; 5 (a) one repair over a fai
 6 (a) gate timing stays in 0.8.0. Review context is built first and covers changes made outside the
 build loop too. Then, on the push setting and the follow-ups: "Let's build everything we have discussed
 now, it will be 0.8.0": steps 7 to 9 added the same day (the push setting makes the existing bootstrap
-choice readable by the tools; the follow-ups are the two recommended before a release in STATUS). Decision: `docs/decisions/2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md`.
+choice readable by the tools; the follow-ups are the two recommended before a release in STATUS). Then,
+the same day: "this becomes 0.7.0. It does not exist on Github": 0.7.0 was never tagged or published,
+so this proposal ships in it, answer 6 included (gate timing is in 0.7.0 with the rest). Decision: `docs/decisions/2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md`.
 
 ## Built

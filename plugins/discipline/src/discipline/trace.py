@@ -18,6 +18,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -28,24 +29,42 @@ class TraceError(ValueError):
     pass
 
 
-@lru_cache(maxsize=2)
-def commits(limit: int = 0) -> tuple[dict, ...]:
-    """The commits reachable from HEAD (the newest `limit`, or all) with their parents and their `Task:`
-    and `Proposal:` trailers, newest first: the one reading of trailers (`discipline trace` and the gate's
-    untraced-commits warning both use it)."""
-    fmt = ("%H%x1f%h%x1f%an%x1f%ad%x1f%P%x1f%s%x1f%(trailers:key=Task,valueonly,separator=%x2C)"
-           "%x1f%(trailers:key=Proposal,valueonly,separator=%x2C)%x1e")
-    r = subprocess.run(["git", "log", *([f"-{limit}"] if limit else []), f"--format={fmt}", "--date=short"],
-                       cwd=review.ROOT, capture_output=True, text=True)
+def _trailers(value: str) -> list[str]:
+    return [x.strip() for x in value.split(",") if x.strip()]
+
+
+def log(*args: str, pathspec: tuple[str, ...] | list[str] = (), raw: bool = False) -> list[dict]:
+    """Commits from `git log <args> [-- pathspec]`, newest first, with their parents, commit time, full
+    message and `Task:` and `Proposal:` trailers: the one reading of trailers (`discipline trace`, the
+    gate's untraced-commits warning and `discipline review context` all use it). With `raw`, each also
+    carries `files`, {path: the blob it left there ("0"*40 when deleted)}, for the paths in `pathspec` (a
+    merge lists none); its `parents` are then rewritten to the commits listed (`--parents`)."""
+    fmt = ("%x1e%H%x1f%h%x1f%an%x1f%ad%x1f%P%x1f%ct%x1f%s%x1f%(trailers:key=Task,valueonly,separator=%x2C)"
+           "%x1f%(trailers:key=Proposal,valueonly,separator=%x2C)%x1f%B%x1f")
+    extra = ["--parents", "--raw", "--no-abbrev", "--no-renames", "-z"] if raw else []
+    r = subprocess.run(["git", "log", *args, *extra, f"--format={fmt}", "--date=short",
+                        *(["--", *pathspec] if pathspec else [])], cwd=review.ROOT, capture_output=True, text=True)
     out = []
     for rec in r.stdout.split("\x1e"):
-        parts = rec.strip("\n").split("\x1f")
-        if len(parts) < 8:
+        parts = rec.split("\x1f")
+        if len(parts) < 11:
             continue
-        split = lambda v: [x.strip() for x in v.split(",") if x.strip()]  # noqa: E731
+        files: dict[str, str] = {}
+        tokens = parts[10].split("\0")
+        for i, tok in enumerate(tokens[:-1]):
+            meta = tok.strip("\n").split()
+            if tok.strip("\n").startswith(":") and len(meta) >= 4:
+                files[tokens[i + 1]] = meta[3]
         out.append({"sha": parts[0], "short": parts[1], "author": parts[2], "date": parts[3], "parents": parts[4].split(),
-                    "subject": parts[5], "tasks": split(parts[6]), "proposals": split(parts[7])})
-    return tuple(out)
+                    "time": int(parts[5] or 0), "subject": parts[6], "tasks": _trailers(parts[7]),
+                    "proposals": _trailers(parts[8]), "body": parts[9], **({"files": files} if raw else {})})
+    return out
+
+
+@lru_cache(maxsize=2)
+def commits(limit: int = 0) -> tuple[dict, ...]:
+    """The commits reachable from HEAD (the newest `limit`, or all), newest first, as `log` reads them."""
+    return tuple(log(*([f"-{limit}"] if limit else [])))
 
 
 def request_of(path: Path) -> str:
@@ -216,6 +235,262 @@ def file_view(path: str) -> dict:
             "commits": [{k: c[k] for k in ("short", "date", "author", "subject", "tasks")} for c in touched],
             "untraced": [c["short"] for c in touched if not c["tasks"]],
             "traces": traced}
+
+
+# ---------------------------------------------------------------- why a review unit changed
+
+# The bounds of `discipline review context` (docs/proposals/gate-speed.md §3.5), so a long-unreviewed unit
+# doesn't flood the reviewers' prompts: the most recent tasks and commits, and briefs and messages cut.
+CONTEXT_MAX = 10
+BRIEF_LINES = 60
+COMMITS_SCANNED = 200  # commits since the last review looked at for ones that explain a change
+
+
+def last_review(unit: str) -> tuple[int, str]:
+    """(when the unit was last reviewed in ms, the tree it was marked at or ""): its latest row in
+    trees.jsonl, else its latest review in the ledger (a requeue isn't one); (0, "") when never."""
+    trees = [r for r in review.read_jsonl(review.TREES) if r.get("unit") == unit and r.get("tree")]
+    if trees:
+        return int(trees[-1].get("at") or 0), trees[-1]["tree"]
+    rows = [r for r in review.read_jsonl(review.LEDGER) if r.get("unit") == unit and not r.get("requeue")]
+    return (int(rows[-1].get("at") or 0), "") if rows else (0, "")
+
+
+def _cut(text: str, limit: int = BRIEF_LINES) -> str:
+    lines = text.strip("\n").splitlines()
+    if len(lines) <= limit:
+        return "\n".join(lines)
+    return "\n".join(lines[:limit] + [f"… ({len(lines) - limit} more lines)"])
+
+
+def task_brief(t: tasks.Task) -> str:
+    """The text under a task's "## Brief" heading, its HTML comments left out, cut at BRIEF_LINES lines."""
+    try:
+        text = frontmatter.strip(t.path.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return ""
+    m = re.search(r"^## Brief[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    return _cut(re.sub(r"<!--.*?-->", "", m.group(1), flags=re.S).strip()) if m else ""
+
+
+def _proposal_ref(ref: str) -> dict:
+    """A proposal named by a path or a name, as {path, title} (the title "" when the file is missing)."""
+    name = Path(ref.strip()).stem
+    path = review.ROOT / "docs" / "proposals" / f"{name}.md"
+    title = ""
+    if path.is_file():
+        title = str(frontmatter.read(path.read_text(encoding="utf-8", errors="replace")).get("title") or name)
+    return {"path": f"docs/proposals/{name}.md", "title": title}
+
+
+def _task_assumptions(tid: str, views: dict[str, list[dict]]) -> list[dict]:
+    """The items of every checklist raised in task `tid` (open and settled)."""
+    out = []
+    for name in [p.stem for p in assumptions.checklists()]:
+        if name not in views:
+            try:
+                views[name] = assumption_view(name)
+            except assumptions.AssumptionError:
+                views[name] = []
+        out += [{k: i.get(k, "") for k in ("ref", "state", "question", "built", "answer", "settled")}
+                for i in views[name] if norm_ref(i.get("task") or "") == norm_ref(tid)]
+    return out
+
+
+def _git_lines(*args: str) -> str:
+    r = subprocess.run(["git", *args], cwd=review.ROOT, capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else ""
+
+
+def _paths(out: str) -> list[str]:
+    return sorted({p for p in out.split("\0") if p})
+
+
+@lru_cache(maxsize=1024)
+def _tree_diff(a: str, b: str) -> frozenset[str]:
+    """The paths that differ between two trees (both exist; trees never change, so this is cached)."""
+    return frozenset(_paths(_git_lines("diff", "--name-only", "-z", "--no-renames", a, b)))
+
+
+def _has_trees(t: tasks.Task) -> bool:
+    """Whether the trees a task started and was verified at are both recorded and still exist."""
+    return bool(t.base and t.built_tree and review.tree_exists(t.base) and review.tree_exists(t.built_tree))
+
+
+def _blobs(tree: str, paths: set[str]) -> dict[str, str]:
+    """{path: its blob in `tree`} for `paths`, "0"*40 for a path the tree doesn't have."""
+    out = dict.fromkeys(paths, "0" * 40)
+    if paths:
+        for entry in _git_lines("ls-tree", "-r", "-z", "--full-tree", tree, "--", *sorted(paths)).split("\0"):
+            meta, _, path = entry.partition("\t")
+            if path in out and len(meta.split()) >= 3:
+                out[path] = meta.split()[2]
+    return out
+
+
+def _since_review(commits_in: list[dict], changed: set[str], reviewed: dict[str, str], since: int) -> dict[str, set[str]]:
+    """{path: the shas of the commits that changed it after the review}, for each path of `changed`. A
+    commit that left a path as it was reviewed, and every commit before it (its ancestors among those
+    listed), came before the review, whatever its date: a branch merged since keeps its earlier dates.
+    When no listed commit left the path as reviewed (the review saw an edit never committed as such, or
+    a conflict resolved in a merge, which lists no files), the review's time `since` (ms) decides."""
+    parents = {c["sha"]: c["parents"] for c in commits_in}
+    out: dict[str, set[str]] = {}
+    for p in changed:
+        touching = [c for c in commits_in if p in c["files"]]
+        before: set[str] = set()
+        stack = [c["sha"] for c in touching if c["files"][p] == reviewed[p]]
+        if not stack:
+            out[p] = {c["sha"] for c in touching if c["time"] * 1000 >= since - 999}
+            continue
+        while stack:
+            sha = stack.pop()
+            if sha not in before:
+                before.add(sha)
+                stack += [x for x in parents.get(sha, []) if x in parents]
+        out[p] = {c["sha"] for c in touching if c["sha"] not in before and c["files"][p] != reviewed[p]}
+    return out
+
+
+def review_context(unit_id: str, all_tasks: list[tasks.Task] | None = None, now: str = "") -> dict:
+    """Why the unit changed since its last review (docs/proposals/gate-speed.md §3.5): the tasks built into
+    it since then, the commits that changed its files where no such task did, its uncommitted changes, and
+    for a never-reviewed unit the proposals whose tasks own its paths. Read-only but for the snapshot tree
+    (`now`, taken when not given). Raises KeyError for an unknown unit.
+
+    When the tree the unit was reviewed at still exists, what changed is what differs from it, whatever
+    the dates (work merged from a branch keeps its earlier ones): a task is listed when the current
+    content of a changed file is what the task built, and a commit when it changed a file after the
+    review. A file is explained by a task only while it still holds what the task built (a later hand
+    edit is listed); a task with no recorded trees falls back to its owned paths. When that tree is gone,
+    the commits and tasks dated after the review are used."""
+    unit = next((u for u in review.UNITS["units"] if u["id"] == unit_id), None)
+    if unit is None:
+        raise KeyError(unit_id)
+    since, tree = last_review(unit_id)
+    all_tasks = tasks.all_tasks() if all_tasks is None else all_tasks
+    by_id = {t.id: t for t in all_tasks}
+    # The unit's own files: a lens's context files (a contract) changed for reasons of their own.
+    spec = review.diff_pathspec(unit, with_context=False)
+    commits_out: list[dict] = []
+    uncommitted: list[str] = []
+    more_commits = 0
+    built: list[tasks.Task] = []
+    if since:
+        now = now or review.snapshot_tree()
+        tree_ok = bool(tree) and review.tree_exists(tree)
+        changed = set(_paths(_git_lines("diff", "--name-only", "-z", "--no-renames", tree, now, "--", *spec))) if tree_ok else None
+        candidates = [t for t in all_tasks if not t.error and t.status == "built"
+                      and (unit_id in t.units or unit_id in tasks.units_of(t.owns))]
+        # The files each task changed, from the trees it started and was verified at (None without them),
+        # and those it explains: the ones that still hold what it built (its owned paths without trees).
+        made = {t.id: set(_tree_diff(t.base, t.built_tree)) if _has_trees(t) else None for t in candidates}
+        explains = {t.id: None if made[t.id] is None else made[t.id] - _tree_diff(t.built_tree, now) for t in candidates}
+
+        def by_task(t: tasks.Task, path: str) -> bool:
+            e = explains[t.id]
+            return path in e if e is not None else tasks.owned(path, t.owns)
+
+        after = {t.id for t in candidates if tasks.stamp_ms(t.built) > since}
+        if changed is not None:
+            # Explaining a file changed since the review, or built after it into a file changed since.
+            built = [t for t in candidates if any(by_task(t, p) for p in changed)
+                     or (t.id in after and (made[t.id] is None or made[t.id] & changed))]
+        else:
+            built = [t for t in candidates if t.id in after]
+
+        def covered(path: str) -> bool:
+            return any(by_task(t, path) for t in built)
+
+        if changed is not None:
+            scanned = log(f"--max-count={COMMITS_SCANNED}", "--topo-order", pathspec=spec, raw=True)
+            open_paths = {p for p in changed if not covered(p)}
+            later = _since_review(scanned, open_paths, _blobs(tree, open_paths), since)
+            kept = [(c, sorted(p for p in c["files"] if c["sha"] in later.get(p, ()))) for c in scanned]
+        else:
+            scanned = log(f"--max-count={COMMITS_SCANNED}", "--topo-order", f"--since=@{since // 1000}", pathspec=spec, raw=True)
+            kept = [(c, sorted(p for p in c["files"] if not covered(p))) for c in scanned if c["time"] * 1000 >= since - 999]
+        kept = [(c, files) for c, files in kept if files]
+        more_commits = max(0, len(kept) - CONTEXT_MAX)
+        named_ids: list[str] = []
+        for c, files in kept[:CONTEXT_MAX]:
+            named = [tasks.norm_id(x) for x in c["tasks"]]
+            named_ids += named
+            commits_out.append({
+                "short": c["short"], "date": c["date"], "files": files, "message": _cut(c["body"]),
+                "tasks": [{"id": x, "title": by_id[x].title if x in by_id else "",
+                           "proposal": _proposal_ref(by_id[x].proposal) if x in by_id and by_id[x].proposal else None}
+                          for x in named],
+                "proposals": [_proposal_ref(x) for x in c["proposals"]]})
+        # A built task a listed commit names is part of why, too.
+        listed = {t.id for t in built}
+        built += [t for t in candidates if t.id in named_ids and t.id not in listed]
+        status = _git_lines("status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--", *spec)
+        uncommitted = sorted({e[3:] for e in status.split("\0") if len(e) > 3
+                              and (changed is None or e[3:] in changed) and not covered(e[3:])})
+    built.sort(key=lambda t: tasks.stamp_ms(t.built), reverse=True)
+    shown = built[:CONTEXT_MAX]
+    views: dict[str, list[dict]] = {}
+    task_rows = [{"id": t.id, "title": t.title, "built": t.built, "brief": task_brief(t), "acceptance": t.acceptance,
+                  "proposal": _proposal_ref(t.proposal) if t.proposal else None,
+                  "assumptions": _task_assumptions(t.id, views)} for t in shown]
+    proposals_out: list[dict] = []
+    if not since:
+        seen: list[str] = []
+        for t in all_tasks:
+            if t.error or t.status == "dropped" or not t.proposal or t.proposal in seen:
+                continue
+            if unit_id in t.units or unit_id in tasks.units_of(t.owns):
+                seen.append(t.proposal)
+        proposals_out = [_proposal_ref(p) for p in seen[:CONTEXT_MAX]]
+    return {"unit": unit_id, "reviewed": bool(since), "since": since, "tasks": task_rows,
+            "moreTasks": len(built) - len(shown), "commits": commits_out, "moreCommits": more_commits,
+            "uncommitted": uncommitted, "proposals": proposals_out}
+
+
+def _when(ms: int) -> str:
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ms / 1000))
+
+
+def _indent(text: str) -> list[str]:
+    return ["    " + line if line else "" for line in text.splitlines()]
+
+
+def context_markdown(ctx: dict) -> str:
+    """The context as the reviewers read it under "Why this changed"; "" when nothing is known."""
+    if not (ctx["tasks"] or ctx["commits"] or ctx["uncommitted"] or ctx["proposals"]):
+        return ""
+    out = [f"Changes to unit {ctx['unit']} since its last review ({_when(ctx['since'])}):" if ctx["reviewed"]
+           else f"Unit {ctx['unit']} has never been reviewed."]
+    for t in ctx["tasks"]:
+        out += ["", f"Task {t['id']}: {t['title']} (built {t['built']})"]
+        if t["proposal"]:
+            out.append(f"  Proposal: {t['proposal']['title'] or '(missing)'} ({t['proposal']['path']})")
+        out.append(f"  Acceptance: {', '.join(t['acceptance']) or '(none named)'}")
+        out += ["  Brief:", *(_indent(t["brief"]) or ["    (empty)"])]
+        if t["assumptions"]:
+            out.append("  Assumptions its builder listed (built on purpose, for people to confirm; don't raise them again):")
+            for a in t["assumptions"]:
+                what = a["settled"] if a["state"] == "settled" else f"{a['question']} Built: {a['built'] or 'nothing'}" + (
+                    f"; answered: {a['answer']}" if a.get("answer") else "")
+                out.append(f"  - {a['ref']} ({a['state']}): {what}")
+    if ctx["moreTasks"]:
+        out += ["", f"({ctx['moreTasks']} older tasks not listed)"]
+    if ctx["commits"]:
+        out += ["", "Commits that changed files no task above covers:"]
+    for c in ctx["commits"]:
+        names = [f"task {x['id']}" + (f" ({x['title']})" if x["title"] else "") for x in c["tasks"]]
+        names += [f"proposal {p['title'] or '(missing)'} ({p['path']})" for p in c["proposals"]]
+        out += ["", f"Commit {c['short']} ({c['date']}), files {', '.join(c['files'])}",
+                "  " + ("Names " + "; ".join(names) if names else "No `Task:` or `Proposal:` trailer."),
+                "  Message:", *_indent(c["message"])]
+    if ctx["moreCommits"]:
+        out += ["", f"({ctx['moreCommits']} older commits not listed)"]
+    if ctx["uncommitted"]:
+        out += ["", "Uncommitted changes, no reason recorded: " + ", ".join(ctx["uncommitted"])]
+    if ctx["proposals"]:
+        out += ["", "Proposals whose tasks own its paths:"] + [f"- {p['title'] or '(missing)'} ({p['path']})" for p in ctx["proposals"]]
+    return "\n".join(out) + "\n"
 
 
 def ref_kind_hint(ref: str) -> str:

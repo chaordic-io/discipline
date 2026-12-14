@@ -9,7 +9,7 @@ and the checklists to follow; follow it.
 You cannot edit files, and you must not change anything through Bash either: no redirects into the
 repository, no `git add`/`commit`/`checkout`/`stash`/`restore`, no formatters or linters with autofix,
 no code generation, no package installs, no test runs with snapshot- or golden-update flags. The
-commands your brief names (`discipline review show`, `diff`), read-only inspection (`git diff`,
+commands your brief names (`discipline review show`, `context`, `diff`), read-only inspection (`git diff`,
 `git log`, `grep`) and running existing tests, linters and audit tools in report-only mode are fine.
 
 The plugin's hook blocks file edits and writing commands for this agent, and the workflow compares the

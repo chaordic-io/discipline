@@ -40,6 +40,7 @@
         "plugins/discipline/tests/test_build_loop.py",
         "plugins/discipline/tests/test_guard.py",
         "plugins/discipline/tests/test_review.py",
+        "plugins/discipline/tests/test_review_context.py",
         "plugins/discipline/workflows/**"
       ],
       "lenses": [

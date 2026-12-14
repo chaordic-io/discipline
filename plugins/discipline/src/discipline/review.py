@@ -18,6 +18,14 @@ Commands (all print to stdout; `show`, `diff`, `status` are read-only):
                        pick stale (unit, lens) pairs, snapshot the tree, print JSON
   show UNIT            files of a unit + previously reported findings in it (every open and
                        rejected one; only the most recent fixed ones)
+  context UNIT [--json]
+                       why the unit changed since its last review: the tasks built into it (brief,
+                       acceptance, proposal, the assumptions their builders listed), the commits that
+                       changed files no such task covers (message, the tasks and proposals their
+                       trailers name), uncommitted changes; for a never-reviewed unit, the proposals
+                       whose tasks own its paths. At most 10 tasks and 10 commits, briefs cut at 60
+                       lines; prints nothing when nothing is known. `plan` adds it to each selected
+                       unit as `why`
   touched [--unit U ...]
                        files changed since the `plan` snapshot (JSON list), optionally limited
                        to units: proves that read-only reviewers wrote nothing
@@ -311,6 +319,13 @@ def cmd_plan(a) -> None:
     for entry in selected:
         if "since" in entry:
             entry["changed"] = changed_files(entry["since"], tree, units[entry["unit"]])
+            # The unit's own files only: a changed context file (a contract) makes a lens stale, but it
+            # is not a change in this unit for its reviewers to explain.
+            entry["ownChanged"] = changed_files(entry["since"], tree, units[entry["unit"]], with_context=False)
+    # Why each unit changed, for the reviewers, the skeptics and the delta reviewer.
+    whys = why_changed([e["unit"] for e in selected], tree)
+    for entry in selected:
+        entry["why"] = whys.get(entry["unit"], "")
     usage = quota(a.stop_at, getattr(a, "stop_at_5h", None))
     run = {"tree": tree, "hashes": hashes, "selected": selected, "started": now_ms()}
     open_rows = carried()
@@ -332,6 +347,37 @@ def cmd_plan(a) -> None:
         "remainingUnits": len(pending) - len(selected),
         "uncovered": uncovered(files)[:30],
     }))
+
+
+def why_changed(unit_ids: list[str], tree: str = "") -> dict[str, str]:
+    """{unit: `discipline review context` as text} for the plan. Unreadable records never stop a review:
+    the unit's entry says the context couldn't be read, and why."""
+    if not unit_ids:
+        return {}
+    from . import tasks, trace  # noqa: PLC0415
+    out = {}
+    try:
+        all_tasks = tasks.all_tasks()
+    except (OSError, ValueError) as e:
+        return {uid: f"(the review context could not be read: {e})\n" for uid in unit_ids}
+    for uid in unit_ids:
+        try:
+            out[uid] = trace.context_markdown(trace.review_context(uid, all_tasks, tree))
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
+            out[uid] = f"(the review context could not be read: {e})\n"
+    return out
+
+
+def cmd_context(a) -> None:
+    from . import trace  # noqa: PLC0415
+    try:
+        ctx = trace.review_context(a.unit)
+    except KeyError:
+        sys.exit(f"unknown unit {a.unit}")
+    if a.json:
+        print(json.dumps(ctx, indent=1))
+    else:
+        print(trace.context_markdown(ctx), end="")
 
 
 def history() -> list[dict]:
@@ -670,21 +716,23 @@ def recover_bases(wanted: dict[str, set[str] | str], depth: int = 50) -> dict[st
     return found
 
 
-def diff_pathspec(unit: dict | None) -> list[str]:
-    """The unit's files and every lens's context files (a diff review must see a changed contract)."""
+def diff_pathspec(unit: dict | None, with_context: bool = True) -> list[str]:
+    """The unit's files and every lens's context files (a diff review must see a changed contract); only
+    the unit's own files with `with_context=False`."""
     excl = [f":(exclude,glob){p}" for p in UNITS["globalExclude"]]
     if unit is None:
         return [".", *excl]
-    ctx = sorted({p for patterns in (unit.get("context") or {}).values() for p in patterns})
+    ctx = sorted({p for patterns in (unit.get("context") or {}).values() for p in patterns}) if with_context else []
     return [*(f":(glob){p}" for p in unit["include"] + ctx),
             *(f":(exclude,glob){p}" for p in unit.get("exclude", [])), *excl]
 
 
-def changed_files(since: str, tree: str, unit: dict) -> list[str]:
-    """Paths of the unit that were added or changed between two trees: what a diff review must read.
+def changed_files(since: str, tree: str, unit: dict, with_context: bool = True) -> list[str]:
+    """Paths of the unit that were added or changed between two trees: what a diff review must read
+    (its lenses' context files included, unless `with_context=False`).
 
     Deleted files are left out: there is nothing to read, so naming one is never a partial review."""
-    out = _git("diff", "--name-only", "-z", "--diff-filter=d", since, tree, "--", *diff_pathspec(unit)).decode()
+    out = _git("diff", "--name-only", "-z", "--diff-filter=d", since, tree, "--", *diff_pathspec(unit, with_context)).decode()
     return sorted(p for p in out.split("\0") if p)
 
 
@@ -970,6 +1018,9 @@ def main(argv: list[str] | None = None) -> int:
     pl.add_argument("--stop-at", type=float, default=None)
     pl.add_argument("--stop-at-5h", type=float, default=None)
     sub.add_parser("show").add_argument("unit")
+    cx = sub.add_parser("context")
+    cx.add_argument("unit")
+    cx.add_argument("--json", action="store_true")
     df = sub.add_parser("diff")
     df.add_argument("--unit")
     df.add_argument("--since")
@@ -998,7 +1049,7 @@ def main(argv: list[str] | None = None) -> int:
     tc = sub.add_parser("touched")
     tc.add_argument("--unit", action="append")
     a = p.parse_args(argv)
-    {"plan": cmd_plan, "show": cmd_show, "diff": cmd_diff, "record": cmd_record, "mark": cmd_mark, "baseline": cmd_baseline,
+    {"plan": cmd_plan, "show": cmd_show, "context": cmd_context, "diff": cmd_diff, "record": cmd_record, "mark": cmd_mark, "baseline": cmd_baseline,
      "status": cmd_status, "open": cmd_open, "quota": cmd_quota, "touched": cmd_touched,
      "questions": cmd_questions, "answer": cmd_answer, "checklist": cmd_checklist, "evidence": cmd_evidence,
      "requeue": cmd_requeue}[a.cmd](a)

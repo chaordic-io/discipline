@@ -17,10 +17,10 @@ this file. Budget: 80 lines. -->
 ## Continuation point (start here)
 
 <!-- The next concrete step, precise enough that a fresh session can start on it without asking. -->
-0.7.0 is released in the files (versions bumped 2026-12-14; the maintainer tags it). 0.8.0: build
+0.7.0 (versions bumped 2026-12-14, not tagged, never published) also gets gate-speed. Build
 gate-speed and the build-loop follow-ups with the build loop (maintainer, 2026-12-14: "build everything
 we have discussed now"). docs/proposals/evals.md is written and
-waits for the maintainer's answers to its §Q and acceptance. docs/proposals/gate-speed.md (0.8.0) is
+waits for the maintainer's answers to its §Q and acceptance. docs/proposals/gate-speed.md (in 0.7.0) is
 accepted, tasks docs/tasks/gate-speed/01-06 ready, not started (build run needs a go-ahead). Open for the maintainer: the assumptions
 in docs/assumptions/feedback-loop.md (process ticks with /discipline:answers) and build-workflow A1,
 traceability A3. Next candidates: the dogfooding follow-ups in STATUS (the build loop reviewing tasks
@@ -32,7 +32,9 @@ docs/AGENTS.md, docs/Inbox.md, docs/templates/, docs/views/ are not ours. Git id
 <!-- The step being worked on now and the files it touches: written before the step starts, set back to
 "nothing" when it is done. A session that finds a step here knows the last one stopped in the middle
 of it, and checks those files for half-done edits before going on. -->
-- nothing
+- gate-speed/01 built and verified by hand after the build run stopped (its owns lacked README.md; added
+  to 01, 04, 07). Review loop wf_c0e8411c-a0c over cli, method, records, review-loop is running; then
+  `discipline build commit gate-speed/01 --reviewed` and rerun /discipline:build-loop (maxTasks 8).
 
 ## Goal of this branch
 

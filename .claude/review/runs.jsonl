@@ -5,3 +5,5 @@
 {"agents": null, "finished": 1796751667308, "flakes": [], "loop": "review", "repairs": null, "run": "review-2026-12-08T17:38:21.550Z", "started": 1796751501550, "units": ["cli", "method"]}
 {"agents": null, "finished": 1796752553173, "flakes": [], "loop": "review", "repairs": null, "run": "review-2026-12-08T17:49:18.878Z", "started": 1796752158878, "units": ["review-loop", "gate", "records", "feedback", "cli", "method"]}
 {"agents": null, "finished": 1796753542661, "flakes": [], "loop": "review", "repairs": null, "run": "review-2026-12-08T18:08:12.080Z", "started": 1796753292080, "units": ["cli", "method"]}
+{"agents": 9, "finished": 1797250280580, "flakes": [], "loop": "build", "repairs": 1, "run": "build-2026-12-14T12:00:34.014Z", "started": 1797249634014, "tasks": ["gate-speed/01"]}
+{"agents": 14, "finished": 1797251330249, "flakes": [], "loop": "review", "repairs": 1, "run": "review-2026-12-14T12:12:57.463Z", "started": 1797250377463, "units": ["review-loop", "records", "cli", "method"]}

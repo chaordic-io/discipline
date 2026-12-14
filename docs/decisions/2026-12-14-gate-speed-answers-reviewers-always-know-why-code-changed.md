@@ -30,7 +30,9 @@ The gate-speed proposal's questions (docs/proposals/gate-speed.md §Q). The main
 - This repository tries a batch of 3 tasks on its next proposal before recommending batches to users.
 - A batch whose full gate fails gets one repair over the whole batch; still failing, nothing is
   committed and the loop stops for a person.
-- Gate timing is part of 0.8.0, not 0.7.0.
+- Everything in gate-speed ships in 0.7.0: it was never tagged or published (the maintainer, the same
+  day: "this becomes 0.7.0. It does not exist on Github"), so the earlier answer that gate timing
+  waits for 0.8.0 no longer applies.
 
 ## Alternatives turned down
 
@@ -43,5 +45,4 @@ The gate-speed proposal's questions (docs/proposals/gate-speed.md §Q). The main
 - Splitting a failing batch and committing the tasks that pass alone, or stopping at once: splitting
   re-runs the full gate per task, the cost batching avoids; stopping at once gives up a repair that
   usually works for single tasks.
-- Gate timing in 0.7.0: 0.7.0 is complete.
 - Review context only for tasks built by the loop: changes made by hand would still be reviewed blind.

@@ -173,6 +173,53 @@ Conventions built
 where the builder overlay enters the brief, the line under the heading, which names are valid and which
 files count, and how overlays and `.agents/WORKING.md` divide the work.
 
+### 6.2 Review context: reviewers know why code changed
+
+Reviewers always know why the code they review changed (docs/proposals/gate-speed.md §3.5; decision
+docs/decisions/2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md;
+`plugins/discipline/src/discipline/trace.py`, `review_context`).
+
+**`discipline review context <unit> [--json]`** prints, for the changes since the unit's last review
+(the time of its latest row in `trees.jsonl`, else of its latest review in the ledger; a requeue is not
+a review):
+- the tasks built into the unit since then (`status: built`, the unit among their `units` or owned
+  paths), newest first: id, title, the text under the task's "## Brief" (HTML comments left out), its
+  acceptance entries, its proposal (title and path), and the items of every checklist in
+  `docs/assumptions/` raised in that task, open or settled. When the tree the unit was reviewed at still
+  exists, "since then" is what differs from that tree, not what is dated after it (work merged from a
+  branch keeps its earlier dates): a task is listed when a file of the unit that changed since the review
+  still holds what the task built (between the trees it started and was verified at), when it was built
+  after the review into such a file, or when a listed commit names it. A task covers a file only while
+  the file holds what it built (a later hand edit is not covered); a task without those trees covers its
+  owned paths. When that tree is gone, the tasks built after the review's time are listed;
+- for the unit's files that changed and that no listed task covers: the commits that changed one of
+  them after the review (with the reviewed tree: those that left it different from the reviewed tree,
+  leaving out every commit that left it as reviewed and the commits before that one, or, where no
+  commit left it as reviewed (the review saw an edit never committed as such), those dated after the
+  review; without it: those dated after the review), with their files, their message, and the tasks (with title and proposal) and
+  proposals their `Task:` and `Proposal:` trailers name; a commit whose change was undone later is not
+  listed;
+- the unit's uncommitted changes no listed task covers, said to be uncommitted with no reason recorded;
+- for a unit never reviewed: the proposals of the tasks (not dropped) whose paths cover the unit; no
+  commits.
+
+Only the unit's own files count, not a lens's context files. Bounded: the 10 most recent tasks and the
+10 most recent such commits (of the last 200 that touched the unit), with a line saying how many older
+ones are left out; briefs and commit messages cut at 60 lines. When nothing is known the text output is
+empty and the command succeeds; `--json` always prints the same keys (`unit`, `reviewed`, `since`,
+`tasks`, `moreTasks`, `commits`, `moreCommits`, `uncommitted`, `proposals`). An unknown unit exits non-zero.
+
+**In the review loop** (`workflows/review-loop.js`): `discipline review plan` adds the text to each
+selected unit as `why` (a record that can't be read puts the reason there instead of failing the plan).
+The reviewer's, the skeptics' (the second-opinion verifier's too) and the delta reviewer's prompts carry
+it under "Why this changed", for their units. Reviewers judge the code the listed tasks built against
+their intent (it does what the task asked, and nothing more) as well as through the lenses, and don't
+raise the listed assumptions as questions again; skeptics refute a question that is one of them. A
+change in behaviour that nothing on record explains is worth a finding, said only for a unit whose own
+files changed since its last review: a unit due only because a lens, a checklist or a context file
+changed (or reviewed in full with no change on record) is said to be so, with no such invitation. The
+delta reviewer gets the context of the units whose findings the fixer was given.
+
 ## 7. Phases
 
 <!-- What is built, what is next, what is deliberately out of scope. -->

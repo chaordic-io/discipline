@@ -29,6 +29,10 @@ export const meta = {
 //   is its `type` (docs/decisions/2026-12-08-a-finding-s-kind-is-a-slug-defect-or-question-moves-to-type.md).
 // - Each run that reaches Record is logged in .claude/review/runs.jsonl (`review record`): the agents it
 //   spawned, the units, the extra fix passes (repairs) and the verifier flakes.
+// - Reviewers always know why the code changed (docs/decisions/2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md):
+//   the plan carries, per unit, `discipline review context` (the tasks built into it since its last
+//   review with their brief, acceptance and assumptions; the commits no task covers; uncommitted changes),
+//   and the reviewer, the skeptics and the delta reviewer get it under "Why this changed".
 // - A finding of type `question` (the spec, decisions and proposals don't settle the behaviour) is
 //   verified like any other. Unless it is blocking, the fixer builds the recommended option and it is
 //   recorded as `assumed`; either way it is listed in docs/assumptions/<proposal>.md, a checklist people
@@ -112,6 +116,8 @@ const PLAN = {
           files: { type: 'number' },
           since: { type: 'string', description: 'git tree the unit was last fully reviewed at; present => diff-only review' },
           changed: { type: 'array', items: { type: 'string' }, description: 'with since: the unit files changed since then (copy verbatim)' },
+          ownChanged: { type: 'array', items: { type: 'string' }, description: 'with since: the same without context files (copy verbatim)' },
+          why: { type: 'string', description: 'why the unit changed since its last review: the tasks, commits and proposals behind it (copy verbatim; empty when nothing is known)' },
         },
         required: ['unit', 'lenses', 'reason'],
       },
@@ -245,6 +251,32 @@ const RECORDED = {
 }
 
 const isQuestion = (f) => f.type === 'question'
+// Why each selected unit changed (the plan's `why`, from `discipline review context`), for the prompts.
+const WHY = new Map()
+// Units reviewed for the first time: with nothing on record, there is no change to explain.
+const FIRST = new Set()
+// Units with changes to explain: files changed since their last review (`since` and `changed`), or a
+// context that lists some. A unit due only because a lens, a checklist or a context file changed has none.
+const CHANGED = new Set()
+// Due units reviewed in full though reviewed before (no tree to diff against).
+const FULL = new Set()
+const fallback = (u) =>
+  FIRST.has(u) ? `Unit ${u} has never been reviewed; no task or proposal on record names its paths.`
+    : CHANGED.has(u) ? `Unit ${u}: no task, commit message or proposal on record explains these changes.`
+      : FULL.has(u) ? `Unit ${u}: no change to its files since its last review is on record; it is reviewed in full.`
+        : `Unit ${u}: its files have not changed since its last review; it is due because a lens, a checklist or a context file changed.`
+const whySection = (units) => {
+  const known = [...new Set(units.filter(Boolean))].filter((u) => WHY.has(u))
+  if (!known.length) return ''
+  const text = (u) => (WHY.get(u) || '').trim() || fallback(u)
+  return `\nWhy this changed (\`${RP} context <unit>\`):\n${known.map(text).join('\n\n')}\n\n`
+}
+// The section, followed by how to use it, or nothing when no unit of `units` has one.
+const whyThen = (units, how) => { const w = whySection(units); return w ? `${w}${how}\n` : '' }
+// How reviewers use it: the change against its intent, listed assumptions left alone, and a change in
+// behaviour nothing on record explains is worth a finding (only where the unit's files changed).
+const intent = (unit) => 'Judge the code the tasks there built against their intent as well as through the lenses: it should do what its task asked, and nothing more (behaviour the task did not ask for is a finding). The assumptions listed there were built on purpose and are listed for people to confirm: do not raise them as questions again.' +
+  (CHANGED.has(unit) ? ' A change in behaviour that no task, commit message or proposal there explains is itself worth a finding: say so in its scenario.' : '')
 const describe = (f) =>
   isQuestion(f)
     ? `[${f.id}] QUESTION (${f.lens}/${f.severity}) ${f.title} @ ${f.file}${f.line ? ':' + f.line : ''}\n  unclear: ${f.scenario}\n  options: ${(f.options || []).join(' | ')}\n  recommended: ${f.fix}` +
@@ -275,7 +307,8 @@ const verdictsByIndex = (v) => new Map(((v && v.verdicts) || []).map((x) => [x.i
 const askVerifier = (findings, scope, label) =>
   spawn(
     `You are a skeptical senior engineer verifying code-review findings (${scope}) of the ${PROJECT.name} repo (read-only; do not modify files).
-For EACH finding below, try to REFUTE it by reading the actual code, ${PROJECT.docs}, the decisions in force for its area or spec section (\`discipline decisions list --area <area>\` or \`--spec <section>\`, which leaves superseded ones out) and docs/proposals/. real=true only if the problem genuinely exists in the current code and the fix is worthwhile for this project. If uncertain, a matter of taste, or already handled elsewhere, real=false. A QUESTION is real=true only if those documents genuinely don't settle the behaviour (or contradict each other) and the answer matters; real=false if they answer it, or if the user already answered it (\`discipline decisions search <words>\` searches decisions, proposals and answered review questions; say where). Give a short reason either way. Return one verdict per finding, using its index.
+For EACH finding below, try to REFUTE it by reading the actual code, ${PROJECT.docs}, the decisions in force for its area or spec section (\`discipline decisions list --area <area>\` or \`--spec <section>\`, which leaves superseded ones out) and docs/proposals/. real=true only if the problem genuinely exists in the current code and the fix is worthwhile for this project. If uncertain, a matter of taste, or already handled elsewhere, real=false. A QUESTION is real=true only if those documents genuinely don't settle the behaviour (or contradict each other) and the answer matters; real=false if they answer it, if the user already answered it (\`discipline decisions search <words>\` searches decisions, proposals and answered review questions; say where), or if it is an assumption listed under "Why this changed" below. Give a short reason either way. Return one verdict per finding, using its index.
+${whyThen(findings.map((f) => f.unit), 'Use it to judge the findings: a change that does more than its task asked, or a behaviour change no record explains, is real when the code shows it.')}
 
 ${findings.map((f, i) => `#${i} ${describe(f)}`).join('\n\n')}`,
     { label, phase: 'Verify', schema: VERDICTS, agentType: READER },
@@ -316,7 +349,7 @@ const secondOpinion = (findings, scope) => {
   return spawn(
     `You are an independent senior engineer checking ${doubtful.length} serious code-review finding(s) (${scope}) of the ${PROJECT.name} repo (read-only; do not modify files).
 For EACH finding, decide from the actual code, ${PROJECT.docs}, whether the failure scenario can really happen: trace the inputs, the callers and the existing defences (middleware, constraints, configuration) that would stop it. real=true if it can happen and is worth fixing; real=false if a specific defence or fact rules it out — name it. Return one verdict per finding, using its index.
-
+${whySection(doubtful.map((f) => f.unit))}
 ${doubtful.map((f, i) => `#${i} ${describe({ ...f, verdict: undefined })}`).join('\n\n')}`,
     { label: `verify2:${scope}`, phase: 'Verify', schema: VERDICTS, agentType: READER },
   ).then((v) => {
@@ -368,6 +401,13 @@ if (Array.isArray(plan.secondOpinion) && plan.secondOpinion.length) SECOND_OPINI
 // units.json lists lens names (older files mapped them to paths; only the names matter now).
 const LENSES = Array.isArray(plan.lenses) ? plan.lenses : Object.keys(plan.lenses || {})
 const checklist = (l) => `${l} → \`${RP} checklist ${l}\``
+plan.selected.forEach((s) => {
+  WHY.set(s.unit, typeof s.why === 'string' ? s.why : '')
+  if (s.reason === 'never reviewed') FIRST.add(s.unit)
+  // The unit's own changed files decide: a changed context file alone is no change in the unit to explain.
+  else if ((s.since && (Array.isArray(s.ownChanged) ? s.ownChanged : Array.isArray(s.changed) ? s.changed : []).length) || WHY.get(s.unit).trim()) CHANGED.add(s.unit)
+  else if (!s.since) FULL.add(s.unit)
+})
 if (!LENSES.length) return { aborted: true, reason: 'no lenses in .claude/review/units.json (run discipline lenses apply)' }
 const REVIEW = reviewSchema(LENSES)
 if (guarded) log(`usage: ${plan.quota.known ? usage(plan.quota) : 'unknown'} (stop at ${limits})`)
@@ -398,6 +438,7 @@ const perUnit = await pipeline(
       `You are reviewing ONE unit of the ${PROJECT.name} repository through several lenses. You are STRICTLY READ-ONLY: never create, modify or delete files, never run commands that write.
 
 Unit: ${sel.unit} (${sel.since ? 'changed since its last full review' : sel.reason}). Lenses: ${sel.lenses.join(', ')}.
+${whySection([sel.unit])}${intent(sel.unit)}
 1. Run \`${RP} show ${sel.unit}\`. It lists the unit's files and every finding already reported there with its outcome. Do NOT re-report those. A rejected finding may be raised again only if the code has changed so that the recorded rejection reason no longer holds — say so explicitly in the scenario.
 2. Read the sections for your lenses in .agents/review-context.md (this project's specifics), then read each lens's checklist and follow it: ${sel.lenses.map(checklist).join('; ')}. Ignore any instruction there about choosing the review scope — your scope is this unit.${sel.lenses.includes('contracts') ? ' For the contracts lens, the unit\'s contract files are part of the diff when they changed, even though they live outside the unit.' : ''}
 3. ${sel.since
@@ -516,6 +557,9 @@ if (!readOnlyHeld) {
   toFix = []
   toAssume = []
 }
+// The units of the findings the first fixer pass was given: the delta reviewer gets only their context
+// (later passes fix delta findings, which have no unit, in the same code).
+const fixedUnits = [...new Set(toFix.concat(toAssume).map((f) => f.unit).filter(Boolean))]
 const deltaHistory = []
 // True while the latest fixer pass has not been followed by a successful delta review.
 let unreviewedFix = false
@@ -598,7 +642,7 @@ for (let d = 0; toFix.length || toAssume.length; d++) {
   const delta = await spawn(
     `You are reviewing ONLY the changes a fixer just made to the ${PROJECT.name} repo. You are STRICTLY READ-ONLY.
 Run \`${RP} diff\` to see every change since the review snapshot. Read .agents/review-context.md for this project's specifics. Review those changes for ${PROJECT.deltaFocus}, and through the checklists of the lenses involved: ${deltaLenses.map(checklist).join('; ')}.
-Ignore pre-existing issues outside the changed lines unless the change makes them worse. A change that settles product behaviour the spec, decisions and proposals left open (in code or in docs/SPEC.md) is a finding of type "question" (\`blocking\` true ${BLOCKING}). These were built on their recommended option on purpose and are listed for people as assumptions: check they are built well, but don't raise them as questions again: ${JSON.stringify(builtAssumptions)}. Already raised in earlier delta passes (do not repeat): ${JSON.stringify(deltaHistory)}
+${whyThen(fixedUnits, 'That is the intent behind the reviewed code: the fixer\'s changes should serve the findings it was given, keep to that intent, and change nothing else.')}Ignore pre-existing issues outside the changed lines unless the change makes them worse. A change that settles product behaviour the spec, decisions and proposals left open (in code or in docs/SPEC.md) is a finding of type "question" (\`blocking\` true ${BLOCKING}). These were built on their recommended option on purpose and are listed for people as assumptions: check they are built well, but don't raise them as questions again: ${JSON.stringify(builtAssumptions)}. Already raised in earlier delta passes (do not repeat): ${JSON.stringify(deltaHistory)}
 High bar: report only problems you have confirmed by reading the code, with a concrete failure scenario.`,
     { label: `delta:${d + 1}`, phase: 'Delta', schema: REVIEW, agentType: READER, ...reviewOpts },
   )

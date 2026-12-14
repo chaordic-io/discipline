@@ -1,13 +1,19 @@
 ---
 title: 'Review context: reviewers know why code changed'
 proposal: docs/proposals/gate-speed.md
-status: ready                # draft | ready | building | built | blocked | dropped
-owns: [plugins/discipline/src/discipline/review.py, plugins/discipline/src/discipline/tasks.py, plugins/discipline/src/discipline/trace.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/workflows/review-loop.js, plugins/discipline/agents/, plugins/discipline/tests/test_review_context.py, plugins/discipline/tests/test_review.py, plugins/discipline/tests/test_plugin.py, plugins/discipline/tests/run_workflow.js, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
+status: built                # draft | ready | building | built | blocked | dropped
+owns: [README.md, plugins/discipline/src/discipline/review.py, plugins/discipline/src/discipline/tasks.py, plugins/discipline/src/discipline/trace.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/workflows/review-loop.js, plugins/discipline/agents/, plugins/discipline/tests/test_review_context.py, plugins/discipline/tests/test_review.py, plugins/discipline/tests/test_plugin.py, plugins/discipline/tests/run_workflow.js, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
 depends-on: []               # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: []                     # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_review_context.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-14T12:00:53.706Z'
+base: b8666892526b70f37b02af1d60c321791018fa41
+built: '2026-12-14T12:12:52.725Z'
+built-tree: 204aa89e8018756ff021632d0b1f2984828b44a6
+units: [cli, method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -46,3 +52,17 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+`discipline review context <unit> [--json]` (`trace.review_context` / `context_markdown`, the command in
+`review.py`); `review plan` adds it per selected unit as `why`; `workflows/review-loop.js` puts it under
+"Why this changed" in the reviewer, skeptic (and second-opinion) and delta prompts. SPEC §6.2. Technical
+decision: docs/decisions/2026-12-14-review-context-is-computed-from-the-records-and-carried-by-t.md.
+Tests: plugins/discipline/tests/test_review_context.py (real git repos; the workflow prompts through
+tests/run_workflow.js).
+
+Assumptions, reported to the build loop for docs/assumptions/gate-speed.md: a never-reviewed unit also
+lists the tasks built into it; a unit's first review doesn't tell reviewers that an unexplained change is
+a finding (there is no change to explain).
+
+Left for step 6 (outside this task's paths): README.md's command table must name `context` in the
+`discipline review` row (tests.test_plugin `test_the_command_table_names_every_command_and_subcommand`).

@@ -18,7 +18,8 @@ Build step 6 of docs/proposals/gate-speed.md (§Q-a): documentation, consistent 
 - docs/SPEC.md: review context, gate timing/cache, affectedGate, batches; decisions linked.
 - README: the review gets the reason for each change; gate speed (cache, affected gate, batches, the
   quality guard); the retro signals table gains gate time and first-time quality.
-- CHANGELOG 0.8.0 (Unreleased) with migration notes for the new `project.json` keys (`affectedGate`,
+- CHANGELOG: 0.7.0 was never published, so this goes into it: set its heading back to
+  `## 0.7.0 (unreleased)` (the maintainer dates it when tagging) and add this proposal's changes there, with migration notes for the new `project.json` keys (`affectedGate`,
   `build.batch`) and the task front-matter field `alone`; /discipline:upgrade can add them.
 - WORKING template and skills (working, build-loop guidance) mention batches and review context.
 - This repository: `.claude/review/project.json` `build.batch` 3 (tasks) per §Q-a 3, with an
@@ -28,7 +29,7 @@ Build step 6 of docs/proposals/gate-speed.md (§Q-a): documentation, consistent 
   git is required, Subversion works through git-svn (clone with an authors file, keep one local branch
   name, `git svn rebase`, `dcommit` is the user's).
 - This repository's `.claude/review/project.json`: `commits.push: "user"`; move the two follow-ups 08
-  and 09 fixed out of STATUS.
+  and 09 fixed out of STATUS, and say 0.7.0 (not 0.8.0) in its roadmap item 9.
 - `tests/test_plugin.py`: pin the claims the docs make to the CLI where possible.
 
 ## Tests

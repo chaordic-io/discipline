@@ -727,6 +727,8 @@ class ContextTest(GitRepoCase):
         (self.root / "api" / "openapi.yaml").write_bytes(b"v2")
         now = review.snapshot_tree()
         self.assertEqual(review.changed_files(base, now, self.UNIT), ["api/openapi.yaml"])
+        # The unit's own changes leave the context out: the plan's `ownChanged`.
+        self.assertEqual(review.changed_files(base, now, self.UNIT, with_context=False), [])
 
     def test_touched_lists_changes_since_plan_within_the_units(self):
         import json
