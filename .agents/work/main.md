@@ -21,7 +21,8 @@ this file. Budget: 80 lines. -->
 gate-speed and the build-loop follow-ups with the build loop (maintainer, 2026-12-14: "build everything
 we have discussed now"). docs/proposals/evals.md is written and
 waits for the maintainer's answers to its §Q and acceptance. docs/proposals/gate-speed.md (in 0.7.0) is
-accepted, tasks docs/tasks/gate-speed/01-06 ready, not started (build run needs a go-ahead). Open for the maintainer: the assumptions
+accepted (13 tasks; 01 committed bd4cf55; 10-13 from published practice, PRACTICE.md written, linked
+from the README by task 06). Next: /discipline:build-loop for 02-13 (maintainer's go-ahead given). Open for the maintainer: the assumptions
 in docs/assumptions/feedback-loop.md (process ticks with /discipline:answers) and build-workflow A1,
 traceability A3. Next candidates: the dogfooding follow-ups in STATUS (the build loop reviewing tasks
 already built; tasks that add files owning units.json) before 0.7.0 ships. Untracked docs/.allmend,
@@ -32,9 +33,7 @@ docs/AGENTS.md, docs/Inbox.md, docs/templates/, docs/views/ are not ours. Git id
 <!-- The step being worked on now and the files it touches: written before the step starts, set back to
 "nothing" when it is done. A session that finds a step here knows the last one stopped in the middle
 of it, and checks those files for half-done edits before going on. -->
-- gate-speed/01 built and verified by hand after the build run stopped (its owns lacked README.md; added
-  to 01, 04, 07). Review loop wf_c0e8411c-a0c over cli, method, records, review-loop is running; then
-  `discipline build commit gate-speed/01 --reviewed` and rerun /discipline:build-loop (maxTasks 8).
+- nothing
 
 ## Goal of this branch
 

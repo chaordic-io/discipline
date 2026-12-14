@@ -2,8 +2,8 @@
 title: Docs for gate speed
 proposal: docs/proposals/gate-speed.md
 status: ready                # draft | ready | building | built | blocked | dropped
-owns: [docs/SPEC.md, README.md, CHANGELOG.md, CLAUDE.md, plugins/discipline/skills/, plugins/discipline/README.md, .agents/, .claude/review/project.json, plugins/discipline/tests/test_plugin.py] # the paths this task changes; nobody else edits them meanwhile
-depends-on: [gate-speed/01, gate-speed/02, gate-speed/03, gate-speed/04, gate-speed/05, gate-speed/07, gate-speed/08, gate-speed/09] # task ids (<proposal>/<NN>) that must be done first
+owns: [docs/SPEC.md, README.md, PRACTICE.md, CHANGELOG.md, CLAUDE.md, plugins/discipline/skills/, plugins/discipline/README.md, .agents/, .claude/review/project.json, plugins/discipline/tests/test_plugin.py] # the paths this task changes; nobody else edits them meanwhile
+depends-on: [gate-speed/01, gate-speed/02, gate-speed/03, gate-speed/04, gate-speed/05, gate-speed/07, gate-speed/08, gate-speed/09, gate-speed/10, gate-speed/11, gate-speed/12, gate-speed/13] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: []                     # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_plugin.py] # the tests or spec rules that show it works
@@ -30,6 +30,11 @@ Build step 6 of docs/proposals/gate-speed.md (§Q-a): documentation, consistent 
   name, `git svn rebase`, `dcommit` is the user's).
 - This repository's `.claude/review/project.json`: `commits.push: "user"`; move the two follow-ups 08
   and 09 fixed out of STATUS, and say 0.7.0 (not 0.8.0) in its roadmap item 9.
+- README and SPEC also cover steps 10 to 13: checks read from before the change, the `Verified:`
+  trailer, the optional `smoke` command, units that always need a person (`human: true`, `build
+  approve`). Link PRACTICE.md ("How discipline relates to published practice") from the README, and add
+  to PRACTICE.md the practices steps 10 to 13 now implement, with their sources (Osmani 2026, Hegazy
+  2026), claiming only what is built.
 - `tests/test_plugin.py`: pin the claims the docs make to the CLI where possible.
 
 ## Tests

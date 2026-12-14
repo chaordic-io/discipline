@@ -52,7 +52,11 @@ changes".
   tasks already built and waiting for review at the start of a round; a task that adds files can add
   them to `units.json` without owning it.
 - **The README says git is required**, with Subversion through git-svn.
-- About six days, in nine build steps; part of release 0.7.0, which was never published (§Q-a).
+- **From published practice** (Anthropic's verification and code-review posts, 2026): the rules that
+  judge a change are read from before the change; every commit says how it was verified (`Verified:`,
+  `none` included); an optional, project-specific `smoke` command that runs the app; and optional units
+  that always need a person before an agent commits them (billing, authentication, credentials).
+- About eight days, in thirteen build steps; part of release 0.7.0, which was never published (§Q-a).
 
 ## Assumptions
 
@@ -188,6 +192,42 @@ push is reported and stops the loop, the commit stays. Bootstrap's batch 3 quest
   the task itself added (a new path in an existing unit's `paths`, or a new unit made only of them). Any
   other change to it still needs the task to own it.
 
+### 3.8 From published practice *(steps 10 to 13)*
+
+Sources: Osmani, "How the Claude Code team thinks about verification" (Anthropic, 2026-11-16,
+https://claude.dev/blog/how-the-claude-code-team-thinks-about-verification/) and Hegazy, "Our PRs
+doubled every 45 days" (Anthropic, 2026-12-08, https://claude.dev/blog/our-prs-doubled-every-45-days/).
+
+- **The checks come from before the change (step 10).** "If a change can modify the check that judges
+  it, the check is broken" (Osmani). While a task is verified and reviewed, discipline's own review
+  configuration is read from the commit the task started from (its `base`), not the working tree: the
+  lens checklists and overlays (`.agents/overlays/`), `.agents/review-context.md`, the units' lenses and
+  context in `units.json`, the profile's lenses, and `gate`, `affectedGate`, `smoke` in `project.json`.
+  A task may change them; the change applies from the next task. The review loop tells reviewers when a
+  unit's change touches any of them ("this change edits the checks themselves"), and such a change is
+  never reviewed under its own new rules. Outside a task (a person's change), the base is the tree the
+  unit was last reviewed at. The project's own test code is not covered: tasks add tests by design.
+- **`Verified:` on every commit (step 11).** "We stamp each commit with how it was verified. The stamp
+  even includes 'none'" (Osmani). `build commit` writes `Verified: gate, review[, smoke][, affected]` (what
+  actually ran on the committed tree); `discipline build stamp` prints the line for a person's own
+  commit; `Verified: none (<reason>)` is valid. `discipline check` warns about commits since
+  `commits.since` without one, as it does for commits without task trailers, and `discipline trace` and
+  retro show it.
+- **`smoke`, optional and project-specific (step 12).** "Running the app end to end matters more than
+  tests" (Osmani), but only where there is an app to run. `project.json` `smoke`: a command that starts
+  the product and checks it from outside (an HTTP check, a browser script, a CLI run). Unset, nothing
+  changes. Set, `tasks built --strict` and the commit run it after the gate, and the `Verified:` line
+  names it. Bootstrap asks for it only for products with something to run (web apps, services, mobile
+  and desktop apps), and `/discipline:stack` gives examples; lint and tests stay the gate.
+- **Units that always need a person (step 13).** Anthropic sends "anything that has to do with billing,
+  handling user data, security, logging in, or managing credentials" to a person (Hegazy). A unit in
+  `units.json` may set `"human": true` (default false). The build loop builds, verifies and reviews tasks
+  that change such a unit as usual, but does not commit them: they wait as `approval` in `discipline
+  tasks list` and `build plan`, and `discipline build approve <task> [--by <name>]` records the person's
+  approval (who, when, the tree approved); `build commit` then commits them with an `Approved-by:`
+  trailer. A tree that changed after approval needs approving again. Projects choose their own units;
+  bootstrap suggests the areas above where the product has them.
+
 ## 4. Options considered
 
 - **Per-task commits with the full gate on the batch head only** (the merge-queue way). Turned down by
@@ -232,8 +272,13 @@ push is reported and stops the loop, the commit stays. Bootstrap's batch 3 quest
 | 7 | `commits.push`, its check against WORKING.md, the build loop pushing, bootstrap | 0.5 d |
 | 8 | The build loop reviews and commits review-pending tasks at the start of a round | 0.5 d |
 | 9 | `tasks built --strict` accepts units.json changes that only cover the task's new files | 0.5 d |
+| 10 | The checks come from before the change: review configuration and gate commands read from the task's base | 1 d |
+| 11 | `Verified:` trailer on every commit; `build stamp`; the check's warning; trace and retro show it | 0.5 d |
+| 12 | Optional `smoke` command: run by `tasks built --strict` and the commit; bootstrap and `/discipline:stack` | 0.5 d |
+| 13 | Units that always need a person: `human: true`, `build approve`, `Approved-by:` | 1 d |
 
 Step 1 comes first (fundamental, and the batches rely on it); 5 needs 1, 3 and 4; 6 comes last.
+Steps 10 to 13 come after 9 and before 6.
 
 ## Q. Questions for the user
 
@@ -267,6 +312,10 @@ build loop too. Then, on the push setting and the follow-ups: "Let's build every
 now, it will be 0.8.0": steps 7 to 9 added the same day (the push setting makes the existing bootstrap
 choice readable by the tools; the follow-ups are the two recommended before a release in STATUS). Then,
 the same day: "this becomes 0.7.0. It does not exist on Github": 0.7.0 was never tagged or published,
-so this proposal ships in it, answer 6 included (gate timing is in 0.7.0 with the rest). Decision: `docs/decisions/2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md`.
+so this proposal ships in it, answer 6 included (gate timing is in 0.7.0 with the rest). Then, after
+research into published practice, the maintainer chose to close four gaps: "I think 1-3 we should fix"
+(checks from before the change, a verification stamp, running the app), with "For 3, I am thinking this
+is project specific, lint and test are important, smoke might be for certain types/domains", and "I
+agree with gap 4. Let's add this to the batch for 0.7.0": steps 10 to 13. Decision: `docs/decisions/2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md`.
 
 ## Built
