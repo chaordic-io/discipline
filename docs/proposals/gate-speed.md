@@ -1,0 +1,221 @@
+---
+title: Gate speed - measured, cached, affected-only while building, and batched commits
+status: proposal             # proposal | accepted | building | built | dropped
+date: 2026-12-14
+area: [build, review]
+decisions: [2026-12-14-one-commit-per-batch-every-commit-passes-the-full-gate.md]
+---
+
+> Points marked *(convention)* are settled here without asking. The questions in §Q are the user's
+> call. The spec and `docs/decisions/` are updated in the build steps, not here.
+
+## Request
+
+The maintainer (2026-12-14) observed that in projects using discipline the gate gets slower as the
+codebase grows, and asked how the plugin could mitigate it; then whether the workflow could check only
+what a change touches or affects, or whether that is the job of something like Bazel; then proposed
+batching small tasks before running the gate, and running it early once a change grows large. Settled
+in the discussion: "one commit per batch. Every commit should have run the gate", with a commit being a
+batch or a single task "based on what makes sense". Two constraints: "Currently output is very high
+quality, works first time. We don't want to lose that, so we should tread carefully if batches
+meaningfully change this", and "the verification loop lenses need to understand the context of
+changes".
+
+## Summary
+
+- **Measure:** every gate run logs its duration and result in `runs.jsonl`; retro gains a gate-time
+  signal and a first-time-quality signal; the report draws both. This is what tells us whether batching
+  costs quality.
+- **Never run the gate twice on the same code:** a pass is cached against the hash of the code it ran
+  on (the records left out); `build commit` skips the run when `tasks built` already passed on that
+  code. Safe in any stack, because it never guesses.
+- **Affected-only checks while building, from the project's own tools:** an optional `affectedGate`
+  command in `project.json`, given the changed files. The plugin doesn't work out what is affected; the
+  stack does (Go's test cache, `nx affected`, `pytest --testmon`, Gradle). Bootstrap and
+  `/discipline:stack` suggest one.
+- **Batches:** the build loop builds several tasks, verifies each with its acceptance tests and the
+  affected gate, reviews the batch once, runs the full gate once, and makes one commit carrying every
+  task's trailers. A batch closes at a task limit, a changed-lines limit, a task that must stand alone,
+  or before anything leaves the machine. Every commit still passes the full gate (decision above).
+- **Careful by default:** without an `affectedGate`, or with `build.batch` at 1 (the default), the loop
+  behaves as today. Retro proposes a larger batch only when the signals stay healthy, and a smaller one
+  when batch gates start failing or findings per task rise.
+- **Reviewers see why code changed:** for each unit, the review loop gives the reviewer, the skeptic
+  and the delta reviewer the tasks that changed it (their brief, acceptance criteria, proposal and the
+  assumptions their builders listed). This helps single tasks as much as batches.
+- About five days, in six build steps; release 0.8.0.
+
+## Assumptions
+
+None yet: the open points are in §Q.
+
+## Purpose fit
+
+Serves "agents work unattended for days on accepted proposals without drift" (`docs/SPEC.md` §0): a gate
+that grows slower with the codebase makes long unattended runs slower and costlier, and pushes people
+to skip it. The quality bar is the constraint, not a trade: every commit still passes the full gate,
+and batching stays off until the records show it doesn't cost first-time quality. No non-goal is
+touched; the plugin stays standard-library only and doesn't take over the stack's build tooling.
+
+## 1. Current state
+
+- The full gate runs at least twice per task: `tasks built --strict` runs it
+  (`plugins/discipline/src/discipline/tasks.py:765`), then `build commit` runs it again
+  (`plugins/discipline/src/discipline/build.py:255`), usually on the same code: between them only the
+  review state and records change, unless the review's fixer changed code.
+- A round is the tasks `build plan` selects, up to `build.concurrency` (default 1)
+  (`plugins/discipline/workflows/build-loop.js:172`). With concurrency 1 every task is its own round:
+  build, verify with the full gate, review, full gate again, commit. With concurrency above 1, the
+  round's tasks are already reviewed together and committed as one commit
+  (`build-loop.js:287`), but each is verified with the full gate.
+- The fast checks builders and fixers run (`fixGate`, `targetedChecks`, `affectedTests` in
+  `project.json`) are prose put into prompts; no tool runs them.
+- Reviewers get the unit, its diff against the tree it was last reviewed at, the lens checklists and
+  the unit's earlier findings. They are told to check against the spec, decisions and proposals, but not
+  which task changed the unit or why (`plugins/discipline/workflows/review-loop.js`, the review prompt).
+- `runs.jsonl` records each loop run's agents, duration, tasks and repairs, but not the gate's time.
+
+## 2. Requirements and sources
+
+- Our rule: "Whoever commits, a commit compiles, lints clean and passes its tests (the gate, on exactly
+  what is committed)" (`CLAUDE.md`, non-negotiable rules). Unchanged by this proposal.
+- Merge queues batch changes and test the batch head as the established pattern: GitLab merge trains,
+  bors-ng, GitHub merge queue. Difference here: we commit the batch as one commit, so no commit goes
+  untested. **(verify)** before step 4, for the failure-handling comparison only.
+- Affected-test tools and what they miss: Go caches test results by package inputs; `nx affected` and
+  turbo work per package from the workspace graph; pytest-testmon selects by recorded coverage; none of
+  them sees every non-code input (configuration, test data, environment). **(verify)** before step 3,
+  for the bootstrap suggestions.
+
+## 3. Design
+
+### 3.1 Gate timing *(step 1)*
+
+`tasks.run_gate` records `{kind: "gate", started, seconds, passed, scope: "full" | "affected", tree}`
+for each run, appended to the current loop run's line in `runs.jsonl` (or as its own line outside a
+loop). Retro adds:
+- **Gate time:** median and trend of full-gate seconds per run; acts when it keeps growing.
+- **First-time quality:** per batch size: share of tasks verified without a repair, confirmed findings
+  per task, share of batch gates passing first time, rework within the window. The baseline is the
+  history before batching. Retro proposes a smaller `build.batch` when these get worse at the current
+  size, and a larger one only after a set number of healthy batches (§Q4).
+
+The report draws gate time as a trend, and first-time quality by batch size.
+
+### 3.2 Gate cache *(step 2)*
+
+A pass is recorded in `.claude/review/gate.jsonl` (local, gitignored: a pass on one machine says
+nothing about another's environment) as `{tree, command, at}`, where `tree` is the code tree: the
+working tree snapshot (`review.snapshot_tree`) with the records left out (`docs/`, `.agents/`,
+`.claude/review/`, `.claude/build/`). `run_gate` skips the run and says "the gate passed on this code at
+<time>" when the same command already passed on the same tree. *(convention)* Only passes are cached;
+`--no-cache` forces a run. Removing the file loses nothing but time.
+
+### 3.3 `affectedGate` *(step 3)*
+
+`project.json` gains `affectedGate`: a command with `{files}` (the changed files, space separated and
+shell quoted), or one that reads them from standard input when `{files}` is absent. `discipline gate
+[--affected] [--since <rev>]` runs the full or the affected gate; changed files are those against the
+batch's base. Builders and fixers are told to run it (the prompts name the command, not prose).
+Bootstrap asks for it in the stack batch and `/discipline:stack` gains a capability item: "the gate can
+run only the affected checks, and in parallel". *(convention)* A project without one is unchanged.
+
+### 3.4 Batches *(step 4)*
+
+`project.json` `build.batch`: `{tasks: N, lines: M}`; default `{tasks: 1}`, which is today's behaviour.
+The loop:
+1. Builds tasks one after another (or in parallel worktrees, as today), each verified with `tasks built
+   --strict --affected`: acceptance tests, tests with code, its paths, and the affected gate in place of
+   the full gate.
+2. Closes the batch when the next task would pass N tasks or M changed lines, when a task is marked
+   `alone: true` (migrations, a change to shared configuration or the gate itself; the plan can also
+   mark one), when the round has nothing more ready, or before the session stops for usage.
+3. Reviews the batch's units once (with the context of 3.5).
+4. Runs the full gate once (cached if nothing changed since), and makes one commit with every task's
+   `Task:` and `Proposal:` trailers. *(convention)* The subject names the tasks; the body lists each
+   with its title.
+5. If the batch's full gate fails: one repair builder gets the gate's output and every task of the
+   batch, confined to their joint paths; then the gate again. Still failing: nothing is committed, the
+   tasks stay `building`, and the loop stops for a person, as a failed task does today (§Q5).
+
+Without an `affectedGate` the batch size is 1 whatever `build.batch` says: per-task verification then
+needs the full gate anyway, and batching would save nothing.
+
+### 3.5 Review context *(step 5)*
+
+`discipline review context <unit>` prints, for the tasks recorded as built into the unit since its
+last review (`tasks built` already records `units` and `built-tree`): each task's id, title, brief and
+acceptance criteria, its proposal (title and path), and the assumptions its builder listed. The review
+loop adds it to the reviewer's, the skeptic's and the delta reviewer's prompts under "Why this changed".
+Reviewers are told to judge the change against that intent (does it do what the task asked, nothing
+more) as well as against the lenses, and not to raise the listed assumptions as questions again. Units
+with no recorded task (changes made outside the build loop) get none, as today.
+
+## 4. Options considered
+
+- **Per-task commits with the full gate on the batch head only** (the merge-queue way). Turned down by
+  the maintainer: every commit must have passed the full gate (decision above).
+- **Computing the affected set in the plugin** (an import graph, or units mapped to tests). Turned down:
+  the plugin is standard-library only and stack-neutral, and a hand-kept mapping can pass broken code;
+  the stack's own tools know the graph.
+- **Per-unit gate commands reusing results while a unit's hash is unchanged.** Turned down: units don't
+  record what they depend on, so a change in one can break another and still pass.
+- **Bazel, Pants or Buck as a requirement.** Turned down: right for large polyglot monorepos, too many
+  moving parts for most projects (E1). A project that has one plugs it in as its `affectedGate`.
+- **Overlapping the gate with the review** (the gate in a worktree while reviewers read). Deferred: it
+  saves waiting, not compute, and the cache and batches remove most of the waiting first.
+- **Batch limit by changed lines only.** Turned down as the only trigger: the cost of a failing batch
+  grows with the number of tasks to untangle more than with lines; lines stay as a second limit.
+
+## 5. Tests and verification
+
+- Gate cache: real git repositories in temporary folders (`tests/test_team.py` `Repo`); a pass is
+  reused on the same code, not after a code change, still reused after a records-only change, not for a
+  different command; `--no-cache` runs; a corrupt or missing `gate.jsonl` means a run.
+- `affectedGate`: the `{files}` substitution with spaces and quotes in names, standard input when absent,
+  no changed files, deleted files.
+- Batches: the closing rules (N, M, `alone`, nothing ready) as pure functions with table tests; the loop
+  script parses (`make lint`); a run in this repository with `build.batch` 3 on a proposal's small
+  tasks, compared with the signals of earlier runs.
+- Review context: tasks found per unit since its last review, none for units changed outside the loop,
+  a task spanning two units listed in both.
+- Retro: the gate-time and first-time-quality signals over fixture histories, including "too few
+  batches to say".
+
+## 6. Build steps
+
+| # | Step | Estimate |
+|---|---|---|
+| 1 | Gate timing in `runs.jsonl`; retro's gate-time and first-time-quality signals; the report's charts | 0.5 d |
+| 2 | Gate cache keyed by the code tree; `build commit` reuses `tasks built`'s pass | 0.5 d |
+| 3 | `affectedGate` and `discipline gate`; builder and fixer prompts name it; bootstrap and `/discipline:stack` | 1 d |
+| 4 | Batches in `build plan` and the build loop: limits, `alone`, one review, one full gate, one commit, batch repair | 1.5 d |
+| 5 | `discipline review context`; the review loop's prompts get "Why this changed" | 1 d |
+| 6 | Spec, README, CHANGELOG (0.8.0, migration note for `project.json`), WORKING template, CLAUDE.md | 0.5 d |
+
+Steps 1 and 2 are independent of the rest; 4 needs 2 and 3; 5 is independent.
+
+## Q. Questions for the user
+
+1. **The default batch size.** Options: (a) 1 for every project, today's behaviour; a project raises it,
+   and retro proposes raising it once the signals are healthy *(recommended: no project loses
+   first-time quality by upgrading)*, (b) 3 tasks / 500 lines for new projects, 1 for upgraded ones,
+   (c) 3 tasks / 500 lines everywhere.
+2. **Tasks that depend on each other in one batch.** Options: (a) allowed: a task builds on its
+   predecessor once that one passed its acceptance tests and the affected gate *(recommended: proposals'
+   tasks are mostly chains, so batching only independent tasks would rarely batch at all)*, (b) only
+   tasks independent of each other share a batch.
+3. **This repository's own setting.** Options: (a) try `build.batch` 3 here first, on the next
+   proposal, and compare the signals before recommending it to users *(recommended)*, (b) stay at 1
+   until users ask.
+4. **When retro may propose a larger batch.** Options: (a) after 10 batches at the current size with
+   no worse first-time quality than the baseline *(recommended)*, (b) after 5, (c) never: people raise it.
+5. **A failing batch gate.** Options: (a) one repair over the whole batch, then stop for a person
+   *(recommended: the same as a failing task today)*, (b) split the batch and commit the tasks that pass
+   on their own, (c) stop at once.
+6. **Gate timing in 0.7.0.** Step 1 is small and independent. Options: (a) keep it in this proposal,
+   0.8.0 *(recommended: 0.7.0 is complete)*, (b) build it into 0.7.0 so the measurements start sooner.
+
+## Q-a. Answers
+
+## Built

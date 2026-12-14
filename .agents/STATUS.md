@@ -33,6 +33,9 @@ proposal and decisions, and the user's words that ordered it, with the date. -->
 7. **Holdout acceptance scenarios** — later: scenarios builders can't see, checked after the build.
 8. **Eval sets for the prompts** — next: proposal written (`docs/proposals/evals.md`), waiting for answers (maintainer, 2026-12-08: "I think we do
    another Eval proposal?"); labels harvested from the review history, run outside the gate.
+9. **Gate speed: measured, cached, affected-only while building, batched commits** — proposal written
+   (`docs/proposals/gate-speed.md`, 0.8.0), waiting for answers; decided already: one commit per batch,
+   every commit passes the full gate (maintainer, 2026-12-14).
 
 ## Branches in flight
 
