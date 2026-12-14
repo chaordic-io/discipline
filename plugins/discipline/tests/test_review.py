@@ -744,6 +744,21 @@ class ContextTest(GitRepoCase):
         self.assertEqual(after["tests"], before["tests"])
         self.assertNotEqual(after["contracts"], before["contracts"])
 
+    def test_a_snapshot_never_records_its_own_index_or_lock(self):
+        # Regression: `git add -A` with the private index saw that index's own `.lock` (the ignore line
+        # names only snapshot.index), so the snapshot recorded it; a worktree read from that tree then
+        # had the lock checked out, and every later snapshot there failed.
+        self.commit({"a/x.txt": b"1", ".gitignore": b".claude/review/snapshot.index\n"})
+        index = self.root / ".claude" / "review" / "snapshot.index"  # where it lives in a real project
+        index.parent.mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(review, "INDEX", index):
+            review.snapshot_tree()  # the second snapshot also has an index to lock
+            tree = review.snapshot_tree()
+        paths = subprocess.run(["git", "ls-tree", "-r", "--name-only", tree], cwd=self.root,
+                               capture_output=True, text=True, check=True).stdout.split()
+        self.assertIn("a/x.txt", paths)
+        self.assertEqual([p for p in paths if "snapshot.index" in p], [])
+
     def test_diff_scope_includes_context(self):
         base = self.commit({"a/x.txt": b"1", "api/openapi.yaml": b"v1"})
         (self.root / "api" / "openapi.yaml").write_bytes(b"v2")

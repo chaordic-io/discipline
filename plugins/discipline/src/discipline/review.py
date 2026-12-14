@@ -262,7 +262,17 @@ def latest_trees() -> dict[str, str]:
 def snapshot_tree() -> str:
     """Record the working tree as a git tree object (no commit, no ref, private index)."""
     env = {**os.environ, "GIT_INDEX_FILE": str(INDEX)}
-    subprocess.run(["git", "add", "-A", "--", "."], cwd=ROOT, env=env, check=True, capture_output=True)
+    try:  # the index's own side files, such as the `.lock` git holds while adding (the ignore line names
+        # only the index, and naming an ignored path in a pathspec is an error): a snapshot that holds the
+        # lock checks it out into worktrees made from it, and every later snapshot there fails
+        side = INDEX.resolve().relative_to(ROOT.resolve()).as_posix() + ".*"
+    except ValueError:
+        side = None  # the index is outside the working tree
+    subprocess.run(["git", "add", "-A", "--", ".", *([f":(exclude,glob){side}"] if side else [])],
+                   cwd=ROOT, env=env, check=True, capture_output=True)
+    if side:  # and drop one an earlier snapshot recorded
+        subprocess.run(["git", "rm", "-q", "--cached", "--ignore-unmatch", "--", f":(glob){side}"], cwd=ROOT,
+                       env=env, check=True, capture_output=True)
     return subprocess.run(["git", "write-tree"], cwd=ROOT, env=env, check=True, capture_output=True, text=True).stdout.strip()
 
 
