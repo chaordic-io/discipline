@@ -14,7 +14,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_team import Repo  # noqa: E402
-from test_signals import row, run  # noqa: E402
+from test_signals import gate, row, run  # noqa: E402
 from discipline import report, signals  # noqa: E402
 
 DAY = signals.DAY_MS
@@ -85,6 +85,11 @@ def fixture() -> tuple[dict, list[dict]]:
     task_rows = [{"id": "p/01", "accepted": T0, "started": T0 + DAY, "built": T0 + 2 * DAY, "units": ["core"]},
                  {"id": "p/02", "accepted": T0, "started": T0 + DAY, "built": 0, "units": ["core"]}]
     events = [{"sha": "abc", "at": T0 + DAY, "task": "p/01", "taskCommit": "def", "lines": 2, "afterDays": 1.0}]
+    # Gate runs: p/01..p/03 verified and committed one at a time (p/02 failed its first verification), the
+    # full gate growing from about a minute to a minute and a half over three weeks.
+    gates = [gate(T0 + i * 3 * DAY, s, tasks=["p/01", "p/02", "p/03"][i % 3:i % 3 + 1],
+                  step="commit" if i >= 3 else "verify") for i, s in enumerate((60, 62, 61, 80, 82, 90))]
+    gates += [gate(T0 + 3 * DAY - 1, 30, passed=False, tasks=["p/02"]), gate(T0 + DAY, 12, scope="affected")]
     pairs = [{"unit": "core", "lens": "tests", "state": "stale", "last": T0},
              {"unit": "core", "lens": "security", "state": "ok", "last": NOW - DAY},
              {"unit": "docs", "lens": "tests", "state": "never", "last": None}]
@@ -98,6 +103,9 @@ def fixture() -> tuple[dict, list[dict]]:
         "flow": signals.flow(task_rows, [], {"core": ["tests"]}),
         "coverage": signals.coverage(pairs, NOW),
         "cost": signals.cost(runs, history, [T0 + DAY]),
+        "gates": signals.gate_time(gates),
+        "quality": signals.quality(gates, task_rows + [{"id": "p/03", "built": T0 + 3 * DAY, "units": ["core"]}],
+                                   history, events),
     }}
     return data, pairs
 
@@ -108,7 +116,8 @@ def empty() -> dict:
         "findings": signals.findings([], [], []), "kinds": signals.kinds([]),
         "assumptions": signals.assumptions_signal([], NOW), "tasks": signals.tasks_signal([], {}),
         "flakes": signals.flakes([]), "rework": signals.rework([], 0, 14), "flow": signals.flow([], [], {}),
-        "coverage": signals.coverage([], NOW), "cost": signals.cost([], [], [])}}
+        "coverage": signals.coverage([], NOW), "cost": signals.cost([], [], []), "gates": signals.gate_time([]),
+        "quality": signals.quality([], [], [], [])}}
 
 
 def sections(text: str) -> dict[str, str]:
@@ -286,6 +295,52 @@ class SelfContainedTest(unittest.TestCase):
         self.assertNotIn(">w13<", out.split("</svg>")[1])  # the latest half year only
         self.assertIn("<td>w39</td>", out)
 
+    def test_gate_time_as_a_trend(self):
+        """docs/proposals/gate-speed.md §3.1: the report draws the full gate's time as a trend."""
+        data, pairs = fixture()
+        out = sections(report.render(data, pairs))["gates"]
+        self.assertIn("Full gate runs: 7, 6 passed, 1 failed. Median of the passing runs: 71 s; earlier half 61 s, "
+                      "later half 82 s (x1.34). Affected-only runs passing: 1, median 12 s.", out)
+        self.assertIn("Act: the full gate&#x27;s median grew from 61.0 s to 82.0 s", out)
+        self.assertIn("<title id=", out)
+        self.assertIn("Median seconds of the passing full gate per week", out)
+        self.assertIn("<polyline", out)  # three weeks: a line
+        self.assertIn("<tr><td>2026-W46</td><td>81</td></tr>", out)  # the weeks' medians, in a table too
+
+    def test_a_week_without_a_gate_median_is_no_point_and_breaks_the_line(self):
+        # Regression: drawn at 0, a week with no passing full gate run would read as a gate that got fast.
+        day = 24 * 3600 * 1000
+        t0 = 1762732800000  # 2025-11-10, a Monday
+        g = signals.gate_time([gate(t0, 60), gate(t0 + 7 * day, 60), gate(t0 + 21 * day, 70), gate(t0 + 28 * day, 70)])
+        svg = report.lines(report.Ids(), "Median", g["weeks"], ["median"], ["median seconds"])
+        self.assertEqual(svg.count("<circle"), 4)
+        self.assertNotIn(": median seconds –</title>", svg)
+        polylines = re.findall(r'<polyline[^>]*points="([^"]*)"', svg)
+        self.assertEqual(len(polylines), 2)  # broken at the gap week
+        baseline = re.search(r'<line class="axis" x1="\d+" y1="([\d.]+)"', svg).group(1)
+        ys = [y for pts in polylines for y in re.findall(r",([\d.]+)", pts)]
+        ys += re.findall(r'<circle[^>]*cy="([\d.]+)"', svg)
+        self.assertNotIn(float(baseline), [float(y) for y in ys])
+        self.assertIn("<td>–</td>", svg)  # the table still lists the week, without a value
+        # Counts are 0 in a quiet week, not missing: they stay on the line.
+        runs = report.lines(report.Ids(), "Runs", g["weeks"], ["runs"], ["runs"])
+        self.assertEqual((runs.count("<circle"), runs.count("<polyline")), (5, 1))
+
+    def test_first_time_quality_by_batch_size(self):
+        """docs/proposals/gate-speed.md §3.1: first-time quality by batch size, shares scaled to 1."""
+        data, pairs = fixture()
+        out = sections(report.render(data, pairs))["quality"]
+        self.assertIn("Tasks per batch now: 1. No change to the batch size: 3 of 10 batches at this size", out)
+        self.assertIn("<title>1 task per batch: share 0.67</title>", out)  # p/02 failed its first verification
+        self.assertIn("<title>1 task per batch: share 1</title>", out)    # every commit gate passed first time
+        self.assertIn("<tr><td>1</td><td>3</td><td>2</td>", out)
+        # A batch size with too few tasks draws no share, only its counts.
+        few = signals.quality([gate(T0, tasks=["a/01"]), gate(T0 + 1, tasks=["a/01"], step="commit")], [], [], [])
+        section = report.section("quality", few, report.Ids())
+        self.assertIn('class="little"', section)
+        self.assertNotIn("<svg", section)
+        self.assertIn("<tr><td>1</td><td>1</td><td>1</td>", section)
+
     def test_the_same_data_renders_the_same_file(self):
         data, pairs = fixture()
         self.assertEqual(report.render(data, pairs), report.render(json.loads(json.dumps(data)), pairs))
@@ -414,8 +469,9 @@ class CommandTest(unittest.TestCase):
         page = check_page(self, text)
         self.assertEqual(page.errors, [])
         found = sections(text)
+        # gates and quality were added by docs/proposals/gate-speed.md §3.1.
         self.assertEqual(list(found), ["findings", "kinds", "assumptions", "tasks", "flakes", "rework", "flow",
-                                       "coverage", "cost"])
+                                       "coverage", "cost", "gates", "quality"])
         self.assertIn('class="empty"', found["findings"])
         # The repository has a unit with lenses, never reviewed: the grid shows it.
         self.assertIn("<title>core × ", found["coverage"])

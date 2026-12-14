@@ -146,6 +146,63 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(log.split(), ["Numbers", "invoicing/01", "invoicing"])
         self.assertEqual(sorted(r.git("status", "--porcelain").split()), ["??", "??", "docs/templates/", "notes/"])
 
+    def test_commit_logs_its_gate_run_with_the_batch_and_that_line_alone_is_nothing_to_commit(self):
+        """docs/proposals/gate-speed.md §3.1: the commit's gate run is logged with the tasks it commits (the
+        batch), and committed with them; the gate's own line is not work to commit."""
+        r = self.repo
+        for tid, path in (("invoicing/01", "billing/numbers"), ("invoicing/02", "pages/home")):
+            self.json("build", "prepare", tid)
+            r.write(f"src/{path}.py", "x = 1\n")
+            r.write(f"tests/{path.split('/')[0]}/test_{path.split('/')[1]}.py", "def test(): pass\n")
+            self.json("build", "integrate", tid)
+            r.ok("tasks", "built", tid)
+        r.ok("build", "commit", "invoicing/01", "invoicing/02")
+        gates = [g for g in self.runs() if g.get("kind") == "gate"]
+        self.assertEqual([(g["step"], g["tasks"]) for g in gates],
+                         [("verify", ["invoicing/01"]), ("verify", ["invoicing/02"]),
+                          ("commit", ["invoicing/01", "invoicing/02"])])
+        self.assertTrue(all(g["passed"] and g["scope"] == "full" and g["tree"] for g in gates))
+        self.assertIn(".claude/review/runs.jsonl", r.git("show", "--name-only", "--format=", "HEAD"))
+        out = r.run("build", "commit", "invoicing/01", "invoicing/02")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("nothing to commit", out.stderr)
+        self.assertEqual(len([g for g in self.runs() if g.get("kind") == "gate"]), 4)
+
+    def test_commit_keeps_a_runs_log_its_own_gate_started(self):
+        # Regression: the runs log may not exist until the commit's gate logs its run; that line goes in.
+        r = self.repo
+        self.json("build", "prepare", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("tests/billing/test_numbers.py", "def test(): pass\n")
+        self.json("build", "integrate", "invoicing/01")
+        r.ok("tasks", "built", "invoicing/01")
+        (r.root / ".claude/review/runs.jsonl").unlink()
+        r.ok("build", "commit", "invoicing/01")
+        self.assertIn(".claude/review/runs.jsonl", r.git("show", "--name-only", "--format=", "HEAD").split())
+        committed = [json.loads(line) for line in r.git("show", "HEAD:.claude/review/runs.jsonl").splitlines()]
+        self.assertEqual([g["step"] for g in committed if g.get("kind") == "gate"], ["commit"])
+
+    def test_commit_leaves_out_files_its_own_gate_wrote(self):
+        # Regression: what the commit's gate generates (snapshots, codegen, reports), even under the task's
+        # paths or the records, is not part of the tree it judged, so it stays out of the commit.
+        r = self.repo
+        self.json("build", "prepare", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("tests/billing/test_numbers.py", "def test(): pass\n")
+        self.json("build", "integrate", "invoicing/01")
+        r.ok("tasks", "built", "invoicing/01")
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project["gate"] = ("mkdir -p src/billing/__snapshots__ && echo x > src/billing/__snapshots__/x.snap"
+                           " && echo r > .claude/review/gate-report.txt")
+        r.write(".claude/review/project.json", json.dumps(project))
+        r.ok("build", "commit", "invoicing/01")
+        files = r.git("show", "--name-only", "--format=", "HEAD").split()
+        self.assertIn("src/billing/numbers.py", files)
+        self.assertIn(".claude/review/runs.jsonl", files)
+        self.assertNotIn("src/billing/__snapshots__/x.snap", files)
+        self.assertNotIn(".claude/review/gate-report.txt", files)
+        self.assertTrue((r.root / "src/billing/__snapshots__/x.snap").exists())
+
 
     def test_commit_holds_the_new_docs_its_verification_saw_and_not_later_ones(self):
         # A task may write any file under docs/ (tasks.BUILD_RECORDS): a guide it added and verified goes

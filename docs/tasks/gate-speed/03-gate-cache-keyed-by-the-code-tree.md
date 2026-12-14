@@ -2,7 +2,7 @@
 title: Gate cache keyed by the code tree
 proposal: docs/proposals/gate-speed.md
 status: ready                # draft | ready | building | built | blocked | dropped
-owns: [plugins/discipline/src/discipline/tasks.py, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/review.py, plugins/discipline/src/discipline/init.py, plugins/discipline/src/discipline/cli.py, .gitignore, plugins/discipline/tests/test_gate_cache.py, plugins/discipline/tests/test_tasks.py, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_team.py, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
+owns: [plugins/discipline/skills/, README.md, plugins/discipline/src/discipline/tasks.py, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/review.py, plugins/discipline/src/discipline/init.py, plugins/discipline/src/discipline/cli.py, .gitignore, plugins/discipline/tests/test_gate_cache.py, plugins/discipline/tests/test_tasks.py, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_team.py, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [gate-speed/02]  # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: []                     # the docs/SPEC.md section(s)

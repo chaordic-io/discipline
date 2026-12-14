@@ -2,7 +2,7 @@
 title: Batches in the build loop
 proposal: docs/proposals/gate-speed.md
 status: ready                # draft | ready | building | built | blocked | dropped
-owns: [plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/tasks.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/workflows/build-loop.js, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_build_loop.py, plugins/discipline/tests/test_tasks.py, plugins/discipline/tests/test_plugin.py, plugins/discipline/tests/run_workflow.js, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
+owns: [plugins/discipline/skills/, README.md, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/tasks.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/workflows/build-loop.js, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_build_loop.py, plugins/discipline/tests/test_tasks.py, plugins/discipline/tests/test_plugin.py, plugins/discipline/tests/run_workflow.js, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [gate-speed/01, gate-speed/03, gate-speed/04] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: []                     # the docs/SPEC.md section(s)
@@ -29,6 +29,8 @@ batch, every commit passes the full gate.
   to their joint paths; gate again; still failing: nothing committed, tasks stay building, the loop stops.
 - Closing rules as pure functions with table tests (`tests/test_build.py`); the loop in
   `tests/test_build_loop.py`.
+
+- When this lands, update the retro skill's `gates`/`quality` rows (plugins/discipline/skills/retro/SKILL.md) to name `build.batch` (assumption from review method#1, docs/assumptions/gate-speed.md).
 
 ## Tests
 

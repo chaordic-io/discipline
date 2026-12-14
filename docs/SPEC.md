@@ -90,6 +90,18 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   build run, once, from `{started, agents, tasks, repairs, flakes}`; the build workflow calls it as its
   last step, with the first `discipline build plan`'s `now` as the start. A review run that ends before
   its Record step (nothing to review, the usage guard at the plan) is not logged.
+- Every gate run gets a line of its own in `runs.jsonl` (docs/proposals/gate-speed.md §3.1):
+  `{kind: "gate", started, seconds, passed, scope: "full" | "affected", tree, tasks, step}`, where
+  `tree` is the working tree the gate ran on (snapshotted before it runs), `tasks` what it verified or
+  committed and `step` `verify` (`discipline tasks built`: the one task) or `commit` (`discipline build
+  commit`: every task of the commit, the batch). Failing runs are logged too. The line is appended when
+  the gate ends, inside a loop or outside one, so the log stays append-only and union-merge safe; a log
+  that can't be written loses the timing, never decides the gate. Loop-run readers skip these lines.
+  `build commit` commits the line with the tasks, and a commit whose only change would be that line is
+  "nothing to commit". (Convention built: one line per gate run rather than a field of the loop run's
+  line, which is written only when the loop ends, and `tasks`/`step` added to tie a run to its batch;
+  assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a4,
+  docs/assumptions/gate-speed.md#a5.)
 - `discipline init` marks `runs.jsonl` for git's union merge, like the history.
 
 **What the records show: `discipline retro [--since YYYY-MM-DD] [--json]`** (docs/proposals/feedback-loop.md
@@ -108,6 +120,27 @@ rework leaves out files under
 finding rejected with a reason starting `fixer:` is rejected by the fixer, any other rejection counts as
 refuted; a task is accepted when its file was first committed; cost per fixed finding and per built task
 counts only what was fixed or built since that loop's first logged run.
+
+Two signals read the gate runs (docs/proposals/gate-speed.md §3.1; decision
+docs/decisions/2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md):
+- **`gates`, gate time:** the median seconds of the passing full-gate runs (a failing run stops early),
+  per ISO week, and the trend: the median of the later half of those runs over the earlier half's. It
+  needs 6 passing runs; at 1.25 or more it is growing, and says to act (run only the affected checks
+  while building, make the gate faster). Affected-only runs are shown apart. (The 6 runs and the 1.25
+  ratio: assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a6.)
+- **`quality`, first-time quality per batch size:** for each batch size (the number of tasks one
+  `build commit` gate committed; 1 without one), the share of tasks whose first verification gate
+  passed, confirmed findings per task (fixed, or rejected by the fixer; counted for the task built
+  last into the finding's unit before it was raised), the share of batch gates passing first time and
+  reworked lines per task. A size's ratios need 3 tasks (its batch share 3 batches). It proposes a
+  smaller batch when the current size is worse than one task at a time, and a larger one only after 10
+  batches at the current size, none worse (the decision above); otherwise it says how far it is.
+  "Worse" is a share 0.1 lower, or findings or reworked lines per task 25% and 0.5 higher (assumed
+  2026-12-14, not confirmed; docs/assumptions/gate-speed.md#a7; which task a finding counts against:
+  #a8; a task's batch size and larger batches at size 1: #a9).
+
+`discipline report` draws the gate time as a line over weeks, and first-time quality as bars by batch
+size with a table of the counts.
 
 **The visual report: `discipline report [--since YYYY-MM-DD] [--out PATH]`** (docs/proposals/feedback-loop.md
 §3; `plugins/discipline/src/discipline/report.py`): the same data as `discipline retro --json`, written

@@ -13,7 +13,8 @@
                           bring a worktree's changes into the repository as a patch, then remove the
                           worktree; without a worktree, just clear the task file
     discipline build commit ID ... [--message M] [--reviewed]
-                          run the gate, then commit with `Task:` and `Proposal:` trailers: changes to
+                          run the gate (timed and logged in the runs log with the tasks it commits, the
+                          batch), then commit with `Task:` and `Proposal:` trailers: changes to
                           tracked files, and new files only under the tasks' paths, the records, or
                           seen by the tasks' verification; other new files are left out and named, and
                           a left-out code file refuses the commit (the gate would pass on a tree that
@@ -253,14 +254,19 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
                          f"not run on what is committed: {', '.join(code)} (add it to a task's owns, commit it "
                          "separately, or move it out of the tree)")
     if gate:
-        passed, tail = tasks.run_gate()
+        passed, tail = tasks.run_gate("full", [t.id for t in ts], "commit")
         if not passed:
             raise BuildError(f"nothing committed: the gate (`{tasks.gate_command()}`) fails:\n{tail}")
+    runs_log = review.RUNS.relative_to(review.ROOT).as_posix()
+    # The gate's run, logged in the runs log, may have started that file: it goes in, and nothing else the
+    # gate wrote does (generated files, snapshots, reports are not part of the tree it judged).
+    if gate and runs_log not in keep and git("ls-files", "--others", "--exclude-standard", "--", runs_log).stdout.strip():
+        keep.append(runs_log)
     git("add", "-u")
     if keep:
         git("add", "--", *keep)
-    if not git("diff", "--cached", "--name-only").stdout.strip():
-        raise BuildError("nothing to commit")
+    if not set(git("diff", "--cached", "--name-only").stdout.splitlines()) - {runs_log, ""}:
+        raise BuildError("nothing to commit")  # the gate's own line in the runs log is not the tasks' work
     r = subprocess.run(["git", "commit", "-q", "-F", "-"], cwd=review.ROOT, input=message(ts, text),
                        capture_output=True, text=True)
     if r.returncode != 0:

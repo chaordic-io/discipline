@@ -55,6 +55,24 @@ Times are milliseconds since the epoch (UTC), durations in days (one decimal); `
                tasks built while such a run ran; ratios need `minimum` runs of
                that loop; weeks:
                {week, reviewAgents, reviewMinutes, fixed, buildAgents, buildMinutes, built}.
+  gates        the gate runs of the runs log (`kind: gate`): runs, passed, failed (full gate runs);
+               median (seconds, of the passing full runs: a failing run stops early); firstMedian,
+               lastMedian (the earlier and later half of those runs), change (later over earlier),
+               growing (change at least 1.25), advice (what to do when growing, else ""); affected:
+               {n, median} of passing affected-only runs; weeks: {week, runs, median}. Ratios need
+               `minimum` passing full runs.
+  quality      first-time quality per batch size: sizes: {size, tasks, firstTime, firstTimeShare,
+               findings, findingsPerTask, batches, batchesFirstTime, batchFirstTimeShare, reworkLines,
+               reworkPerTask}; batch: {current, propose: "smaller" | "larger" | null, why}. A task counts
+               once a `tasks built` gate verified it (first time: its first verification passed); its
+               batch size is the number of tasks of the latest `build commit` gate that named it (1
+               without one); a batch passes first time when its first commit gate passed; a confirmed
+               finding (fixed or rejected by the fixer) counts for the task built last into its unit
+               before it was raised; reworked lines for the batch size of the task commit they rework.
+               A size's ratios need `minimum` tasks (batch shares `minimum` batches). Smaller is
+               proposed when the current size is worse than one task at a time (a share 0.1 lower, or
+               findings or reworked lines per task 25% and 0.5 higher); larger after 10 batches at the
+               current size, none worse.
 
 The rework window is `retro.reworkDays` in .claude/review/project.json (default 14).
 """
@@ -78,7 +96,19 @@ RECORDS = ("docs/", ".agents/", ".claude/review/")  # rework counts code, not th
 
 # The data points a signal needs before its ratios mean anything.
 MINIMUM = {"findings": 10, "kinds": 5, "assumptions": 3, "tasks": 3, "flakes": 3, "rework": 1, "flow": 1,
-           "coverage": 1, "cost": 2}
+           "coverage": 1, "cost": 2, "gates": 6, "quality": 3}
+# Gate time: the full gate is growing when the median of its later half of passing runs is this many
+# times the median of its earlier half.
+GATE_GROWTH = 1.25
+# First-time quality: a batch size is worse than one task at a time when a share (tasks verified first
+# time, batch gates passing first time) drops by more than SHARE_DROP, or a count per task (confirmed
+# findings, reworked lines) rises by more than PER_TASK_RISE of the baseline and by at least PER_TASK_MIN.
+SHARE_DROP = 0.1
+PER_TASK_RISE = 0.25
+PER_TASK_MIN = 0.5
+# Batches at the current size, all healthy, before retro may propose a larger one (decision
+# 2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md).
+GROW_AFTER = 10
 
 ABOUT = {
     "findings": ("Findings funnel per lens", "review history and ledger",
@@ -94,6 +124,12 @@ ABOUT = {
     "coverage": ("Review coverage", "review ledger, units", "Where the risk is now"),
     "cost": ("Cost per run, fixed finding and built task", "runs log, review history, tasks",
              "What a change costs"),
+    "gates": ("Gate time", "runs log (gate runs)",
+              "A full gate that keeps getting slower (its later runs' median 25% above its earlier ones'): run "
+              "only the affected checks while building, make the gate itself faster"),
+    "quality": ("First-time quality per batch size", "runs log (gate runs), review history, tasks, git",
+                "Smaller batches as soon as first-time quality drops below one task at a time; larger ones "
+                "only after 10 healthy batches at the current size"),
 }
 
 
@@ -342,6 +378,169 @@ def cost(runs: list[dict], history: list[dict], built_at: list[int], since: int 
     return judged("cost", len(kept), "no loop run logged yet (.claude/review/runs.jsonl)", review=review_side,
                   build=build_side, weeks=weeks(events, ("reviewAgents", "reviewMinutes", "fixed", "buildAgents",
                                                          "buildMinutes", "built")))
+
+
+# ---------------------------------------------------------------- gates: time and first-time quality
+
+def _seconds(g: dict) -> float | None:
+    s = g.get("seconds")
+    return float(s) if isinstance(s, (int, float)) and not isinstance(s, bool) and s >= 0 else None
+
+
+def _started(g: dict) -> int | None:
+    s = g.get("started")
+    return s if isinstance(s, int) and not isinstance(s, bool) else None
+
+
+def _gate_tasks(g: dict) -> list[str]:
+    ts = g.get("tasks")
+    return list(dict.fromkeys(t for t in ts if isinstance(t, str) and t)) if isinstance(ts, list) else []
+
+
+def _median(values: list[float]) -> float | None:
+    return round(statistics.median(values), 1) if values else None
+
+
+def gate_time(gates: list[dict], since: int = 0) -> dict:
+    """`gates`: the gate runs of the runs log ({started, seconds, passed, scope, ...}, `review.gates()`).
+    Timed are the full gate's passing runs: a failing one stops early and would read as fast."""
+    kept = sorted((g for g in gates if (_started(g) or 0) >= since and _started(g) is not None
+                   and _seconds(g) is not None), key=lambda g: g["started"])
+    full = [g for g in kept if (g.get("scope") or "full") == "full"]
+    passed = [g for g in full if g.get("passed") is True]
+    secs = [_seconds(g) or 0.0 for g in passed]
+    n = len(secs)
+    enough = n >= MINIMUM["gates"]
+    half = n // 2
+    first = _median(secs[:half]) if enough else None
+    last = _median(secs[-half:]) if enough else None
+    change = ratio(last or 0, first or 0, enough)
+    growing = change is not None and change >= GATE_GROWTH
+    by_week: dict[str, list[float]] = {}
+    for g, s in zip(passed, secs):
+        by_week.setdefault(week(g["started"]), []).append(s)
+    rows = weeks([(g["started"], {"runs": 1}) for g in passed], ("runs",))
+    for r in rows:
+        r["median"] = _median(by_week.get(r["week"], []))
+    affected = [_seconds(g) or 0.0 for g in kept if g.get("scope") == "affected" and g.get("passed") is True]
+    advice = (f"the full gate's median grew from {first} s to {last} s (x{change}): run only the affected checks "
+              "while building, and make the gate faster" if growing else "")
+    none = ("no gate run logged yet (`discipline tasks built` and `discipline build commit` log them)" if not full
+            else f"none of the {len(full)} full gate runs logged passed")
+    return judged("gates", n, none, runs=len(full), passed=n, failed=len(full) - n, median=_median(secs),
+                  firstMedian=first, lastMedian=last, change=change, growing=growing, advice=advice,
+                  affected={"n": len(affected), "median": _median(affected)}, weeks=rows)
+
+
+def _worse(row: dict, base: dict) -> list[str]:
+    """How a batch size's first-time quality is worse than one task at a time ([] when it isn't, or
+    when either has too little data to say)."""
+    out = []
+    for key, what in (("firstTimeShare", "tasks verified first time"),
+                      ("batchFirstTimeShare", "batch gates passing first time")):
+        a, b = row.get(key), base.get(key)
+        if a is not None and b is not None and a < b - SHARE_DROP:
+            out.append(f"{what} {a} against {b}")
+    for key, what in (("findingsPerTask", "confirmed findings per task"), ("reworkPerTask", "reworked lines per task")):
+        a, b = row.get(key), base.get(key)
+        if a is not None and b is not None and a > b * (1 + PER_TASK_RISE) and a - b >= PER_TASK_MIN:
+            out.append(f"{what} {a} against {b}")
+    return out
+
+
+def advise(rows: list[dict], current: int | None) -> dict:
+    """What retro may propose for the batch size, from the rows of `quality`: smaller when the current
+    size is worse than one task at a time; larger after GROW_AFTER batches at the current size, with the
+    data to compare and nothing worse; otherwise nothing, saying how far it is."""
+    by = {r["size"]: r for r in rows}
+    row = by.get(current) if current else None
+    if not row:
+        return {"current": current, "propose": None, "why": "no batch committed through the gate yet"}
+    base = by.get(1)
+    reasons = _worse(row, base) if current > 1 and base else []
+    if reasons:
+        return {"current": current, "propose": "smaller",
+                "why": f"at {current} tasks per batch, " + "; ".join(reasons) + " at one task at a time"}
+    compared = row["firstTimeShare"] is not None and (current == 1 or (base is not None and base["firstTimeShare"] is not None))
+    if row["batches"] >= GROW_AFTER and compared:
+        return {"current": current, "propose": "larger",
+                "why": f"{row['batches']} batches of {current} task{'s' if current > 1 else ''}, first-time quality "
+                       "no worse than one task at a time"}
+    if not compared:
+        return {"current": current, "propose": None, "why": "too few tasks to compare with one task at a time"}
+    return {"current": current, "propose": None,
+            "why": f"{row['batches']} of {GROW_AFTER} batches at this size, none worse than one task at a time"}
+
+
+def quality(gates: list[dict], task_rows: list[dict], history: list[dict], rework_events: list[dict],
+            since: int = 0) -> dict:
+    """First-time quality per batch size. `gates`: the gate runs; `task_rows`: {id, built: ms, units};
+    `rework_events`: `rework_events()`. A task counts once its verification ran the gate (`step: verify`):
+    verified first time when its first verification passed. Its batch is the latest commit gate
+    (`step: commit`) that named it, its size the number of tasks that gate named (1 without one). A batch
+    gate passes first time when the first commit gate of that set of tasks passed. A confirmed finding
+    (fixed, or rejected by the fixer) counts for the task built last into its unit before it was raised;
+    reworked lines for the batch size of the task commit they rework."""
+    verify: dict[str, list[dict]] = {}
+    commits: list[tuple[tuple[str, ...], dict]] = []
+    for g in sorted(gates, key=lambda g: _started(g) or 0):
+        if _started(g) is None or g["started"] < since:
+            continue
+        ts = _gate_tasks(g)
+        if g.get("step") == "verify":
+            for t in ts:
+                verify.setdefault(t, []).append(g)
+        elif g.get("step") == "commit" and ts:
+            commits.append((tuple(sorted(ts)), g))
+    size_of: dict[str, int] = {}
+    first_gate: dict[tuple[str, ...], bool] = {}
+    order: list[tuple[str, ...]] = []
+    for key, g in commits:
+        if key not in first_gate:
+            first_gate[key] = g.get("passed") is True
+            order.append(key)
+        for t in key:
+            size_of[t] = len(key)
+    first_time = {t: rows[0].get("passed") is True for t, rows in verify.items()}
+
+    built = sorted((r.get("built") or 0, r["id"], set(r.get("units") or [])) for r in task_rows if r.get("built"))
+    found = dict.fromkeys(first_time, 0)
+    for f in outcomes(history):
+        if category(f) not in ("fixed", "rejected"):
+            continue
+        at = f.get("raisedAt") or f.get("at") or 0
+        owner = None
+        for b, tid, units in built:
+            if b > at:
+                break
+            if f.get("unit") in units:
+                owner = tid
+        if owner in found:
+            found[owner] += 1
+
+    reworked: dict[int, int] = {}
+    for e in rework_events:
+        named = [t.strip() for t in str(e.get("task") or "").split(",") if t.strip()]
+        mine = [t for t in named if t in first_time]
+        if mine:
+            size = size_of.get(mine[0], len(named))
+            reworked[size] = reworked.get(size, 0) + (e.get("lines") or 0)
+
+    rows = []
+    for s in sorted({size_of.get(t, 1) for t in first_time} | {len(k) for k in first_gate}):
+        mine = [t for t in first_time if size_of.get(t, 1) == s]
+        batches = [k for k in first_gate if len(k) == s]
+        enough = len(mine) >= MINIMUM["quality"]
+        ok, confirmed, ok_batches, lines = (sum(first_time[t] for t in mine), sum(found[t] for t in mine),
+                                            sum(first_gate[k] for k in batches), reworked.get(s, 0))
+        rows.append({"size": s, "tasks": len(mine), "firstTime": ok, "firstTimeShare": ratio(ok, len(mine), enough),
+                     "findings": confirmed, "findingsPerTask": ratio(confirmed, len(mine), enough),
+                     "batches": len(batches), "batchesFirstTime": ok_batches,
+                     "batchFirstTimeShare": ratio(ok_batches, len(batches), len(batches) >= MINIMUM["quality"]),
+                     "reworkLines": lines, "reworkPerTask": ratio(lines, len(mine), enough)})
+    current = len(order[-1]) if order else None
+    return judged("quality", len(first_time), "no task verified through the gate since gate runs were logged",
+                  sizes=rows, batch=advise(rows, current))
 
 
 # ---------------------------------------------------------------- flow and coverage
@@ -631,16 +830,20 @@ def retro(since: str | None = None, now: int | None = None) -> dict:
                   "built": stamp_ms(t.built) if t.status == "built" else 0, "units": t.units} for t in all_tasks]
     window = rework_days(_project())
     commits = log(root)
+    gates = review.gates()
+    reworked = rework_events(root, window, since_ms, commits)
     signals = {
         "findings": findings(history, ledger, lenses, since_ms),
         "kinds": kinds(history, since_ms),
         "assumptions": assumptions_signal(assumption_items(root), now, since_ms),
         "tasks": tasks_signal(runs, {t.id: t.status for t in all_tasks}, since_ms),
         "flakes": flakes(runs, since_ms),
-        "rework": rework(rework_events(root, window, since_ms, commits), sum(1 for c in commits if c["tasks"] and c["at"] >= since_ms), window),
+        "rework": rework(reworked, sum(1 for c in commits if c["tasks"] and c["at"] >= since_ms), window),
         "flow": flow(task_rows, ledger, lenses_of, since_ms),
         "coverage": coverage(coverage_pairs(), now),
         "cost": cost(runs, history, [r["built"] for r in task_rows if r["built"]], since_ms),
+        "gates": gate_time(gates, since_ms),
+        "quality": quality(gates, task_rows, history, reworked, since_ms),
     }
     return {"version": VERSION, "generated": now, "since": since, "reworkDays": window, "signals": signals}
 
@@ -656,7 +859,7 @@ def _table(head: list[str], rows: list[list]) -> list[str]:
 
 
 def _trend(rows: list[dict], key: str) -> str:
-    return ", ".join(f"{r['week']}: {r[key]}" for r in rows[-8:])
+    return ", ".join(f"{r['week']}: {_fmt(r.get(key))}" for r in rows[-8:])  # no value is '–', never 'None'
 
 
 def markdown(data: dict) -> str:
@@ -734,6 +937,23 @@ def _section(name: str, sig: dict, data: dict) -> list[str]:
                 f"{_fmt(r['agentsPerFixed'])} agents and {_fmt(r['minutesPerFixed'])} minutes.",
                 f"Build: {b['runs']} runs, {_fmt(b['agents'])} agents, {b['minutes']} minutes, {b['built']} tasks built; "
                 f"per built task {_fmt(b['agentsPerTask'])} agents and {_fmt(b['minutesPerTask'])} minutes."]
+    if name == "gates":
+        lines = [f"Full gate runs: {sig['runs']}, {sig['passed']} passed, {sig['failed']} failed. Median of the passing "
+                 f"runs: {_fmt(sig['median'])} s; earlier half {_fmt(sig['firstMedian'])} s, later half "
+                 f"{_fmt(sig['lastMedian'])} s (x{_fmt(sig['change'])})."]
+        if sig["affected"]["n"]:
+            lines += [f"Affected-only runs passing: {sig['affected']['n']}, median {_fmt(sig['affected']['median'])} s."]
+        lines += [f"Act: {sig['advice']}." if sig["growing"] else "Not growing: nothing to act on."]
+        return lines + [f"Median seconds per week: {_trend(sig['weeks'], 'median')}."]
+    if name == "quality":
+        lines = _table(["Tasks per batch", "Tasks", "Verified first time", "Share", "Confirmed findings per task",
+                        "Batches", "Batch gates passing first time", "Share", "Reworked lines per task"],
+                       [[r["size"], r["tasks"], r["firstTime"], r["firstTimeShare"], r["findingsPerTask"], r["batches"],
+                         r["batchesFirstTime"], r["batchFirstTimeShare"], r["reworkPerTask"]] for r in sig["sizes"]])
+        b = sig["batch"]
+        verdict = {"smaller": "Act: propose a smaller batch", "larger": "Act: a larger batch may be proposed",
+                   None: "No change to the batch size"}[b["propose"]]
+        return lines + ["", f"Tasks per batch now: {_fmt(b['current'])}. {verdict}: {b['why']}."]
     return []
 
 

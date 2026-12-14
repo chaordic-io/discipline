@@ -435,6 +435,22 @@ class RetroSkillTest(unittest.TestCase):
         for key in ("refutedShare", "silent", "repeated", "changedShare", "openDays", "repairRate", "failing"):
             self.assertIn(key, retro_help, key)
 
+    def test_it_proposes_no_setting_the_code_does_not_read(self) -> None:
+        # E10, "claims match the code": until the build loop reads a batch size (gate-speed/05) or an
+        # affected-checks gate (gate-speed/04), the retro proposes neither; once one is built, name it here.
+        text = " ".join(self.TEXT.split())
+        code = " ".join(p.read_text() for p in (PLUGIN / "src" / "discipline").glob("*.py"))
+        code += (PLUGIN / "workflows" / "build-loop.js").read_text() if (PLUGIN / "workflows" / "build-loop.js").exists() else ""
+        quality = re.search(r"^\s*\| `quality` \|.*$", self.TEXT, re.M).group(0)
+        gates = re.search(r"^\s*\| `gates` \|.*$", self.TEXT, re.M).group(0)
+        if "affectedGate" not in code:
+            self.assertNotIn("affectedGate", text)
+            self.assertIn("no affected-checks setting yet", gates)
+        if '"batch"' not in (PLUGIN / "src" / "discipline" / "build.py").read_text():  # where build settings are read
+            self.assertNotIn("build.batch", text)
+            self.assertIn("there is no batch-size setting", quality)
+            self.assertIn("propose no change from it", quality)
+
     def test_it_proposes_and_never_loosens_the_fixed_rules_or_sends_lessons(self) -> None:
         text = " ".join(self.TEXT.split())
         self.assertIn("docs/proposals/retro-<YYYY-MM-DD>.md", text)

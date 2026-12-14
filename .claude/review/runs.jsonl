@@ -7,3 +7,7 @@
 {"agents": null, "finished": 1796753542661, "flakes": [], "loop": "review", "repairs": null, "run": "review-2026-12-08T18:08:12.080Z", "started": 1796753292080, "units": ["cli", "method"]}
 {"agents": 9, "finished": 1797250280580, "flakes": [], "loop": "build", "repairs": 1, "run": "build-2026-12-14T12:00:34.014Z", "started": 1797249634014, "tasks": ["gate-speed/01"]}
 {"agents": 14, "finished": 1797251330249, "flakes": [], "loop": "review", "repairs": 1, "run": "review-2026-12-14T12:12:57.463Z", "started": 1797250377463, "units": ["review-loop", "records", "cli", "method"]}
+{"agents": 9, "finished": 1797252679761, "flakes": [], "loop": "build", "repairs": 1, "run": "build-2026-12-14T12:34:40.743Z", "started": 1797251680743, "tasks": ["gate-speed/02"]}
+{"kind": "gate", "passed": true, "scope": "full", "seconds": 90.6, "started": 1797252700159, "step": "verify", "tasks": ["gate-speed/02"], "tree": "721ff3ec265ee6df1d6e124261289256d0ca9a4a"}
+{"agents": 12, "finished": 1797253264954, "flakes": [], "loop": "review", "repairs": 0, "run": "review-2026-12-14T12:53:14.085Z", "started": 1797252794085, "units": ["review-loop", "records", "feedback", "method"]}
+{"kind": "gate", "passed": true, "scope": "full", "seconds": 89.2, "started": 1797253365187, "step": "commit", "tasks": ["gate-speed/02"], "tree": "e20f8253df951720ee0fa7c55e9e5e9c16286edb"}

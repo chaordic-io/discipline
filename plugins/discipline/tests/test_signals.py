@@ -484,8 +484,9 @@ class ReworkTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         data = json.loads(out.stdout)
         self.assertEqual((data["version"], data["since"], data["reworkDays"]), (1, None, 14))
+        # gates and quality were added by docs/proposals/gate-speed.md §3.1 (new keys, none renamed).
         self.assertEqual(list(data["signals"]), ["findings", "kinds", "assumptions", "tasks", "flakes", "rework", "flow",
-                                                 "coverage", "cost"])
+                                                 "coverage", "cost", "gates", "quality"])
         for name, sig in data["signals"].items():
             self.assertTrue({"title", "from", "action", "status", "note", "n", "minimum"} <= set(sig), name)
             if name != "coverage":
@@ -564,6 +565,211 @@ class FlowFromTheRepositoryTest(unittest.TestCase):
         self.assertIsNotNone(task["accepted"])
         self.assertEqual(task["waitDays"], 0.0)
         self.assertIsNone(task["built"])
+
+    def test_gate_runs_are_read_from_the_runs_log_beside_the_loop_runs(self):
+        """`tasks built` logs its gate run in runs.jsonl; retro reads it as a gate run, and the loop-run
+        signals (flakes, cost) don't count it as a run (docs/proposals/gate-speed.md §3.1)."""
+        r = self.repo
+        r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+        r.ok("tasks", "set", "invoicing/01", "ready")
+        r.commit("tasks")
+        r.ok("tasks", "start", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("src/billing/test_numbers.py", "def test(): pass\n")
+        r.ok("tasks", "built", "invoicing/01")
+        s = json.loads(r.ok("retro", "--json"))["signals"]
+        self.assertEqual((s["gates"]["runs"], s["gates"]["passed"], s["gates"]["status"]), (1, 1, "little"))
+        self.assertEqual((s["quality"]["n"], s["quality"]["sizes"][0]["size"], s["quality"]["sizes"][0]["firstTime"]),
+                         (1, 1, 1))
+        self.assertEqual((s["flakes"]["status"], s["cost"]["status"], s["tasks"]["runs"]), ("none", "none", 0))
+        md = r.ok("retro")
+        self.assertIn("## Gate time", md)
+        self.assertIn("## First-time quality per batch size", md)
+
+
+def gate(started, seconds=60.0, passed=True, scope="full", tasks=(), step="verify"):
+    return {"kind": "gate", "started": started, "seconds": seconds, "passed": passed, "scope": scope,
+            "tree": "t", "tasks": list(tasks), "step": step}
+
+
+class GateTimeTest(unittest.TestCase):
+    """The gate-time signal over fixture histories (docs/proposals/gate-speed.md §3.1, §5)."""
+
+    def test_no_gate_runs(self):
+        g = signals.gate_time([])
+        self.assertEqual((g["status"], g["runs"], g["median"], g["change"], g["growing"]), ("none", 0, None, None, False))
+        self.assertIn("no gate run logged yet", g["note"])
+        failing = signals.gate_time([gate(T0, 5, passed=False), gate(T0 + 1, 7, passed=False)])
+        self.assertEqual((failing["status"], failing["runs"], failing["failed"]), ("none", 2, 2))
+        self.assertIn("none of the 2 full gate runs logged passed", failing["note"])
+
+    def test_too_few_runs_to_say_whether_it_grows(self):
+        g = signals.gate_time([gate(T0 + i * DAY, s) for i, s in enumerate((40, 90, 60))])
+        self.assertEqual((g["status"], g["n"], g["minimum"]), ("little", 3, 6))
+        self.assertEqual(g["median"], 60.0)  # the median is a fact; the trend needs enough runs
+        self.assertEqual((g["firstMedian"], g["lastMedian"], g["change"], g["growing"], g["advice"]),
+                         (None, None, None, False, ""))
+
+    def test_a_growing_gate_says_when_to_act(self):
+        secs = (60, 62, 61, 80, 82, 90)
+        g = signals.gate_time([gate(T0 + i * 3 * DAY, s) for i, s in enumerate(secs)])
+        self.assertEqual((g["status"], g["firstMedian"], g["lastMedian"], g["change"], g["growing"]),
+                         ("ok", 61.0, 82.0, 1.34, True))
+        self.assertIn("grew from 61.0 s to 82.0 s", g["advice"])
+        self.assertEqual([(w["week"], w["runs"], w["median"]) for w in g["weeks"]],
+                         [("2026-W45", 3, 61.0), ("2026-W46", 2, 81.0), ("2026-W47", 1, 90.0)])
+
+    def test_a_week_without_a_passing_full_run_has_no_median(self):
+        # Regression: a gap week (quiet, or only failing runs) has no median, and the retro says '–', not 'None'.
+        gates = [gate(T0, 60), gate(T0 + 7 * DAY, 60), gate(T0 + 14 * DAY, 5, passed=False), gate(T0 + 21 * DAY, 70),
+                 gate(T0 + 28 * DAY, 70)]
+        g = signals.gate_time(gates)
+        self.assertEqual([w["median"] for w in g["weeks"]], [60.0, 60.0, None, 70.0, 70.0])
+        md = signals.markdown({"since": None, "signals": {"gates": g}})
+        self.assertIn("Median seconds per week: 2026-W45: 60.0, 2026-W46: 60.0, 2026-W47: –, 2026-W48: 70.0, "
+                      "2026-W49: 70.0.", md)
+        self.assertNotIn("None", md)
+
+    def test_a_steady_gate_is_not_growing(self):
+        g = signals.gate_time([gate(T0 + i * DAY, s) for i, s in enumerate((60, 70, 65, 66, 64, 71))])
+        self.assertEqual((g["change"], g["growing"], g["advice"]), (1.02, False, ""))
+
+    def test_failing_affected_malformed_and_earlier_runs(self):
+        gates = [gate(T0 - DAY, 500),  # before --since
+                 gate(T0, 1, passed=False),  # a failing run stops early: not timed
+                 gate(T0 + 1, 50), gate(T0 + 2, 10, scope="affected"), gate(T0 + 3, 12, scope="affected"),
+                 gate(T0 + 4, 30, scope="affected", passed=False),
+                 {"kind": "gate", "started": T0 + 5, "seconds": "slow", "passed": True},  # unreadable: left out
+                 {"kind": "gate", "seconds": 9, "passed": True},                         # no start: left out
+                 {"kind": "gate", "started": T0 + 6, "seconds": 70, "passed": True}]     # no scope: a full run
+        g = signals.gate_time(gates, since=T0)
+        self.assertEqual((g["runs"], g["passed"], g["failed"], g["median"]), (3, 2, 1, 60.0))
+        self.assertEqual(g["affected"], {"n": 2, "median": 11.0})
+
+
+class QualityTest(unittest.TestCase):
+    """First-time quality per batch size over fixture histories, with "too few to say"
+    (docs/proposals/gate-speed.md §3.1, §5; decision 2026-12-14-gate-speed-answers-...: 10 batches)."""
+
+    @staticmethod
+    def singles(n, start=0, fail_verify=(), fail_commit=()):
+        """n tasks built and committed one at a time: ids p/<start+i>."""
+        out, rows = [], []
+        for i in range(start, start + n):
+            tid, at = f"p/{i:02d}", T0 + i * DAY
+            if tid in fail_verify:
+                out.append(gate(at, tasks=[tid], passed=False))
+            out.append(gate(at + 1, tasks=[tid]))
+            if tid in fail_commit:
+                out.append(gate(at + 2, tasks=[tid], step="commit", passed=False))
+            out.append(gate(at + 3, tasks=[tid], step="commit"))
+            rows.append({"id": tid, "built": at + 1, "units": ["core"]})
+        return out, rows
+
+    def test_nothing_verified_through_the_gate(self):
+        q = signals.quality([], [], [], [])
+        self.assertEqual((q["status"], q["sizes"], q["batch"]["current"], q["batch"]["propose"]), ("none", [], None, None))
+        # Gate runs without tasks (a gate run by hand) say nothing about first-time quality.
+        self.assertEqual(signals.quality([gate(T0), gate(T0, step="")], [], [], [])["status"], "none")
+
+    def test_one_task_at_a_time(self):
+        gates, rows = self.singles(4, fail_verify=("p/01",), fail_commit=("p/02",))
+        history = [row("a", at=T0 + DAY + 5), row("b", "rejected", reason="fixer: out of scope", at=T0 + DAY + 6),
+                   row("c", "rejected", reason="not a bug", at=T0 + DAY + 7),  # refuted: not confirmed
+                   row("d", "question", at=T0 + DAY + 8), row("e", unit="api", at=T0 + DAY + 9)]
+        events = [{"task": "p/03", "lines": 4}, {"task": "p/99", "lines": 50}]  # p/99: never verified through a gate
+        q = signals.quality(gates, rows, history, events)
+        [one] = q["sizes"]
+        self.assertEqual({k: one[k] for k in one}, {
+            "size": 1, "tasks": 4, "firstTime": 3, "firstTimeShare": 0.75, "findings": 2, "findingsPerTask": 0.5,
+            "batches": 4, "batchesFirstTime": 3, "batchFirstTimeShare": 0.75, "reworkLines": 4, "reworkPerTask": 1.0})
+        self.assertEqual(q["status"], "ok")
+        self.assertEqual(q["batch"], {"current": 1, "propose": None,
+                                      "why": "4 of 10 batches at this size, none worse than one task at a time"})
+
+    def test_ten_healthy_batches_may_grow(self):
+        gates, rows = self.singles(10)
+        b = signals.quality(gates, rows, [], [])["batch"]
+        self.assertEqual((b["current"], b["propose"]), (1, "larger"))
+        self.assertIn("10 batches of 1 task,", b["why"])
+        gates, rows = self.singles(9)
+        self.assertIsNone(signals.quality(gates, rows, [], [])["batch"]["propose"])
+
+    def batch(self, ids, at, fail_verify=(), commit_passes=True):
+        out = []
+        for tid in ids:
+            if tid in fail_verify:
+                out.append(gate(at, tasks=[tid], passed=False))
+            out.append(gate(at + 1, tasks=[tid]))
+        if not commit_passes:
+            out.append(gate(at + 2, tasks=ids, step="commit", passed=False))
+        out.append(gate(at + 3, tasks=list(reversed(ids)), step="commit"))  # the same batch, in any order
+        return out, [{"id": t, "built": at + 1, "units": ["core"]} for t in ids]
+
+    def test_a_worse_batch_size_proposes_a_smaller_batch(self):
+        gates, rows = self.singles(4)
+        g2, r2 = self.batch(["p/10", "p/11", "p/12"], T0 + 20 * DAY, fail_verify=("p/10", "p/11"))
+        q = signals.quality(gates + g2, rows + r2, [], [{"task": "p/10,p/11,p/12", "lines": 9}])
+        three = q["sizes"][1]
+        self.assertEqual((three["size"], three["tasks"], three["firstTime"], three["firstTimeShare"], three["batches"],
+                          three["batchFirstTimeShare"], three["reworkLines"], three["reworkPerTask"]),
+                         (3, 3, 1, 0.33, 1, None, 9, 3.0))  # one batch: too few batches for a batch share
+        b = q["batch"]
+        self.assertEqual((b["current"], b["propose"]), (3, "smaller"))
+        self.assertIn("tasks verified first time 0.33 against 1.0", b["why"])
+        self.assertIn("reworked lines per task 3.0 against 0.0", b["why"])
+
+    def test_findings_per_task_count_for_the_task_built_last_into_the_unit(self):
+        gates, rows = self.singles(3)
+        g2, r2 = self.batch(["p/10", "p/11", "p/12"], T0 + 20 * DAY)
+        # Three findings after the batch was built, in core: p/12 (built last of the batch, by id order
+        # at the same time) takes them, so the batch's findings per task are 1.0 against 0.0.
+        history = [row(f"f{i}", at=T0 + 20 * DAY + 10 + i) for i in range(3)] + [row("old", at=T0 + DAY + 5)]
+        q = signals.quality(gates + g2, rows + r2, history, [])
+        one, three = q["sizes"]
+        self.assertEqual((one["findings"], three["findings"], three["findingsPerTask"]), (1, 3, 1.0))
+        self.assertEqual(q["batch"]["propose"], "smaller")
+        self.assertIn("confirmed findings per task 1.0 against 0.33", q["batch"]["why"])
+
+    def test_too_few_to_say(self):
+        gates, rows = self.singles(2)  # two single tasks: too few for a baseline
+        g2, r2 = self.batch(["p/10", "p/11"], T0 + 20 * DAY, fail_verify=("p/10", "p/11"), commit_passes=False)
+        q = signals.quality(gates + g2, rows + r2, [], [])
+        self.assertEqual(q["status"], "ok")  # four tasks in all
+        self.assertTrue(all(r["firstTimeShare"] is None for r in q["sizes"]))  # but no size has three
+        self.assertEqual(q["batch"], {"current": 2, "propose": None,
+                                      "why": "too few tasks to compare with one task at a time"})
+        little = signals.quality(*self.singles(2), [], [])
+        self.assertEqual((little["status"], little["minimum"]), ("little", 3))
+
+    def test_a_healthy_larger_batch_may_grow_after_ten_batches(self):
+        gates, rows = self.singles(3)
+        for b in range(10):
+            ids = [f"q/{b}{i}" for i in range(2)]
+            g2, r2 = self.batch(ids, T0 + (30 + b) * DAY)
+            gates, rows = gates + g2, rows + r2
+        b = signals.quality(gates, rows, [], [])["batch"]
+        self.assertEqual((b["current"], b["propose"]), (2, "larger"))
+        self.assertIn("10 batches of 2 tasks", b["why"])
+
+    def test_since_keeps_later_gate_runs(self):
+        gates, rows = self.singles(4)
+        self.assertEqual(signals.quality(gates, rows, [], [], since=T0 + 2 * DAY)["n"], 2)
+
+    def test_markdown_sections(self):
+        gates, rows = self.singles(4, fail_verify=("p/01",))
+        data = {"since": None, "signals": {
+            "gates": signals.gate_time([gate(T0 + i * 3 * DAY, s) for i, s in enumerate((60, 62, 61, 80, 82, 90))]),
+            "quality": signals.quality(gates, rows, [], [])}}
+        md = signals.markdown(data)
+        for line in ("## Gate time", "Full gate runs: 6, 6 passed, 0 failed. Median of the passing runs: 71.0 s; earlier "
+                     "half 61.0 s, later half 82.0 s (x1.34).", "Act: the full gate's median grew from 61.0 s to 82.0 s",
+                     "Median seconds per week: 2026-W45: 61.0, 2026-W46: 81.0, 2026-W47: 90.0.",
+                     "## First-time quality per batch size", "| 1 | 4 | 3 | 0.75 | 0.0 | 4 | 4 | 1.0 | 0.0 |",
+                     "Tasks per batch now: 1. No change to the batch size: 4 of 10 batches"):
+            self.assertIn(line, md)
+        quiet = signals.markdown({"since": None, "signals": {"gates": signals.gate_time([gate(T0 + i, 60) for i in range(6)])}})
+        self.assertIn("Not growing: nothing to act on.", quiet)
 
 
 if __name__ == "__main__":

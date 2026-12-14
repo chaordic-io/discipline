@@ -3,8 +3,9 @@
     discipline report [--since YYYY-MM-DD] [--out PATH]
 
 The same data as `discipline retro --json` (`signals.retro`), drawn with CSS and inline SVG written by
-the standard library: bar and line charts over weeks, the findings funnel, and a units x lenses coverage
-grid (docs/proposals/feedback-loop.md §3). No JavaScript, no external URL, nothing fetched: the file
+the standard library: bar and line charts over weeks, the findings funnel, a units x lenses coverage
+grid (docs/proposals/feedback-loop.md §3), the full gate's time as a trend and first-time quality by
+batch size (docs/proposals/gate-speed.md §3.1). No JavaScript, no external URL, nothing fetched: the file
 reads offline and can be attached to a pull request. Each section has a title, its charts, one line on
 what it is computed from and one on the action it points at, and says so when there is no data.
 Printable, legible in light and dark (prefers-color-scheme), and every chart has an SVG title with the
@@ -180,12 +181,22 @@ def lines(ids: Ids, title: str, weeks: list[dict], keys: list[str], names: list[
             x, _ = xy(i, 0)
             out.append(f'<text x="{x}" y="{height - 8}" text-anchor="middle">{esc(w["week"])}</text>')
     for s, (k, name) in enumerate(zip(keys, names)):
-        pts = [xy(i, w.get(k) or 0) for i, w in enumerate(weeks)]
-        if len(pts) > 1:
-            out.append(f'<polyline class="l{s % 6}" points="{" ".join(f"{x},{y}" for x, y in pts)}"/>')
-        for (x, y), w in zip(pts, weeks):
-            out.append(f'<circle class="s{s % 6}" cx="{x}" cy="{y}" r="3"><title>{esc(w["week"])}: {esc(name)} '
-                       f'{num(w.get(k))}</title></circle>')
+        # A week without a value (None: the gate's median of a week with no passing run) is no point at
+        # all, and the line breaks there: drawn at 0 it would read as a week that cost nothing.
+        pts = [xy(i, w[k]) if w.get(k) is not None else None for i, w in enumerate(weeks)]
+        runs: list[list[tuple[float, float]]] = [[]]
+        for p in pts:
+            if p is None:
+                runs.append([])
+            else:
+                runs[-1].append(p)
+        for seg in runs:
+            if len(seg) > 1:
+                out.append(f'<polyline class="l{s % 6}" points="{" ".join(f"{x},{y}" for x, y in seg)}"/>')
+        for p, w in zip(pts, weeks):
+            if p is not None:
+                out.append(f'<circle class="s{s % 6}" cx="{p[0]}" cy="{p[1]}" r="3"><title>{esc(w["week"])}: '
+                           f'{esc(name)} {num(w.get(k))}</title></circle>')
     out.append("</svg>")
     head = "".join(f"<th>{esc(n)}</th>" for n in names)
     body = "".join(f"<tr><td>{esc(w['week'])}</td>" + "".join(f"<td>{num(w.get(k))}</td>" for k in keys) + "</tr>"
@@ -342,6 +353,46 @@ def body(name: str, sig: dict, ids: Ids, pairs: list[dict] | None, now: int) -> 
                 lines(ids, "Agents, findings fixed and tasks built per week", sig["weeks"],
                       ["reviewAgents", "buildAgents", "fixed", "built"],
                       ["review agents", "build agents", "findings fixed", "tasks built"])]
+    if name == "gates":
+        a = sig["affected"]
+        out = [_p(f"Full gate runs: {num(sig['runs'])}, {num(sig['passed'])} passed, {num(sig['failed'])} failed. Median "
+                  f"of the passing runs: {num(sig['median'])} s; earlier half {num(sig['firstMedian'])} s, later half "
+                  f"{num(sig['lastMedian'])} s (x{num(sig['change'])})."
+                  + (f" Affected-only runs passing: {num(a['n'])}, median {num(a['median'])} s." if a["n"] else "")),
+               _p(f"Act: {esc(sig['advice'])}." if sig["growing"] else "Not growing: nothing to act on.")]
+        return out + ["<h3>The full gate's time over weeks</h3>",
+                      lines(ids, "Median seconds of the passing full gate per week", sig["weeks"], ["median"],
+                            ["median seconds"]),
+                      lines(ids, "Passing full gate runs per week", sig["weeks"], ["runs"], ["passing runs"])]
+    if name == "quality":
+        rows = sig["sizes"]
+        label = lambda s: f"{s} task{'' if s == 1 else 's'} per batch"  # noqa: E731
+        b = sig["batch"]
+        verdict = {"smaller": "Act: propose a smaller batch", "larger": "Act: a larger batch may be proposed",
+                   None: "No change to the batch size"}.get(b["propose"], "No change to the batch size")
+        out = [_p(f"Tasks per batch now: {num(b['current'])}. {verdict}: {esc(b['why'])}.")]
+        shares = [(label(r["size"]), [r["firstTimeShare"]]) for r in rows if r["firstTimeShare"] is not None]
+        batch_shares = [(label(r["size"]), [r["batchFirstTimeShare"]]) for r in rows if r["batchFirstTimeShare"] is not None]
+        per_task = [(label(r["size"]), [r["findingsPerTask"], r["reworkPerTask"]]) for r in rows
+                    if r["findingsPerTask"] is not None]
+        if shares:
+            out += ["<h3>Share of tasks verified first time, by batch size</h3>",
+                    bars(ids, "Tasks verified first time, by batch size", shares, ["share"], scale=1.0)]
+        if batch_shares:
+            out += ["<h3>Share of batch gates passing first time, by batch size</h3>",
+                    bars(ids, "Batch gates passing first time, by batch size", batch_shares, ["share"], scale=1.0)]
+        if per_task:
+            out += ["<h3>Confirmed findings and reworked lines per task, by batch size</h3>",
+                    bars(ids, "Confirmed findings and reworked lines per task, by batch size", per_task,
+                         ["findings per task", "reworked lines per task"])]
+        head = "".join(f"<th>{esc(h)}</th>" for h in ("Tasks per batch", "Tasks", "Verified first time",
+                                                         "Confirmed findings", "Batches", "Batch gates first time",
+                                                         "Reworked lines"))
+        cells = "".join(f"<tr><td>{num(r['size'])}</td><td>{num(r['tasks'])}</td><td>{num(r['firstTime'])}</td>"
+                        f"<td>{num(r['findings'])}</td><td>{num(r['batches'])}</td><td>{num(r['batchesFirstTime'])}</td>"
+                        f"<td>{num(r['reworkLines'])}</td></tr>" for r in rows)
+        return out + [f'<table><caption class="meta">First-time quality by batch size: the counts</caption>'
+                      f"<tr>{head}</tr>{cells}</table>"]
     return []
 
 

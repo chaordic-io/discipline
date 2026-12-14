@@ -33,7 +33,10 @@ docs/AGENTS.md, docs/Inbox.md, docs/templates/, docs/views/ are not ours. Git id
 <!-- The step being worked on now and the files it touches: written before the step starts, set back to
 "nothing" when it is done. A session that finds a step here knows the last one stopped in the middle
 of it, and checks those files for half-done edits before going on. -->
-- nothing
+- gate-speed/02 built and verified by hand after build run wf_fd627048-f45 stopped (a test pins the retro
+  skill's signal table; rows added). Owns of 02-13 widened with README.md and plugins/discipline/skills/.
+  Reviewed (wf_60b40c95-a9a: 3 fixed, 1 assumed); `build commit gate-speed/02 --reviewed` running; then
+  rerun /discipline:build-loop (maxTasks 11) for 03-13.
 
 ## Goal of this branch
 

@@ -30,6 +30,8 @@ are built as its tasks, like any other proposal's.
    | `flow` | review waiting much longer than build | run the review loop more often (`.agents/WORKING.md`) |
    | `coverage` | old `stale` or `never` pairs | a review run on those units (say so; it needs no proposal) |
    | `cost` | agents or minutes per fixed finding rising | the lenses that cost the most for what they find |
+   | `gates` | `growing` true (the later runs' median at least 1.25x the earlier runs') | make the gate faster (parallel tests, caching, a slow check made cheaper) in the gate's own files; a narrower check while building only as a change to the project's own gate (the plugin has no affected-checks setting yet) |
+   | `quality` | `batch.propose` is `smaller` or `larger` | nothing yet: there is no batch-size setting to change (the build loop commits one task at a time), so report the signal and its `batch.why` under "Current state" and propose no change from it |
 
 3. **Look at the records behind each one** before proposing anything: the findings themselves
    (`discipline review show <unit>`, `discipline review evidence --since <date>`,

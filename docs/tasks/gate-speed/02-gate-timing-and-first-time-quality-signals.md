@@ -1,13 +1,19 @@
 ---
 title: Gate timing and first-time-quality signals
 proposal: docs/proposals/gate-speed.md
-status: ready                # draft | ready | building | built | blocked | dropped
-owns: [plugins/discipline/src/discipline/tasks.py, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/review.py, plugins/discipline/src/discipline/signals.py, plugins/discipline/src/discipline/report.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/tests/test_signals.py, plugins/discipline/tests/test_report.py, plugins/discipline/tests/test_tasks.py, plugins/discipline/tests/test_build.py, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
+status: built                # draft | ready | building | built | blocked | dropped
+owns: [plugins/discipline/skills/, README.md, plugins/discipline/src/discipline/tasks.py, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/review.py, plugins/discipline/src/discipline/signals.py, plugins/discipline/src/discipline/report.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/tests/test_signals.py, plugins/discipline/tests/test_report.py, plugins/discipline/tests/test_tasks.py, plugins/discipline/tests/test_build.py, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
 depends-on: []               # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: []                     # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_signals.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-14T12:34:59.123Z'
+base: 0593c3a4f3217c06d9db5844adfa3b09349c45ad
+built: '2026-12-14T12:53:10.752Z'
+built-tree: 721ff3ec265ee6df1d6e124261289256d0ca9a4a
+units: [feedback, method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -38,3 +44,15 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+- Every gate run is its own `runs.jsonl` line (`kind: gate`, plus `tasks` and `step`), never folded into
+  the loop run's line (decision docs/decisions/2026-12-14-gate-runs-get-their-own-line-in-the-runs-log.md);
+  `review.runs()` skips them, `review.gates()` reads them.
+- `build commit` re-reads the new files after its gate (the gate may have started the runs log) and
+  says "nothing to commit" when the gate's own line is the only change.
+- Assumptions (listed by the workflow in docs/assumptions/gate-speed.md): gate time needs 6 passing full
+  runs and grows at a later-half/earlier-half median ratio of 1.25; first-time quality's "worse" is a share
+  0.1 lower or a per-task count 25% and 0.5 higher; a batch's size is the number of tasks its commit gate
+  named; confirmed findings go to the task built last into the unit before they were raised.
+- Outside the task's paths and still needed: `plugins/discipline/skills/retro/SKILL.md` needs rows for
+  `gates` and `quality` in its signal table (`tests/test_plugin.py` checks the table against
+  `discipline retro --help`).

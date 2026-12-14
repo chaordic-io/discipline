@@ -28,4 +28,53 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Nothing at all, as for the text output
   - [ ] Other:
 
+- [ ] **A4. Where does a gate run go in runs.jsonl during a build loop?** — built (task gate-speed/02 · plugins/discipline/src/discipline/tasks.py run_gate/record_gate; review.py runs()/gates(); docs/SPEC.md §6.1)
+  The brief says "in the current loop run's line or as its own line outside a loop", but the loop's line is written only at the end, after every gate ran, and the CLI can't tell whether a loop is running. Recorded as a technical decision.
+  - [x] Always its own line (kind: gate), tied to a batch by tasks/step and to a loop run by time _(recommended, built)_
+  - [ ] Folded into the loop run's line when the build loop logs its run at the end (needs a local file holding pending gate runs, lost if the loop dies)
+  - [ ] A separate gates.jsonl
+  - [ ] Other:
+
+- [ ] **A5. What else does a gate line carry beyond the brief's fields?** — built (task gate-speed/02 · plugins/discipline/src/discipline/tasks.py gate_row)
+  Needed to compute first-time quality per batch size and batch gates passing first time.
+  - [x] tasks (one task when verifying, the batch when committing) and step (verify | commit) _(recommended, built)_
+  - [ ] Only the brief's fields: batch sizes would then have to be inferred from git trailers
+  - [ ] Other:
+
+- [ ] **A6. When is the gate time growing, and how much data does it need?** — built (task gate-speed/02 · plugins/discipline/src/discipline/signals.py MINIMUM['gates'], GATE_GROWTH)
+  Only passing runs are timed, because a failing run stops early and would read as fast.
+  - [x] 6 passing full runs; growing when the later half's median is 1.25x the earlier half's or more _(recommended, built)_
+  - [ ] A linear trend over weeks
+  - [ ] A different ratio or minimum
+  - [ ] Other:
+
+- [ ] **A7. When is a batch size worse than one task at a time?** — built (task gate-speed/02 · plugins/discipline/src/discipline/signals.py SHARE_DROP, PER_TASK_RISE, PER_TASK_MIN, _worse)
+  This decides when retro proposes a smaller batch. A size needs 3 tasks before its ratios show (batch shares need 3 batches).
+  - [x] A share (verified first time, batch gate first time) more than 0.1 lower, or findings or reworked lines per task more than 25% and at least 0.5 higher _(recommended, built)_
+  - [ ] Any drop at all
+  - [ ] Stricter or looser thresholds
+  - [ ] Other:
+
+- [ ] **A8. Which task does a confirmed finding count against, and what counts as confirmed?** — built (task gate-speed/02 · plugins/discipline/src/discipline/signals.py quality)
+  History rows don't name the task that caused a finding.
+  - [x] The task built last into the finding's unit before it was raised; confirmed means fixed, or rejected by the fixer _(recommended, built)_
+  - [ ] Only findings within a time window after the task was built
+  - [ ] Only fixed findings
+  - [ ] Other:
+
+- [ ] **A9. What is a task's batch size, and may retro propose a larger batch at size 1?** — built (task gate-speed/02 · plugins/discipline/src/discipline/signals.py quality/advise)
+  Tasks committed by a person have no commit gate and count as size 1, but add no batches, so they never lead to a 'larger' proposal.
+  - [x] The number of tasks named by the latest commit gate that named it (1 without one); at size 1, larger is proposed after 10 healthy single-task batches _(recommended, built)_
+  - [ ] Read the size from build.batch (not built yet, step 5)
+  - [ ] Never propose larger at size 1
+  - [ ] Other:
+
+- [ ] **A10. E10: the retro skill's new `quality` row asks for a batch-size change, but names no file to change, step 4 doesn't allow one, and no `build.batch` setting exists yet** — built (plugins/discipline/skills/retro/SKILL.md:34)
+  Review (ai): Until gate-speed/05 (build.batch) and gate-speed/04 (affectedGate) are built, what should /discipline:retro do with the `quality` signal's batch proposal and the `gates` signal's affected-checks advice? The spec has the signals propose them, but no setting exists to change yet.
+  - [x] The retro reports the quality signal under Current state and proposes no batch change. For gates it proposes only making the gate faster, plus narrower checks as a change to the project's own gate. Name build.batch and affectedGate once they exist (built) _(recommended, built)_
+  - [ ] Keep the old rows, which point at settings that don't exist
+  - [ ] Hide the quality/gates rows from the retro skill until tasks 04/05 land
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/skills/retro/SKILL.md", "lens": "ai", "title": "E10: the retro skill's new `quality` row asks for a batch-size change, but names no file to change, step 4 doesn't allow one, and no `build.batch` setting exists yet", "unit": "method"} -->
+
 ## Settled

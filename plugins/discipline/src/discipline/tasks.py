@@ -11,7 +11,8 @@
                                       mark a task built, after checking it: its acceptance tests exist
                                       and changed, code didn't change without a test (unless waived,
                                       with the reason), and the project's gate passes; records the
-                                      units it changed, which the review loop then reviews
+                                      units it changed, which the review loop then reviews; every gate
+                                      run is timed and logged in .claude/review/runs.jsonl
     discipline tasks set ID STATUS [--reason R]
                                       draft | ready | blocked (with the reason) | dropped
 
@@ -43,6 +44,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -623,12 +625,49 @@ def gate_command() -> str:
     return str(project().get("gate") or "").strip().strip("`").strip()
 
 
-def run_gate() -> tuple[bool, str]:
-    """Run the gate in the repository: (passed, the last lines of its output)."""
+GATE_SCOPES = ("full", "affected")
+GATE_STEPS = ("verify", "commit")
+
+
+def gate_row(started: int, seconds: float, passed: bool, scope: str = "full", tree: str = "",
+             for_tasks: list[str] | tuple[str, ...] = (), step: str = "") -> dict:
+    """One gate run, as the runs log keeps it: {kind: "gate", started (ms), seconds (one decimal), passed,
+    scope (full | affected), tree (the working tree it ran on, "" when unknown), tasks (what it verified
+    or committed: one task when verifying, the batch when committing), step (verify | commit | "")}."""
+    if scope not in GATE_SCOPES:
+        raise ValueError(f"scope must be one of {', '.join(GATE_SCOPES)}, not {scope!r}")
+    if step and step not in GATE_STEPS:
+        raise ValueError(f"step must be one of {', '.join(GATE_STEPS)}, not {step!r}")
+    return {"kind": review.GATE_KIND, "started": int(started), "seconds": round(max(0.0, float(seconds)), 1),
+            "passed": bool(passed), "scope": scope, "tree": tree or "", "tasks": list(for_tasks), "step": step}
+
+
+def record_gate(row: dict) -> None:
+    """Append a gate run to the runs log, as its own line: the log stays append-only, and two branches'
+    lines merge with git's union driver. Writing it never decides the gate: a log that can't be written
+    loses the timing, not the result."""
+    try:
+        review.append_jsonl(review.RUNS, [row])
+    except OSError:
+        pass
+
+
+def run_gate(scope: str = "full", for_tasks: list[str] | tuple[str, ...] = (), step: str = "",
+             tree: str = "") -> tuple[bool, str]:
+    """Run the gate in the repository: (passed, the last lines of its output). Each run is timed and
+    logged in the runs log (`gate_row`); `tree` is the working tree it runs on, snapshotted here before
+    the run when the caller hasn't (what the gate itself writes is not what it judged)."""
     command = gate_command()
     if not command or command.startswith("<"):
         raise TaskError("no gate command: set `gate` in .claude/review/project.json to the command that runs it")
+    if not tree:
+        try:
+            tree = review.snapshot_tree()
+        except (OSError, subprocess.CalledProcessError):
+            tree = ""
+    started, clock = review.now_ms(), time.monotonic()
     r = subprocess.run(command, shell=True, cwd=review.ROOT, capture_output=True, text=True)
+    record_gate(gate_row(started, time.monotonic() - clock, r.returncode == 0, scope, tree, for_tasks, step))
     tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-25:])
     return r.returncode == 0, tail
 
@@ -763,7 +802,7 @@ def built(tid: str, strict: bool = False, no_tests: str = "", gate: bool = True)
     if problems:
         raise TaskError(f"{tid} isn't built yet:\n- " + "\n- ".join(problems))
     if gate:
-        passed, tail = run_gate()
+        passed, tail = run_gate("full", [t.id], "verify", now)
         if not passed:
             raise TaskError(f"{tid} isn't built yet: the gate (`{gate_command()}`) fails:\n{tail}")
     fields = {"status": "built", "built": now_stamp(), "built-tree": now, "units": units}

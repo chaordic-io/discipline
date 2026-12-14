@@ -28,6 +28,8 @@ Build step 4 of docs/proposals/gate-speed.md (§3.3 affectedGate, §5, §Q-a).
   gains the key. `discipline check` validates the setting's type.
 - Tests: `{files}` with spaces and quotes, standard input, no changed files, deleted files, unset.
 
+- When this lands, update the retro skill's `gates`/`quality` rows (plugins/discipline/skills/retro/SKILL.md) to name `affectedGate` (assumption from review method#1, docs/assumptions/gate-speed.md).
+
 ## Tests
 
 <!-- How this task proves it works: the acceptance tests (named in `acceptance:`, which must exist and

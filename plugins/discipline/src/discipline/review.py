@@ -10,7 +10,10 @@ line, merged with git's union driver, so branches combine their reviews without 
                  as missing-test; rows without one read as `unknown`)
   trees.jsonl    {unit, tree, at}: the tree a fully current unit was marked at (the next diff base)
   runs.jsonl     one line per loop run: {run, loop (review | build), started, finished, agents, units or
-                 tasks, repairs, flakes}; written by `record` here and by `discipline build record`
+                 tasks, repairs, flakes}; written by `record` here and by `discipline build record`;
+                 and one line per gate run: {kind: "gate", started, seconds, passed, scope (full |
+                 affected), tree, tasks, step (verify | commit)}, written by `discipline tasks built`
+                 and `discipline build commit` (`runs()` reads the loop runs, `gates()` the gate runs)
   run.json       per-run snapshot taken by `plan` (unit hashes + git tree) for `diff`/`mark`; ignored
 
 Commands (all print to stdout; `show`, `diff`, `status` are read-only):
@@ -105,7 +108,8 @@ HISTORY = STATE / "history.jsonl"
 RUN = STATE / "run.json"
 INDEX = STATE / "snapshot.index"
 TREES = STATE / "trees.jsonl"    # {"unit", "tree", "at"}: the tree a fully current unit was marked at
-RUNS = STATE / "runs.jsonl"      # one line per loop run (review or build): what it cost and what it covered
+RUNS = STATE / "runs.jsonl"      # one line per loop run (review or build), and one per gate run (`kind: gate`)
+GATE_KIND = "gate"               # the `kind` of a runs.jsonl line that records a gate run, not a loop run
 
 
 @lru_cache(maxsize=None)
@@ -831,8 +835,14 @@ def run_row(loop: str, started, info: dict, items_key: str, items: list[str] | N
 
 
 def runs() -> list[dict]:
-    """The runs log, oldest first by start (the file order after a union merge is not the time order)."""
-    return sorted(read_jsonl(RUNS), key=lambda r: r.get("started") or 0)
+    """The loop runs of the runs log, oldest first by start (the file order after a union merge is not
+    the time order); the gate runs logged beside them are `gates()`."""
+    return sorted((r for r in read_jsonl(RUNS) if r.get("kind") != GATE_KIND), key=lambda r: r.get("started") or 0)
+
+
+def gates() -> list[dict]:
+    """The gate runs of the runs log (`kind: gate`), oldest first by start."""
+    return sorted((r for r in read_jsonl(RUNS) if r.get("kind") == GATE_KIND), key=lambda r: r.get("started") or 0)
 
 
 def append_run(row: dict) -> bool:

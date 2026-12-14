@@ -316,6 +316,53 @@ class BuildTimeVerificationTest(unittest.TestCase):
         self.gate("`true`")  # backticks from prose are dropped
         self.assertEqual(self.built().returncode, 0)
 
+    def gates(self) -> list[dict]:
+        path = self.repo.root / ".claude/review/runs.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [g for g in rows if g.get("kind") == "gate"]
+
+    def test_each_gate_run_is_timed_and_logged_in_the_runs_log(self):
+        """docs/proposals/gate-speed.md §3.1: {kind: gate, started, seconds, passed, scope, tree}, a line of
+        its own (append-only, union-merge safe), failing runs included."""
+        r = self.repo
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("tests/test_numbers.py", "def test_seq(): pass\n")
+        self.gate("sleep 0.3; exit 1")
+        self.assertEqual(self.built().returncode, 2)
+        self.gate("sleep 0.3")
+        self.assertEqual(self.built().returncode, 0)
+        failed, passed = self.gates()
+        self.assertEqual(set(passed), {"kind", "started", "seconds", "passed", "scope", "tree", "tasks", "step"})
+        self.assertEqual([(g["passed"], g["scope"], g["step"], g["tasks"]) for g in (failed, passed)],
+                         [(False, "full", "verify", ["invoicing/01"]), (True, "full", "verify", ["invoicing/01"])])
+        for g in (failed, passed):
+            self.assertGreaterEqual(g["seconds"], 0.3)
+            self.assertLess(g["seconds"], 30)
+            self.assertIsInstance(g["started"], int)
+        self.assertLessEqual(failed["started"], passed["started"])
+        # The tree is the working tree the gate judged: the one `tasks built` records as verified.
+        self.assertEqual(passed["tree"], r.meta("docs/tasks/invoicing/01-numbers.md")["built-tree"])
+        # Not a loop run: no `run` id or `loop`, so the loop-run readers never take it for one.
+        self.assertTrue(all("run" not in g and "loop" not in g for g in (failed, passed)))
+
+    def test_a_gate_row(self):
+        row = tasks.gate_row(1_800_000_000_000, 12.345, True, "affected", "abc", ["p/01"], "commit")
+        self.assertEqual(row, {"kind": "gate", "started": 1_800_000_000_000, "seconds": 12.3, "passed": True,
+                               "scope": "affected", "tree": "abc", "tasks": ["p/01"], "step": "commit"})
+        self.assertEqual(tasks.gate_row(1, -0.5, False)["seconds"], 0.0)  # a clock that stepped back
+        self.assertEqual((tasks.gate_row(1, 1, True)["scope"], tasks.gate_row(1, 1, True)["step"]), ("full", ""))
+        for bad in ({"scope": "some"}, {"step": "review"}):
+            with self.assertRaises(ValueError):
+                tasks.gate_row(1, 1, True, **bad)
+
+    def test_a_runs_log_that_cannot_be_written_never_decides_the_gate(self):
+        r = self.repo
+        r.write("tests/test_numbers.py", "def test_seq(): pass\n")
+        (r.root / ".claude/review/runs.jsonl").mkdir()  # appending to it fails
+        out = self.built()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.status(), "built")
+
     def test_no_gate_command_is_an_error_not_a_pass(self):
         r = self.repo
         r.write("tests/test_numbers.py", "def test_seq(): pass\n")
