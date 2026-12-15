@@ -181,6 +181,15 @@ class BuildLoopTest(unittest.TestCase):
         out = self.run_loop(self.happy(), {"review": False})
         self.assertNotIn("--reviewed", out["prompts"]["commit:1"])
 
+    def test_a_task_that_changed_no_reviewed_unit_starts_no_review_and_is_committed(self):
+        # 0.7.1: a task that changed only files no unit reviews (generated code globalExclude leaves out,
+        # docs) has no units; a review loop without units would review every stale unit of the repository.
+        recorded = {"ok": True, "output": 'built\n' + json.dumps({"id": "invoicing/01", "units": []})}
+        out = self.run_loop(self.happy(**{"built:invoicing/01": recorded}))
+        self.assertEqual(out["calls"], [])
+        self.assertIn("build commit invoicing/01 --reviewed", out["prompts"]["commit:1"])
+        self.assertEqual(out["result"]["committed"], ["invoicing/01"])
+
     def test_a_task_that_fails_twice_stays_building_and_the_loop_stops(self):
         fail = {"ok": False, "output": "the gate fails"}
         out = self.run_loop(self.happy(**{"built:invoicing/01": fail, "resume:invoicing/01": OK, "repair:invoicing/01": BUILT,

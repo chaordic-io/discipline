@@ -585,9 +585,7 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
         pending = [f"{t.id} ({', '.join(p[:4])}{' …' if len(p) > 4 else ''})" for t in ts if (p := tasks.unreviewed(t, rows))]
         if pending:
             raise BuildError(f"nothing committed: not reviewed since they were built: {'; '.join(pending)} "
-                             "(run the review loop over their units first; if it finds them current, they were "
-                             "reviewed before the task was marked built: requeue the pairs with `discipline review "
-                             "requeue --unit <unit> --lens <lens> --reason <why>`, then review again)")
+                             "(run the review loop over their units first)")
     refused = approval_refusal(ts)
     if refused:
         raise BuildError(f"nothing committed: waiting for a person: {refused}")
@@ -693,7 +691,7 @@ def end_repair() -> dict:
     if not (before and isinstance(tids, list) and review.tree_exists(before)):
         return {"units": [], "tasks": []}
     changed = [f for f in tasks.changed_since(before) if not f.startswith(REPAIR_IGNORED) and f != gates.GATE_CACHE_FILE]
-    units = sorted({u for f in changed if (u := review.unit_of(f))})
+    units = sorted(review.units_touched(changed))
     by_id = {t.id: t for t in tasks.all_tasks() if not t.error}
     ts = [by_id[tid] for tid in tids if isinstance(tid, str) and tid in by_id]
     if units:
@@ -755,7 +753,7 @@ def stamp(reason: str = "") -> tuple[str, list[str]]:
     smoke_ok = bool(smoke_command and gates.gate_passed_at(smoke_command, code, "smoke"))
     head = review.head_tree()
     changed = tasks.changed_since(head, tree) if head else review.repo_files()
-    units = sorted({u for f in changed if (u := review.unit_of(f))})
+    units = sorted(review.units_touched(changed))
     reviewed_ok = False
     if units:
         ledger = review.reviewed()

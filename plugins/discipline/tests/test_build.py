@@ -362,8 +362,10 @@ class BuildTest(unittest.TestCase):
         out = r.run("build", "commit", "invoicing/01", "--reviewed")
         self.assertEqual(out.returncode, 2)
         self.assertIn("not reviewed since they were built: invoicing/01 (billing:", out.stderr)
-        # Reviewed before it was marked built, the review loop finds the pairs current: the requeue is named.
-        self.assertIn("`discipline review requeue --unit <unit> --lens <lens> --reason <why>`", out.stderr)
+        # 0.7.1: pairs reviewed at their current content before the task was marked built now count as
+        # reviewed (README "Done means reviewed"), so the refusal no longer names a requeue for that case.
+        self.assertIn("(run the review loop over their units first)", out.stderr)
+        self.assertNotIn("requeue", out.stderr)
         r.review_all("billing")
         r.ok("build", "commit", "invoicing/01", "--reviewed")
 

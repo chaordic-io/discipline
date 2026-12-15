@@ -161,10 +161,32 @@ def unit_files(unit: dict, files: list[str]) -> list[str]:
 
 
 def unit_of(path: str) -> str | None:
-    """The unit whose patterns cover path (whether or not the file still exists)."""
+    """The unit whose patterns cover path (whether or not the file still exists); None for a path
+    `globalExclude` leaves out, as the review's file lists and hashes do (`repo_files`, `tree_entries`):
+    a change there is no change in any unit, so nothing waits for its review."""
     path = path.split(":")[0].removeprefix("./")
+    if matches(path, UNITS.get("globalExclude") or []):
+        return None
     return next((u["id"] for u in UNITS["units"]
                  if matches(path, u["include"]) and not matches(path, u.get("exclude", []))), None)
+
+
+def units_touched(paths) -> list[str]:
+    """The units a change to `paths` makes stale, in units.json order: every unit whose patterns cover a
+    path (not only the first, as `unit_of`), and every unit with a lens whose context names one (a
+    contract the unit is reviewed against). A path `globalExclude` leaves out touches none. The one rule
+    for the units a task, a repair or a commit's `Verified:` line waits for, matching the review's
+    hashes (`lens_hashes`), so nothing waits for a review the review loop won't run, and no review it
+    would run is skipped."""
+    paths = [p.split(":")[0].removeprefix("./") for p in paths]
+    paths = [p for p in paths if p and not matches(p, UNITS.get("globalExclude") or [])]
+    out = []
+    for u in UNITS["units"]:
+        own = any(matches(p, u["include"]) and not matches(p, u.get("exclude", [])) for p in paths)
+        ctx = [pat for lens in u.get("lenses") or [] for pat in lens_context(u, lens)]
+        if own or (ctx and any(matches(p, ctx) for p in paths)):
+            out.append(u["id"])
+    return out
 
 
 def _hash(items) -> str:

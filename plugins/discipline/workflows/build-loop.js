@@ -272,6 +272,12 @@ const noteApproval = (waiting) => {
 // The review loop over the units a batch built; true when it reviewed them all.
 const reviewUnits = async (units) => {
   phase('Review')
+  // Nothing the review looks at changed (docs, or files globalExclude leaves out): there is nothing to
+  // review, and a review loop without units would review every stale unit of the repository instead.
+  if (!units.length) {
+    log('the batch changed no reviewed unit: nothing to review')
+    return true
+  }
   try {
     const rev = await workflow('discipline:review-loop', { ...(units.length ? { units } : {}), ...(stopAt ? { stopAt } : {}), ...(stopAt5h ? { stopAt5h } : {}) })
     const ok = !!rev && !rev.aborted && !rev.stoppedForQuota && !(rev.failedUnits && rev.failedUnits.length)

@@ -412,7 +412,9 @@ spec: ["4.1"]
   recorded), nothing changed outside its paths (`--strict`; adding paths to `units.json` that cover
   only the files the task added is allowed), and the project's gate passes.
 - **Done means reviewed.** A built task is done once the review loop has reviewed every lens of the
-  units it changed since, worked out from the ledger, never stored. A task that depends on another waits
+  units it changed since, worked out from the ledger, never stored. A pair whose current content was
+  already reviewed counts, as it does for the review loop; a file `globalExclude` leaves out (generated
+  code) is in no unit, so changing it waits for no review. A task that depends on another waits
   until that one is done, so the review's fixes never land under work built on top.
 - **Builders build; only the review loop's fixer fixes findings.** Each change is either "built for a
   task" or "fixed for a finding".
@@ -923,7 +925,7 @@ duplication, vulnerability and licence scans, and `discipline check`, pinned so 
 agree:
 
 ```sh
-uvx --from "git+https://github.com/chaordic-io/discipline@v0.7.0#subdirectory=plugins/discipline" discipline check
+uvx --from "git+https://github.com/chaordic-io/discipline@v0.7.1#subdirectory=plugins/discipline" discipline check
 ```
 
 `discipline tasks built` and `discipline build commit` run the same gate (`gate` in

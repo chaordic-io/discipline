@@ -119,6 +119,96 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(pending, [{"id": "invoicing/01", "pairs": ["billing:security"]}])
 
 
+class ReviewableChangeTest(unittest.TestCase):
+    """A task waits only for reviews the review loop will run: what `globalExclude` leaves out is not a
+    change in any unit, and a unit whose reviewable content is already reviewed is not pending (0.7.1:
+    a build-loop commit waited forever for a frontend review after a task regenerated a generated API
+    client the review loop never looks at)."""
+
+    def setUp(self):
+        self.repo = r = TaskRepo()
+        units = json.loads((r.root / ".claude/review/units.json").read_text())
+        units["globalExclude"] = [*units.get("globalExclude", []), "src/billing/generated/**"]
+        r.write(".claude/review/units.json", json.dumps(units))
+        r.write("src/billing/generated/schema.py", "v = 1\n")
+        r.write("src/core.py", "x = 1\n")
+        r.commit("generated code, left out of review")
+        r.review_all()  # every unit current before the task starts
+        r.commit("reviewed")
+
+    def tearDown(self):
+        self.repo.close()
+
+    def build(self, owns: list[str], change, claims: list[str] | None = None) -> dict:
+        r = self.repo
+        r.ok("tasks", "new", "Api change", "--proposal", "invoicing", "--owns", *owns)
+        if claims is not None:  # the units the task's paths claim while it builds (`units_of`)
+            self.assertEqual(r.plan()["selected"][0]["units"], claims)
+        r.ok("tasks", "start", "invoicing/01")
+        change(r)
+        r.ok("tasks", "built", "invoicing/01", "--no-tests", "fixture code; these tests are about the review rule")
+        return r.meta("docs/tasks/invoicing/01-api-change.md")
+
+    def test_a_globally_excluded_file_is_no_change_in_its_unit(self):
+        def change(r):
+            r.write("src/core.py", "x = 2\n")
+            r.write("src/billing/generated/schema.py", "v = 2\n")
+        meta = self.build(["src/core.py", "src/billing/generated/"], change, claims=["core"])
+        self.assertEqual(meta["units"], ["core"])
+        self.repo.review_all()
+        self.assertEqual(self.repo.plan()["done"], 1)
+
+    def test_a_unit_whose_reviewable_content_is_already_reviewed_is_not_pending(self):
+        # The unit was reviewed at its final content before the task was stamped built (a person, or a
+        # review run while the builder worked): the review loop never selects it again, so the task must
+        # not wait for a ledger row after its build.
+        def change(r):
+            r.write("src/billing/invoice.py", "total = 1\n")
+            r.review_all()
+        meta = self.build(["src/billing/"], change)
+        self.assertEqual(meta["units"], ["billing"])
+        self.repo.review_all()
+        self.assertEqual(self.repo.plan()["reviewPending"], [])
+        self.assertEqual(self.repo.plan()["done"], 1)
+
+    def test_a_change_to_a_lens_context_file_touches_the_unit_reviewed_against_it(self):
+        # billing's first lens reads src/core.py as context: changing it makes that pair stale for the
+        # review loop, so the task waits for billing too (it no longer goes in before that review).
+        r = self.repo
+        units = json.loads((r.root / ".claude/review/units.json").read_text())
+        lens = units["units"][0]["lenses"][0]
+        units["units"][0]["context"] = {lens: ["src/core.py"]}
+        r.write(".claude/review/units.json", json.dumps(units))
+        r.commit("billing reviewed against core")
+        r.review_all()
+        r.commit("reviewed")
+        meta = self.build(["src/core.py"], lambda r: r.write("src/core.py", "x = 5\n"))
+        self.assertEqual(meta["units"], ["billing", "core"])
+        self.assertEqual(r.plan()["reviewPending"], [{"id": "invoicing/01", "pairs": [f"billing:{lens}"] + [
+            f"core:{l}" for l in units["units"][1]["lenses"]]}])
+        r.review_all()
+        self.assertEqual(r.plan()["done"], 1)
+
+    def test_a_file_in_two_units_touches_both(self):
+        r = self.repo
+        units = json.loads((r.root / ".claude/review/units.json").read_text())
+        units["units"].append({"id": "everything", "include": ["src/**"], "lenses": units["units"][0]["lenses"]})
+        r.write(".claude/review/units.json", json.dumps(units))
+        r.commit("an overlapping unit")
+        r.review_all()
+        r.commit("reviewed")
+        meta = self.build(["src/core.py"], lambda r: r.write("src/core.py", "x = 6\n"))
+        self.assertEqual(meta["units"], ["core", "everything"])
+
+    def test_a_baselined_content_still_waits_for_a_review(self):
+        # Content accepted by `baseline`, never reviewed, doesn't count (as before).
+        r = self.repo
+        meta = self.build(["src/"], lambda r: r.write("src/core.py", "x = 4\n"))
+        self.assertIn("core", meta["units"])
+        r.ok("review", "baseline", "--reason", "test")
+        self.assertEqual(r.plan()["done"], 0)
+
+
 class ParallelTest(unittest.TestCase):
     def setUp(self):
         self.repo = TaskRepo()

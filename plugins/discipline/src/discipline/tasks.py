@@ -293,7 +293,24 @@ def unreviewed(t: Task, rows: list[dict] | None = None) -> list[str]:
     built. A baseline row doesn't count as a review; a requeue after it makes the pair due again.
     `rows` is the ledger when the caller already read it (`ledger_rows()`)."""
     lenses_of = {u["id"]: list(u.get("lenses") or []) for u in review.UNITS["units"]}
-    return review_progress(stamp_ms(t.built), t.units, lenses_of, ledger_rows() if rows is None else rows)[0]
+    pending = review_progress(stamp_ms(t.built), t.units, lenses_of, ledger_rows() if rows is None else rows)[0]
+    return [p for p in pending if p not in _current_pairs(tuple(sorted({p.split(":")[0] for p in pending})))]
+
+
+def _current_pairs(units: tuple[str, ...]) -> frozenset[str]:
+    """The (unit:lens) pairs of `units` whose content now is content they were reviewed at, not only
+    baselined: the review loop counts them current (`review.cmd_plan`) and never selects them again, so
+    a built task doesn't wait for them (a unit reviewed at its final content before the task was stamped
+    built). Only the units with pending pairs are hashed."""
+    if not units:
+        return frozenset()
+    ledger, base = review.reviewed(), review.baselined()
+    out = set()
+    for uid, hashes in review.all_hashes(list(_files()), [u for u in review.UNITS["units"] if u["id"] in units]).items():
+        for lens, h in hashes.items():
+            if h in ledger.get(uid, {}).get(lens, []) and (uid, lens, h) not in base:
+                out.add(f"{uid}:{lens}")
+    return frozenset(out)
 
 
 def review_progress(since: int, units: list[str], lenses_of: dict[str, list[str]],
@@ -1194,7 +1211,7 @@ def not_allowed(t: Task, base: str, changed: list[str], may_own: list[str], new_
     the ledger and tree rows of units the task doesn't touch, and, with `new_units` (verifying a task),
     a units.json change that only adds paths covering files the task added (`units_change_refusal`)."""
     from .gate import GATE_CACHE_FILE  # noqa: PLC0415 -- gate imports this module
-    units = {u for f in changed if (u := review.unit_of(f))} | set(units_of(t.owns))
+    units = set(review.units_touched(changed)) | set(units_of(t.owns))
     out = []
     for f in changed:
         if owned(f, may_own) or f.startswith(BUILD_RECORDS) or f == GATE_CACHE_FILE:
@@ -1238,7 +1255,7 @@ def built(tid: str, strict: bool = False, no_tests: str = "", gate: bool = True,
     if t.base and review.tree_exists(t.base):
         now = review.snapshot_tree()
         changed = changed_since(t.base, now)
-        units = sorted({u for f in changed if (u := review.unit_of(f))})
+        units = sorted(review.units_touched(changed))
         outside = [f for f in changed if not owned(f, may_own) and not f.startswith(RECORDS)]
     else:
         changed, units, outside = [], units_of(t.owns), []

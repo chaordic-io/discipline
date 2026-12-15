@@ -5,6 +5,32 @@ version has to do (`/discipline:upgrade` walks through it). Versions follow sema
 before 1.0, a minor release may need migration steps, listed under **Migration**; from 1.0 on, a minor
 release adds without breaking and only a major one needs migration steps.
 
+## 0.7.1 (unreleased)
+
+A fix release: a build-loop commit no longer waits for a review the review loop will never run, and no
+longer goes in before a review it would run.
+
+- **Fix: generated code no longer stalls the commit.** A task that changed a file `globalExclude` leaves
+  out of review (a generated API client, say) was recorded as changing that file's unit, so `discipline
+  build commit --reviewed` waited for a review the review loop never ran: the unit's reviewed content
+  hadn't changed. Such a file is now in no unit. A build-loop batch that changed no reviewed unit is
+  committed without starting a review (before, a review loop without units reviewed every stale unit).
+- **Fix: a unit already reviewed at its current content counts as reviewed.** A task waited for a review
+  dated after its build even when the unit had been reviewed at exactly its final content before (by a
+  person, or a review run while the builder worked), which the review loop then never selected again.
+  Content accepted only by `discipline review baseline` still doesn't count.
+- **Fix: a task waits for every unit its change makes stale.** The units a task, a batch repair or a
+  commit's `Verified:` line wait for now follow the review's own rule: every unit whose patterns cover
+  a changed file (not only the first), and every unit with a lens whose `context` names it (a contract a
+  unit is reviewed against). Before, a change to a contract went in before the units reviewed against
+  it were reviewed.
+
+### Migration
+
+Nothing to do. A task built under 0.7.0 keeps the units it recorded; one waiting on a generated file's
+unit is committed once that unit is current (`discipline build commit <task> --reviewed`, or the next
+build-loop run).
+
 ## 0.7.0 (2026-12-14)
 
 The release that closes the feedback loop: what the repository already records about the method is

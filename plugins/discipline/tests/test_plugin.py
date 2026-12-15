@@ -709,7 +709,8 @@ class FeedbackLoopDocsTest(unittest.TestCase):
         self.assertIn("The ledger, history, trees and runs log in `.claude/review/` are committed", template)
         working = " ".join((PLUGIN / "skills/working/SKILL.md").read_text().split())
         self.assertIn("ledger, history, trees and runs log, `.agents/HISTORY.md`) are merged by keeping", working)
-        self.assertIn("runs log", self.section(self.CHANGELOG, "### Migration").split("CLAUDE.md", 1)[1][:300])
+        # The 0.7.0 release's migration (0.7.1's comes first in the file now).
+        self.assertIn("runs log", self.section(self.release(), "### Migration").split("CLAUDE.md", 1)[1][:300])
 
     def test_the_versioning_header_allows_the_breaking_notes_of_a_0x_minor_release(self) -> None:
         header = " ".join(self.CHANGELOG.split("\n## ", 1)[0].split())

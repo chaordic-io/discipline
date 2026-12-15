@@ -17,17 +17,14 @@ this file. Budget: 80 lines. -->
 ## Continuation point (start here)
 
 <!-- The next concrete step, precise enough that a fresh session can start on it without asking. -->
-0.7.0 (versions bumped 2026-12-14, not tagged, never published) also gets gate-speed. Build
-gate-speed and the build-loop follow-ups with the build loop (maintainer, 2026-12-14: "build everything
-we have discussed now"). docs/proposals/evals.md is written and
-waits for the maintainer's answers to its §Q and acceptance. docs/proposals/gate-speed.md (in 0.7.0) is
-accepted (13 tasks; 01 committed bd4cf55; 10-13 from published practice, PRACTICE.md written, linked
-from the README by task 06). All 13 built, reviewed and committed (06, the docs, is
-23096bd; make check green afterwards). Next: the maintainer restarts the session (new skills and
-workflows load at start). All open assumptions were confirmed by the
-maintainer on 2026-12-14 (decisions 2026-12-14-the-maintainer-confirms-*). 0.7.0 tagged and pushed 2026-12-14 (maintainer: "let's tag and push
-0.7.0 now"). Open for the maintainer: the evals proposal (later, maintainer 2026-12-14); an affectedGate for this repository (STATUS follow-up). Untracked docs/.allmend,
-docs/AGENTS.md, docs/Inbox.md, docs/templates/, docs/views/ are not ours. Git identity set locally.
+0.7.0 released (tagged 2026-12-14; gate-speed and the feedback loop; all assumptions confirmed).
+0.7.1 (unreleased, versions bumped) fixes a user's report: a build-loop commit waited forever for a
+review of a unit whose only change was a generated (globalExclude'd) file; plus the same class found by
+a sweep (units_touched: lens context, overlapping units; a batch with no units starts no review). The
+rest of the sweep is in STATUS follow-ups. docs/proposals/commit-stops.md (0.8.0) waits for the
+maintainer's answers to §Q. Open for the maintainer: tag 0.7.1 (date its CHANGELOG heading); the evals
+proposal (later); an affectedGate here. Untracked docs/.allmend, docs/AGENTS.md, docs/Inbox.md,
+docs/templates/, docs/views/ are not ours. Git identity set locally.
 
 ## In progress
 

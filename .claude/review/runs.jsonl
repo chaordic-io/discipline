@@ -49,3 +49,5 @@
 {"agents": 65, "finished": 1797273770441, "flakes": [], "loop": "build", "repairs": 0, "run": "build-2026-12-14T14:10:48.440Z", "started": 1797257448440, "tasks": ["gate-speed/05", "gate-speed/07", "gate-speed/08", "gate-speed/09", "gate-speed/10", "gate-speed/11", "gate-speed/12", "gate-speed/13", "gate-speed/06"]}
 {"kind": "gate", "passed": true, "scope": "full", "seconds": 195.4, "started": 1797279865084, "step": "", "tasks": [], "tree": "6191da3a9e63662acf63c60881f5913aada4c165"}
 {"kind": "gate", "passed": true, "scope": "full", "seconds": 192.7, "started": 1797280400658, "step": "", "tasks": [], "tree": "f1271619fd11d57db36488f4ba664d474ecdbd4f"}
+{"kind": "gate", "passed": false, "scope": "full", "seconds": 202.7, "started": 1797346231983, "step": "", "tasks": [], "tree": "ee898a77fd035af1e475f4ce690f28d843fb07f3"}
+{"kind": "gate", "passed": true, "scope": "full", "seconds": 208.1, "started": 1797346471362, "step": "", "tasks": [], "tree": "3b5f48f4f819bd3e989db5f4cb6d975eee8a70e8"}
