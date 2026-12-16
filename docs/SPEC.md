@@ -571,23 +571,23 @@ writes its tasks and builds them.
   bullet "Accepted by <people>, <date>." at the end of "Q-a. Answers" (adding that section before
   "Built" when there is none). Every other byte of the file is kept, the comments of the fields it
   changes too. It doesn't commit: it prints the commit to make, on its own, with a `Proposal: <name>`
-  trailer and an `Accepted-by: <person>` trailer per person.
+  trailer and an `Accepted-by: <person>` trailer per person (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a1, #a5, #a6).
 - **Recommendations accepted:** the line ends " Recommendations accepted." when "Q." has a numbered
   question (`N.` at the start of a line) whose number "Q-a." doesn't mention as `QN` or within a range
-  `Qa to Qb` / `Qa-Qb`, unless Q-a already says "Recommendations accepted".
+  `Qa to Qb` / `Qa-Qb`, unless Q-a already says "Recommendations accepted" (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a2).
 - **The structure check:** the Request (a heading starting "Request"), Purpose fit, Design (a heading
   starting "3" or containing "Design") and Build steps sections must hold something besides HTML
   comments and blank lines, and Build steps at least one table row whose "Step" cell is filled (without
   a "Step" column, any cell but a leading number) or a numbered item. A missing section is empty; a
   heading inside a fenced code block is not a heading. It reads text: it catches the empty template, not
-  a vague proposal.
+  a vague proposal (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a3, #a4).
 - **Writing the tasks:** the guide `/discipline:tasks` (`discipline doc tasks`) turns an accepted
   proposal's build steps into tasks. It starts with the substance check (§3.5): the proposal says why
   it is wanted and how it serves §0, and each build step says what to build, where (a spec section, or
   files or an area of the code) and what done looks like, precisely enough for an acceptance test; what
   the spec, the decisions and the code settle counts as said. A proposal that fails as a whole gets no
   task and is returned; steps that fail alone become `--draft` tasks with the reason, the rest is
-  sliced (§Q 6). It ends with `discipline tasks list --proposal <name>` and `discipline check`.
+  sliced (§Q 6). It ends with `discipline tasks list --proposal <name>` and `discipline check` (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a14).
 - **Returning:** `discipline proposals return <name> --reason <text> [--reason …] [--question <text> …]
   [--check substance|structure]` refuses unless the status is `accepted`, and refuses a proposal with
   task files (its failing steps become drafts instead) or without a reason. Otherwise it sets `status:
@@ -596,7 +596,7 @@ writes its tasks and builds them.
   or build step>: <what is missing>"), then the questions, numbered. Each reason and question is put on
   one line; an earlier return's section is kept. It doesn't commit: it prints the commit to make, on its
   own, "Return <name>: <n> questions" with a `Proposal: <name>` trailer. Accepting it again removes
-  `returned` and keeps the sections.
+  `returned` and keeps the sections (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a11, #a12, #a13).
 - **What the build loop may slice** (§3.2): `discipline build plan` lists in `toSlice`
   (`{proposal, file, acceptedBy}`) each proposal with `status: accepted` and no task files under
   `docs/tasks/<name>/` when all hold: `accepted-by` names someone; its file is committed as it is
@@ -606,7 +606,7 @@ writes its tasks and builds them.
   `.claude/`). Every other accepted proposal without task files is in `skipped` (`{proposal, why}`) with
   the first condition it fails, in that order: "no accepted-by", "acceptance not committed",
   "incomplete: <the empty sections>", "has commits: <short SHAs>". Proposals with tasks, or of any other
-  status, are in neither list.
+  status, are in neither list (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a7, #a8, #a10).
 - **The build loop writes the tasks** (§3.3, §3.5, §Q 5): in its Plan phase, after the answers step and
   while no batch is open, each proposal in `toSlice`, in order, gets one slicing agent (`slice:<name>`,
   the builder's agent type) that follows `/discipline:tasks`. `discipline build prepare --slice <name>`
@@ -630,19 +630,19 @@ writes its tasks and builds them.
   and the loop goes on with the other proposals; a slicing agent that fails or doesn't finish, a confinement
   or an `integrate --slice` that is refused, stops the loop with the reason. After the proposals, the plan runs again
   before anything is built. Each proposal is sliced at most once per run, and each `skipped` proposal is
-  logged once per run with its reason. The run's record counts the slicing agents among its `agents`.
+  logged once per run with its reason. The run's record counts the slicing agents among its `agents` (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a16, #a17, #a18, #a19).
 - **Warnings** (§3.4, §3.5): `discipline check` warns, never fails, on an accepted proposal without task
   files that names no one in `accepted-by`, on one in `toSlice` (waiting for its tasks), and on one with
   a `returned` date, with its reason: the first line of its latest "Returned" section (comments aside),
   followed by the section's first bullet when that line ends with ":". Proposals
-  accepted before, with tasks, get none.
+  accepted before, with tasks, get none (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a9).
 - **Migration** (§3.4, CHANGELOG 0.8.0): proposals accepted before, with tasks, build as before. An
   accepted proposal without tasks that is already built gets `status: built`, never `accepted-by`
   (which would let the loop slice it); one not yet built, accepted by a person, gets `accepted-by` and
   `accepted` as `discipline proposals accept` writes them, committed on its own. Projects add the
   template's two lines to their `docs/proposals/TEMPLATE.md`. The new skill `tasks` is a reserved lens
   name (§6.1, overlays): a custom lens called `tasks` fails `discipline check` until renamed
-  as `CHANGELOG.md` (0.8.0) says; `/discipline:upgrade` walks through both.
+  as `CHANGELOG.md` (0.8.0) says; `/discipline:upgrade` walks through both (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a23, #a24).
 
 ## 7. Phases
 

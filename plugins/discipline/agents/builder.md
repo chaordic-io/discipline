@@ -30,7 +30,9 @@ Work the way `CLAUDE.md` and `/discipline:working` (or `discipline doc working`)
 - **Verify while you go** with the targeted checks your brief names, and before you finish run the fast
   gate it names. The workflow then runs the full gate through `discipline tasks built`.
 - **Never** commit, push, stash, reset or switch branches; never run `discipline tasks`, `review` or
-  `assumptions` commands that change state: the workflow does those.
+  `assumptions` commands that change state: the workflow does those. One exception: when your brief
+  is a slicing step (`/discipline:tasks` for one proposal), `discipline tasks new` and `discipline
+  proposals return` for that proposal are your work, and the guard allows only those.
 
 Report what you changed, the tests you added and what they show, the commands you ran with their
 results, every assumption, and anything you could not finish.

@@ -1263,5 +1263,19 @@ class RecordsQuoteLessTest(unittest.TestCase):
                 self.assertNotIn(phrase, flat)
 
 
+class BuilderSliceExceptionTest(unittest.TestCase):
+    """The builder's agent instructions and the build loop's slicing prompt agree on the two record
+    commands a slicing step runs (docs/proposals/accept-to-build.md §3.3); before, the agent
+    instructions forbade every state-changing `discipline tasks` command, the slicing prompt allowed one."""
+
+    def test_the_builder_allows_the_slicing_commands_only_in_a_slicing_step(self) -> None:
+        builder = " ".join((PLUGIN / "agents/builder.md").read_text().split())
+        loop = (PLUGIN / "workflows/build-loop.js").read_text()
+        for command in ("`discipline tasks new`", "`discipline proposals return`"):
+            self.assertIn(command, builder)
+            self.assertIn(command.replace("`", "\\`"), loop)
+        self.assertIn("slicing step", builder)
+
+
 if __name__ == "__main__":
     unittest.main()
