@@ -526,11 +526,15 @@ def return_text(text: str, name: str, reasons: list[str], questions: list[str], 
     return _insert_section(new, returned_section(date, check, reasons, questions))
 
 
+def return_subject(name: str, questions: int) -> str:
+    """The subject of a return's commit, made by hand or by the build loop: "Return <name>: <n> questions"."""
+    return f"Return {name}: {questions} question{'' if questions == 1 else 's'}"
+
+
 def return_commit_command(path: Path, name: str, questions: int) -> str:
     """The commit to make, quoted for a shell: the return on its own, with its trailer."""
     rel = shlex.quote(_rel(path))
-    message = f"Return {name}: {questions} question{'' if questions == 1 else 's'}"
-    args = ["git", "commit", "-m", message, "--trailer", f"Proposal: {name}"]
+    args = ["git", "commit", "-m", return_subject(name, questions), "--trailer", f"Proposal: {name}"]
     return f"git add {rel} && {shlex.join(args)} -- {rel}"
 
 
@@ -616,12 +620,27 @@ def slicing(found: list[Proposal] | None = None) -> tuple[list[dict], list[dict]
     return to_slice, skipped
 
 
+def _latest_returned(text: str) -> list[str]:
+    """The visible, stripped, non-empty lines of a proposal's latest "Returned" section (comments aside);
+    empty without one."""
+    found = [c for h, c in sections(frontmatter.strip(text)) if h.lower().startswith("returned")]
+    return [l.strip() for l in _visible(found[-1] if found else "").splitlines() if l.strip()]
+
+
+def returned_details(text: str) -> tuple[list[str], list[str]]:
+    """The reasons (its bullets) and the questions (its numbered items, `1.` or `1)`) of a proposal's
+    latest "Returned" section, as `return` writes it; comments aside."""
+    lines = _latest_returned(text)
+    reasons = [l[2:].strip() for l in lines if l.startswith(("- ", "* "))]
+    questions = [m.group(1).strip() for l in lines if (m := re.match(r"^\d+[.)]\s+(.*)$", l))]
+    return reasons, questions
+
+
 def returned_reason(text: str) -> str:
     """Why a proposal was returned, "" without a "## Returned" section: the first visible line of its
     latest one (comments aside), followed by the first bullet when that line ends with ":", as `return`
     writes it ("The substance check failed:" and a bullet per reason)."""
-    found = [c for h, c in sections(frontmatter.strip(text)) if h.lower().startswith("returned")]
-    lines = [l.strip() for l in _visible(found[-1] if found else "").splitlines() if l.strip()]
+    lines = _latest_returned(text)
     if not lines:
         return ""
     first = lines[0]

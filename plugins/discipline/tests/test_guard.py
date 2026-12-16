@@ -147,6 +147,65 @@ class BuilderGuardTest(unittest.TestCase):
         out = guard.decide(bash(command, "discipline:builder"))
         return bool(out) and out["hookSpecificOutput"]["permissionDecision"] == "deny"
 
+    def slicing(self) -> None:
+        """The task file `discipline build prepare --slice invoicing` writes."""
+        (self.root / ".claude" / "build" / "task.json").write_text(json.dumps(
+            {"id": "slice invoicing", "slice": "invoicing", "owns": ["docs/tasks/invoicing/", "docs/proposals/invoicing.md"]}))
+
+    def slicer(self, command: str) -> bool:
+        out = guard.decide({**bash(command, "discipline:builder"), "cwd": str(self.root)})
+        return bool(out) and out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    def test_a_slicing_edits_only_the_proposals_task_folder_and_its_file(self):
+        """docs/proposals/accept-to-build.md §3.3: confined to docs/tasks/<name>/ and the proposal's file, not
+        the rest of docs/ a builder may change."""
+        self.slicing()
+        for rel in ("docs/tasks/invoicing/01-numbers.md", "docs/proposals/invoicing.md"):
+            self.assertIsNone(self.edit(rel), rel)
+        for rel in ("docs/SPEC.md", "docs/tasks/billing/01-x.md", "docs/tasks/invoicing-v2/01-x.md", "docs/proposals/billing.md",
+                    "docs/proposals/invoicing.md.bak", "docs/decisions/2026-12-16-x.md", "src/billing/x.py", ".agents/STATUS.md"):
+            out = self.edit(rel)
+            self.assertIsNotNone(out, rel)
+            self.assertIn("outside what the slicing of invoicing may change", out["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_a_slicing_that_names_everything_is_still_confined(self):
+        (self.root / ".claude" / "build" / "task.json").write_text(json.dumps({"id": "slice x", "slice": "x", "owns": ["", "."]}))
+        self.assertIsNotNone(self.edit("src/a.py"))
+
+    def test_a_slicing_runs_tasks_new_and_proposals_return_for_its_proposal_only(self):
+        self.slicing()
+        for command in ('discipline tasks new "Numbers" --proposal invoicing --owns src/billing/',
+                        "plugins/discipline/bin/discipline tasks new X --proposal=docs/proposals/invoicing.md --draft",
+                        "discipline proposals return invoicing --reason 'Build step 2: what done looks like'",
+                        "discipline tasks list --proposal invoicing", "discipline check", "discipline doc tasks",
+                        "discipline proposals list", "git diff", "git status"):
+            self.assertFalse(self.slicer(command), command)
+        for command in ("discipline tasks new X --proposal billing --owns src/", "discipline proposals return billing --reason x",
+                        "discipline proposals accept invoicing --by maintainer", "discipline tasks set invoicing/01 ready",
+                        "discipline tasks start invoicing/01", "discipline build integrate --slice invoicing --commit",
+                        "discipline decisions new X --kind technical --by agent", "discipline assumptions add Q --option a --option b",
+                        "discipline review mark x:y", "discipline work", "git commit -m x", "git push",
+                        # every spelling argparse accepts for another proposal (review-loop#1): a repeated flag (the
+                        # last wins), a shortened flag, a flag before the name, `--`, and a second command on a new line
+                        "discipline tasks new X --proposal invoicing --proposal billing",
+                        "discipline tasks new X --prop billing", "discipline tasks new X --pro=billing --owns src/",
+                        "discipline proposals return --reason x billing", "discipline proposals return --r=x -- billing",
+                        "discipline proposals return invoicing --reason x billing",
+                        "discipline tasks new X --proposal invoicing\ndiscipline tasks new Y --proposal billing",
+                        "discipline tasks new X --proposal $P", "discipline tasks new X --proposal 'invoicing",
+                        "bash -c 'discipline tasks new X --proposal billing'"):
+            self.assertTrue(self.slicer(command), command)
+        for command in ("discipline tasks new X --owns billing/ --proposal invoicing",
+                        "discipline tasks new X --prop invoicing && discipline proposals list",
+                        "discipline proposals return --reason billing --question 'which?' invoicing",
+                        "discipline proposals return --check=substance invoicing --reason \"a; b\""):
+            self.assertFalse(self.slicer(command), command)
+        # an ordinary builder still may not run `tasks new`, nor may one whose task file doesn't read
+        for text in (json.dumps({"id": "invoicing/02", "owns": ["src/"]}), "not json", "[]"):
+            (self.root / ".claude" / "build" / "task.json").write_text(text)
+            self.assertTrue(self.slicer("discipline tasks new X --proposal invoicing --owns src/"), text)
+            self.assertTrue(self.slicer("git commit -m x"), text)
+
     def test_reviewers_are_still_read_only(self):
         self.assertIsNotNone(guard.decide({"tool_name": "Edit", "agent_type": READER, "tool_input": {"file_path": str(self.root / "docs/x.md")}}))
 

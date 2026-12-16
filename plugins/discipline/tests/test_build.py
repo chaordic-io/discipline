@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_tasks import TaskRepo  # noqa: E402
 from test_proposals import FILLED as PROPOSAL_TEXT  # noqa: E402
 from test_team import DISCIPLINE, Repo, clean_env  # noqa: E402
+from discipline import proposals  # noqa: E402
 
 
 class BuildTest(unittest.TestCase):
@@ -1539,6 +1540,240 @@ class SliceTest(unittest.TestCase):
         self.commit_with("Invoices built by hand", "Proposal: invoicing")
         self.repo.write(self.FILE, (self.repo.root / self.FILE).read_text() + "\nmore\n")
         self.assertEqual(self.lists()[1], [{"proposal": "invoicing", "why": "acceptance not committed"}])
+
+
+class ReturnedDetailsTest(unittest.TestCase):
+    """records#2, records#4: the reasons and questions of the latest "Returned" section, comments aside."""
+
+    def test_comments_and_both_numberings(self):
+        text = ("---\nstatus: proposal\n---\n# X\n\n## Returned 2026-01-01\n\n- old reason\n1. old?\n\n"
+                "## Returned 2026-02-01\n\nThe substance check failed:\n<!-- - hidden reason\n1. hidden? -->\n"
+                "- Build step 1: what done looks like\n* Purpose fit\n\n1) Which test?\n2. Why?\n10) Where?\n<!-- unclosed\n- gone\n")
+        self.assertEqual(proposals.returned_details(text),
+                         (["Build step 1: what done looks like", "Purpose fit"], ["Which test?", "Why?", "Where?"]))
+        self.assertEqual(proposals.returned_details("# X\n\n## Context\n- a\n1. b\n"), ([], []))
+
+    def test_the_subject_is_shared(self):
+        self.assertEqual(proposals.return_subject("invoicing", 1), "Return invoicing: 1 question")
+        self.assertEqual(proposals.return_subject("invoicing", 2), "Return invoicing: 2 questions")
+        self.assertIn("Return invoicing: 0 questions", proposals.return_commit_command(Path("docs/proposals/invoicing.md"), "invoicing", 0))
+
+
+class SlicingTest(unittest.TestCase):
+    """docs/proposals/accept-to-build.md §3.3, §3.5, build step 4: `build prepare --slice` confines the
+    slicing agent, `build integrate --slice` says what it left and commits it on its own. Real git repositories."""
+    FILE = "docs/proposals/invoicing.md"
+    TASK_FILE = ".claude/build/task.json"
+
+    def setUp(self):
+        self.repo = Repo()
+        self.repo.write(self.FILE, PROPOSAL_TEXT)
+        self.repo.commit("propose invoicing")
+        self.assertEqual(self.repo.run("proposals", "accept", "invoicing", "--by", "maintainer").returncode, 0)
+        self.repo.git("add", "-A")
+        self.repo.git("commit", "-q", "-m", "Accept invoicing\n\nProposal: invoicing\nAccepted-by: maintainer")
+
+    def tearDown(self):
+        self.repo.close()
+
+    def ok(self, *args: str) -> str:
+        r = self.repo.run(*args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def done(self, *args: str) -> dict:
+        """`build integrate --slice`'s JSON: its last line."""
+        return json.loads(self.ok("build", "integrate", "--slice", *args).strip().splitlines()[-1])
+
+    def head(self) -> tuple[str, list[str]]:
+        """The last commit's message and the files it changed."""
+        return (self.repo.git("log", "-1", "--format=%B").strip(),
+                sorted(self.repo.git("show", "--name-only", "--format=", "HEAD").split()))
+
+    def test_prepare_slice_writes_the_task_file_of_the_proposals_two_paths(self):
+        out = json.loads(self.ok("build", "prepare", "--slice", "invoicing"))
+        self.assertEqual((out["proposal"], out["file"], out["owns"]),
+                         ("invoicing", self.FILE, ["docs/tasks/invoicing/", self.FILE]))
+        data = json.loads((self.repo.root / self.TASK_FILE).read_text())
+        self.assertEqual((data["slice"], data["owns"]), ("invoicing", ["docs/tasks/invoicing/", self.FILE]))
+        self.assertTrue(data["before"])
+        self.assertEqual(json.loads(self.ok("build", "prepare", "--slice", "docs/proposals/invoicing.md"))["proposal"], "invoicing")
+
+    def test_prepare_slice_refuses_a_proposal_the_loop_may_not_slice_with_the_reason(self):
+        self.repo.write(self.FILE, (self.repo.root / self.FILE).read_text() + "\nmore\n")
+        r = self.repo.run("build", "prepare", "--slice", "invoicing")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("doesn't write the tasks of invoicing: acceptance not committed", r.stderr)
+        self.assertFalse((self.repo.root / self.TASK_FILE).exists())
+        r = self.repo.run("build", "prepare", "--slice", "nothing")
+        self.assertEqual((r.returncode, "no proposal docs/proposals/nothing.md" in r.stderr), (2, True))
+        for args in (["invoicing/01", "--slice", "invoicing"], [], ["--slice", "invoicing", "--worktree"]):
+            self.assertEqual(self.repo.run("build", "prepare", *args).returncode, 2, args)
+        for args in (["invoicing/01", "--slice", "invoicing"], [], ["--commit"], ["invoicing/01", "--failed"]):
+            self.assertEqual(self.repo.run("build", "integrate", *args).returncode, 2, args)
+
+    def test_tasks_written_are_committed_on_their_own_with_the_trailers(self):
+        # someone else's work in the tree before the slicing, staged or not, stays out of the commit
+        self.repo.write("notes/inbox.md", "a note\n")
+        self.repo.write("src/other.py", "x = 1\n")
+        self.repo.git("add", "src/other.py")
+        self.ok("build", "prepare", "--slice", "invoicing")
+        self.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+        self.ok("tasks", "new", "Pages", "--proposal", "invoicing", "--draft")
+        done = self.done("invoicing", "--commit")
+        self.assertEqual({k: done[k] for k in ("proposal", "outcome", "tasks", "drafts", "reasons", "questions")},
+                         {"proposal": "invoicing", "outcome": "tasks", "tasks": ["invoicing/01", "invoicing/02"],
+                          "drafts": ["invoicing/02"], "reasons": [], "questions": 0})
+        message, files = self.head()
+        self.assertEqual(done["committed"], self.repo.git("rev-parse", "--short", "HEAD").strip())
+        self.assertEqual(message, "Tasks for invoicing\n\nProposal: invoicing\nVerified: none (records only)")
+        self.assertEqual(files, ["docs/tasks/invoicing/01-numbers.md", "docs/tasks/invoicing/02-pages.md"])
+        self.assertFalse((self.repo.root / self.TASK_FILE).exists())  # the guard is released
+        status = self.repo.git("status", "--porcelain")
+        self.assertIn("A  src/other.py", status)
+        self.assertIn("?? notes/", status)
+        # A records-only commit: the proposal's tasks are planned, and it is in neither slicing list.
+        plan = json.loads(self.ok("build", "plan"))
+        self.assertEqual(([t["id"] for t in plan["selected"]], plan["toSlice"], plan["skipped"]), (["invoicing/01"], [], []))
+
+    def test_a_return_is_committed_with_its_question_count_and_its_reasons_given(self):
+        self.ok("build", "prepare", "--slice", "invoicing")
+        self.ok("proposals", "return", "invoicing", "--reason", "Build step 1: what done looks like",
+                "--reason", "Purpose fit: how it serves section 0", "--question", "Which test? (a) unit", "--question", "Why?")
+        done = self.done("invoicing", "--commit")
+        self.assertEqual((done["outcome"], done["tasks"], done["questions"]), ("returned", [], 2))
+        self.assertEqual(done["reasons"], ["Build step 1: what done looks like", "Purpose fit: how it serves section 0"])
+        message, files = self.head()
+        self.assertEqual(message, "Return invoicing: 2 questions\n\nProposal: invoicing\nVerified: none (records only)")
+        self.assertEqual(files, [self.FILE])
+        # one question: singular
+        self.repo.write(self.FILE, PROPOSAL_TEXT)
+        self.repo.commit("again")
+        self.ok("proposals", "accept", "invoicing", "--by", "maintainer")
+        self.repo.commit("accepted again")
+        self.ok("build", "prepare", "--slice", "invoicing")
+        self.ok("proposals", "return", "invoicing", "--reason", "Design: where", "--question", "Where?")
+        self.assertEqual(self.done("invoicing", "--commit")["questions"], 1)
+        self.assertTrue(self.head()[0].startswith("Return invoicing: 1 question\n"))
+
+    def test_without_commit_nothing_is_committed(self):
+        before = self.repo.git("rev-parse", "HEAD")
+        self.ok("build", "prepare", "--slice", "invoicing")
+        self.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+        self.assertEqual(self.done("invoicing")["committed"], "")
+        self.assertEqual(self.repo.git("rev-parse", "HEAD"), before)
+        self.assertFalse((self.repo.root / self.TASK_FILE).exists())
+
+    def refused(self, *args: str) -> str:
+        before = self.repo.git("rev-parse", "HEAD")
+        r = self.repo.run("build", "integrate", "--slice", "invoicing", "--commit", *args)
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertEqual(self.repo.git("rev-parse", "HEAD"), before)  # nothing committed
+        self.assertFalse((self.repo.root / self.TASK_FILE).exists())  # released all the same
+        return r.stderr
+
+    def status_of(self, rel: str) -> str:
+        line = next(l for l in (self.repo.root / rel).read_text().splitlines() if l.startswith("status:"))
+        return line.split(":", 1)[1].split("#")[0].strip()
+
+    def test_neither_tasks_nor_a_return_is_refused(self):
+        self.ok("build", "prepare", "--slice", "invoicing")
+        self.assertIn("left neither tasks under docs/tasks/invoicing/ nor a return (the proposal is accepted)", self.refused())
+
+    def test_changes_outside_the_proposals_paths_are_refused_and_its_tasks_held_back_as_drafts(self):
+        self.ok("build", "prepare", "--slice", "invoicing")
+        self.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+        self.repo.write("src/billing/numbers.py", "seq = 1\n")
+        self.repo.write("docs/SPEC.md", "changed\n")
+        err = self.refused()
+        self.assertIn("changed files outside docs/tasks/invoicing/ and docs/proposals/invoicing.md: docs/SPEC.md, "
+                      "src/billing/numbers.py", err)
+        self.assertIn("held back as drafts: invoicing/01", err)
+        self.assertEqual(self.status_of("docs/tasks/invoicing/01-numbers.md"), "draft")
+
+    def test_loop_state_changed_beside_the_slicing_is_not_a_stray(self):
+        self.ok("build", "prepare", "--slice", "invoicing")
+        self.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+        self.repo.write(".claude/review/runs.jsonl", "{}\n")
+        self.assertEqual(self.done("invoicing")["outcome"], "tasks")
+
+    def test_a_failed_slicing_agent_holds_back_what_it_wrote(self):
+        self.ok("build", "prepare", "--slice", "invoicing")
+        self.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+        err = self.refused("--failed")
+        self.assertIn("the slicing agent failed", err)
+        self.assertIn("held back as drafts: invoicing/01", err)
+        self.assertEqual(self.status_of("docs/tasks/invoicing/01-numbers.md"), "draft")
+        self.assertEqual(json.loads(self.ok("build", "plan"))["selected"], [])  # nothing is built from it
+
+    def test_both_a_return_and_tasks_are_refused(self):
+        self.ok("build", "prepare", "--slice", "invoicing")
+        self.ok("proposals", "return", "invoicing", "--reason", "Design: where")
+        self.repo.write("docs/tasks/invoicing/01-numbers.md", "---\ntitle: Numbers\nproposal: docs/proposals/invoicing.md\n"
+                        "status: ready\nowns: [src/]\ndepends-on: []\nexclusive: no\nspec: []\nacceptance: []\ntracker:\n---\n")
+        self.assertIn("both returned the proposal and wrote tasks", self.refused())
+
+    def test_another_task_file_is_left_alone(self):
+        """`integrate --slice` removes only its own slicing's task file: a builder's stays. Without a slicing
+        of this proposal prepared it is refused (records#1): docs/SPEC.md §accept-to-build refuses changes
+        outside the two paths "since it started" and holds back "the ready tasks the slicing wrote", neither
+        of which can be told without the task file's start tree, so the old expectation (ending it anyway,
+        with no check) was wrong."""
+        self.repo.write(self.TASK_FILE, json.dumps({"id": "billing/01", "owns": ["src/"]}))
+        self.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+        before = self.repo.git("rev-parse", "HEAD")
+        r = self.repo.run("build", "integrate", "--slice", "invoicing", "--commit")
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("no slicing of invoicing was prepared", r.stderr)
+        self.assertEqual(self.repo.git("rev-parse", "HEAD"), before)
+        self.assertTrue((self.repo.root / self.TASK_FILE).exists())
+        self.assertEqual(self.status_of("docs/tasks/invoicing/01-numbers.md"), "ready")
+
+    def test_without_a_prepare_nothing_is_committed_nor_held_back(self):
+        """records#1: a slicing whose task file is gone skips no check, and committed ready tasks stay ready."""
+        self.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+        self.repo.commit("tasks by hand")
+        before = self.repo.git("rev-parse", "HEAD")
+        for args in (["--failed"], ["--commit"], []):
+            r = self.repo.run("build", "integrate", "--slice", "invoicing", *args)
+            self.assertEqual(r.returncode, 2, args)
+            self.assertIn("no slicing of invoicing was prepared", r.stderr)
+            self.assertEqual(self.status_of("docs/tasks/invoicing/01-numbers.md"), "ready", args)
+        self.assertEqual(self.repo.git("rev-parse", "HEAD"), before)
+        # a slicing that removed its own task file can't skip the check on files outside its paths
+        self.repo.write(self.FILE, PROPOSAL_TEXT)
+        self.repo.git("rm", "-rq", "docs/tasks/invoicing")
+        self.repo.commit("again")
+        self.ok("proposals", "accept", "invoicing", "--by", "maintainer")
+        self.repo.commit("accepted again")
+        self.ok("build", "prepare", "--slice", "invoicing")
+        self.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+        self.repo.write("docs/SPEC.md", "changed\n")
+        (self.repo.root / self.TASK_FILE).unlink()
+        head = self.repo.git("rev-parse", "HEAD")
+        r = self.repo.run("build", "integrate", "--slice", "invoicing", "--commit")
+        self.assertEqual((r.returncode, self.repo.git("rev-parse", "HEAD")), (2, head))
+
+    def test_a_slicing_committed_already_is_refused(self):
+        """records#4: tasks committed by hand meanwhile leave nothing to commit; HEAD stays."""
+        self.ok("build", "prepare", "--slice", "invoicing")
+        self.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+        self.repo.commit("tasks by hand")
+        self.assertIn("nothing to commit for invoicing: its tasks are committed already", self.refused())
+
+    def test_a_staged_rename_inside_the_slice_is_committed_as_one(self):
+        """records#4: a `git mv` inside docs/tasks/<name>/ commits both its source and its target."""
+        self.repo.write("docs/tasks/invoicing/notes.md", "a note, not a task\n")
+        self.repo.commit("notes")
+        self.ok("build", "prepare", "--slice", "invoicing")
+        self.repo.git("mv", "docs/tasks/invoicing/notes.md", "docs/tasks/invoicing/notes-old.md")
+        self.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+        self.assertEqual(self.done("invoicing", "--commit")["tasks"], ["invoicing/01"])
+        lines = sorted(self.repo.git("show", "--name-status", "--format=", "HEAD").strip().splitlines())
+        self.assertEqual([l.split("\t") for l in lines],
+                         [["A", "docs/tasks/invoicing/01-numbers.md"],
+                          ["R100", "docs/tasks/invoicing/notes.md", "docs/tasks/invoicing/notes-old.md"]])
+        self.assertEqual(self.repo.git("status", "--porcelain"), "")
 
 
 if __name__ == "__main__":

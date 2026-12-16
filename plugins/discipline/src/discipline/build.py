@@ -18,6 +18,23 @@
                           already building in the repository (a repair after integrate); with
                           --batch, the task joins the open batch (in place): its built tasks count as
                           done for the task's dependencies
+    discipline build prepare --slice PROPOSAL
+                          confine one slicing agent (the build loop writing an accepted proposal's
+                          tasks, /discipline:tasks) to docs/tasks/PROPOSAL/ and the proposal's file:
+                          the task file names them (`owns`) and the proposal (`slice`); refused unless
+                          the proposal is in the plan's `toSlice`
+    discipline build integrate --slice PROPOSAL [--commit] [--failed]
+                          end a slicing: remove its task file and say, as JSON on the last line, what
+                          it left in the repository ({proposal, outcome: "tasks" | "returned", tasks,
+                          drafts, reasons, questions, committed}); with --commit, commit only the
+                          proposal's two paths, on their own: "Tasks for PROPOSAL" or "Return
+                          PROPOSAL: N questions", with `Proposal:` and `Verified: none (records only)`.
+                          Refused, committing nothing and holding nothing back, when no slicing of it
+                          was prepared or its task file or start tree is gone. Refused, nothing
+                          committed, when it left neither tasks nor a return, both, task files that
+                          don't read, or changes outside its paths, and with --failed (the slicing
+                          agent failed); these refusals turn the ready tasks it wrote into drafts, so
+                          nothing is built from a half-written set
     discipline build repair ID ... | --end
                           confine one repair builder to a batch whose full gate fails: the task file
                           names every task of the batch and their joint paths; --end removes it, adds
@@ -678,8 +695,15 @@ def repair(tids: list[str]) -> dict:
     return {"ids": [t.id for t in ts], "owns": owns, "path": str(review.ROOT)}
 
 
-# Loop state, not the repair's work: the gate's runs log and cache, the review loop's state, the task file.
-REPAIR_IGNORED = (".claude/review/", ".claude/build/")
+# Loop state, not a repair's or a slicing's work: the gate's runs log and cache, the review loop's state,
+# the task file.
+LOOP_STATE = (".claude/review/", ".claude/build/")
+
+
+def _work_changed_since(before: str) -> list[str]:
+    """The files changed from the tree `before` to the tree now, the loop's state and the gate cache aside:
+    what a repair or a slicing changed."""
+    return [f for f in tasks.changed_since(before) if not f.startswith(LOOP_STATE) and f != gates.GATE_CACHE_FILE]
 
 
 def end_repair() -> dict:
@@ -697,7 +721,7 @@ def end_repair() -> dict:
     before, tids = str(data.get("before") or ""), data.get("tasks")
     if not (before and isinstance(tids, list) and review.tree_exists(before)):
         return {"units": [], "tasks": []}
-    changed = [f for f in tasks.changed_since(before) if not f.startswith(REPAIR_IGNORED) and f != gates.GATE_CACHE_FILE]
+    changed = _work_changed_since(before)
     units = sorted(review.units_touched(changed))
     by_id = {t.id: t for t in tasks.all_tasks() if not t.error}
     ts = [by_id[tid] for tid in tids if isinstance(tid, str) and tid in by_id]
@@ -718,6 +742,137 @@ def reopen(tids: list[str]) -> list[str]:
         mates = [x.id for x in ts if x.id != t.id]
         tasks.write(t, status="building", built="", **{"built-tree": ""}, **({"batch": mates} if mates else {}))
     return [t.id for t in ts]
+
+
+# ---- writing an accepted proposal's tasks (docs/proposals/accept-to-build.md §3.3, §3.5) ----------------
+
+# What the commit of a slicing says ran on it: nothing, it changes records only.
+RECORDS_ONLY = "records only"
+TASKS_WRITTEN, RETURNED = "tasks", "returned"
+
+
+def slice_paths(name: str) -> list[str]:
+    """The paths a slicing agent may change: the proposal's task folder and, for a return, its own file."""
+    return [f"docs/tasks/{name}/", f"docs/proposals/{name}.md"]
+
+
+def prepare_slice(name: str) -> dict:
+    """Confine one slicing agent to an accepted proposal the loop may slice (`toSlice`): the task file the
+    builder's guard reads names the proposal (`slice`) and its two paths (`owns`), and the tree before the
+    slicing (`before`), so `sliced` (`build integrate --slice`) can tell what it changed."""
+    name = proposals.resolve(name).stem
+    to_slice, skipped = proposals.slicing()
+    if name not in {s["proposal"] for s in to_slice}:
+        why = next((s["why"] for s in skipped if s["proposal"] == name), "it is not an accepted proposal without tasks")
+        raise BuildError(f"the build loop doesn't write the tasks of {name}: {why}")
+    STATE.mkdir(parents=True, exist_ok=True)
+    before = review.snapshot_tree()
+    review.pin_trees({before})
+    owns = slice_paths(name)
+    (STATE / TASK_FILE).write_text(json.dumps({"id": f"slice {name}", "slice": name, "owns": owns,
+                                               "title": f"the tasks of {name}", "file": owns[1],
+                                               "before": before}, indent=1) + "\n")
+    return {"proposal": name, "file": owns[1], "owns": owns, "path": str(review.ROOT)}
+
+
+def _slice_tasks(name: str) -> list[tasks.Task]:
+    return [t for t in tasks.all_tasks() if Path(t.proposal).stem == name or t.id.startswith(f"{name}/")]
+
+
+def _hold_back(ts: list[tasks.Task]) -> list[str]:
+    """Turn the ready tasks a failed slicing wrote into drafts, so no run builds from a half-written set;
+    nothing is deleted. Returns their ids."""
+    held = [t for t in ts if not t.error and t.status == "ready"]
+    for t in held:
+        tasks.write(t, status="draft")
+    return [t.id for t in held]
+
+
+def sliced(name: str, commit: bool = False, failed: bool = False) -> dict:
+    """End the slicing of an accepted proposal: remove its task file, then say what it left, from the
+    repository (not the agent's word): {proposal, outcome ("tasks" or "returned"), tasks, drafts, reasons,
+    questions, committed}. With `commit` (agents commit), commit it on its own: "Tasks for <name>", or
+    "Return <name>: <n> questions", with a `Proposal:` trailer and `Verified: none (records only)`, only
+    the proposal's two paths (whatever else is staged stays out). Refused (BuildError, nothing committed,
+    nothing held back) when no slicing of it was prepared, or its task file or start tree is gone. Refused
+    (BuildError, nothing committed) when the slicing left neither tasks nor a return, both, task files that
+    don't read, or changes outside its paths; and with `failed` (the slicing agent failed). On one of these
+    refusals the ready tasks it wrote become drafts, so nothing is built from a half-written set."""
+    path = proposals.resolve(name)
+    name = path.stem
+    task_file = STATE / TASK_FILE
+    try:
+        data = json.loads(task_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    prepared = data.get("slice") == name
+    if prepared:
+        task_file.unlink(missing_ok=True)  # a builder's task file, or another slicing's, is left alone
+    before = str(data.get("before") or "") if prepared else ""
+    if not (before and review.tree_exists(before)):
+        # Without its start, what the slicing changed can't be told, nor which tasks it wrote: refused, and
+        # nothing held back (records#1), so committed tasks never turn into drafts.
+        raise BuildError(f"no slicing of {name} was prepared (`discipline build prepare --slice {name}`), or its "
+                         "task file or the tree before it is gone, so what it changed can't be told; nothing committed")
+    owns = slice_paths(name)
+    written = _slice_tasks(name)
+
+    def refuse(why: str) -> BuildError:
+        held = _hold_back(written)
+        return BuildError(f"the tasks of {name} are not written: {why}; nothing committed"
+                          + (f" (held back as drafts: {', '.join(held)})" if held else ""))
+
+    if failed:
+        raise refuse("the slicing agent failed")
+    stray = [f for f in _work_changed_since(before) if not tasks.owned(f, owns)]
+    if stray:
+        raise refuse(f"the slicing changed files outside {owns[0]} and {owns[1]}: {', '.join(stray[:10])}")
+    p = proposals.load(path)
+    bad = [f"{t.rel()} ({t.error})" for t in written if t.error]
+    if bad:
+        raise refuse(f"task files that don't read: {'; '.join(bad)}")
+    returned = p.status == "proposal" and bool(p.returned)
+    if returned and written:
+        raise refuse("it both returned the proposal and wrote tasks")
+    if not returned and not written:
+        raise refuse(f"it left neither tasks under {owns[0]} nor a return (the proposal is {p.status or 'without a status'})")
+    out = {"proposal": name, "outcome": RETURNED if returned else TASKS_WRITTEN,
+           "tasks": [t.id for t in written], "drafts": [t.id for t in written if t.status == "draft"],
+           "reasons": [], "questions": 0, "committed": ""}
+    if returned:
+        reasons, questions = proposals.returned_details(path.read_text(encoding="utf-8"))
+        out.update(reasons=reasons, questions=len(questions))
+    if commit:
+        out["committed"] = commit_records(name, out)
+    return out
+
+
+def commit_records(name: str, done: dict) -> str:
+    """Commit a slicing's records on their own: the proposal's two paths only. Returns the short commit."""
+    entries = git("status", "--porcelain", "-z", "--untracked-files=all", "--", *slice_paths(name), literal=True).stdout.split("\0")
+    changed: list[str] = []
+    sources: list[str] = []  # staged already, and gone from the tree: `git add` would not find them
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if len(entry) > 3:
+            changed.append(entry[3:])
+            if entry[0] in "RC" and i < len(entries):  # a staged rename's or copy's source follows: both go in
+                sources.append(entries[i])
+                i += 1
+    if not changed:
+        raise BuildError(f"nothing to commit for {name}: its {'return' if done['outcome'] == RETURNED else 'tasks'} "
+                         "are committed already")
+    subject = proposals.return_subject(name, done["questions"]) if done["outcome"] == RETURNED else f"Tasks for {name}"
+    text = f"{subject}\n\nProposal: {name}\nVerified: {verified_value(reason=RECORDS_ONLY)}\n"
+    git("add", "-A", "--", *changed, literal=True)
+    r = subprocess.run(["git", "commit", "-q", "-F", "-", "--", *changed, *sources], cwd=review.ROOT, input=text,
+                       capture_output=True, text=True, env={**os.environ, "GIT_LITERAL_PATHSPECS": "1"})
+    if r.returncode != 0:
+        raise BuildError(f"git commit failed (is a git identity configured?): {(r.stderr or r.stdout).strip()[:400]}")
+    return git("rev-parse", "--short", "HEAD").stdout.strip()
 
 
 def _commits_since(keep: Callable[[dict], bool], limit: int = 200) -> list[str]:
@@ -896,7 +1051,9 @@ def main(argv: list[str] | None = None) -> int:
     pl.add_argument("--stop-at-5h", type=float)
     pl.add_argument("--batch", nargs="+", default=[], metavar="ID", help="the open batch: built tasks not yet committed")
     pr = sub.add_parser("prepare")
-    pr.add_argument("id")
+    pr.add_argument("id", nargs="?", default="")
+    pr.add_argument("--slice", default="", metavar="PROPOSAL",
+                    help="confine a slicing agent to an accepted proposal's task folder and its file, instead of a task")
     pr.add_argument("--worktree", action="store_true")
     pr.add_argument("--resume", action="store_true", help="write the task file again for a task already building here")
     pr.add_argument("--batch", nargs="+", default=[], metavar="ID",
@@ -905,7 +1062,13 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("ids", nargs="*")
     rp.add_argument("--end", action="store_true", help="remove the repair's task file")
     sub.add_parser("reopen").add_argument("ids", nargs="+")
-    sub.add_parser("integrate").add_argument("id")
+    ig = sub.add_parser("integrate")
+    ig.add_argument("id", nargs="?", default="")
+    ig.add_argument("--slice", default="", metavar="PROPOSAL",
+                    help="end the slicing of an accepted proposal instead: say what it left, and release its guard")
+    ig.add_argument("--commit", action="store_true", help="with --slice: commit the tasks, or the return, on their own")
+    ig.add_argument("--failed", action="store_true",
+                    help="with --slice: the slicing agent failed; hold back the tasks it wrote as drafts")
     co = sub.add_parser("commit")
     co.add_argument("ids", nargs="+")
     co.add_argument("--message", default="", help="the subject line (default: the task's title)")
@@ -925,7 +1088,24 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd == "plan":
             print(json.dumps(plan(a.max, a.stop_at, a.stop_at_5h, a.batch)))
         elif a.cmd == "prepare":
-            print(json.dumps(prepare(a.id, a.worktree, a.resume, a.batch)))
+            if bool(a.id) == bool(a.slice):
+                raise BuildError("name a task, or --slice PROPOSAL alone")
+            if a.slice:
+                if a.worktree or a.resume or a.batch:
+                    raise BuildError("--slice works in the repository itself, alone")
+                print(json.dumps(prepare_slice(a.slice)))
+            else:
+                print(json.dumps(prepare(a.id, a.worktree, a.resume, a.batch)))
+        elif a.cmd == "integrate" and (a.slice or a.commit or a.failed):
+            if not a.slice or a.id:
+                raise BuildError("--commit and --failed end a slicing: --slice PROPOSAL, without a task")
+            done = sliced(a.slice, a.commit, a.failed)
+            what = (f"returned to its author: {len(done['reasons'])} reasons, {done['questions']} questions"
+                    if done["outcome"] == RETURNED else f"{len(done['tasks'])} tasks written ({len(done['drafts'])} drafts)")
+            print(f"{done['proposal']}: {what}" + (f"; committed {done['committed']}" if done["committed"] else ""))
+            print(json.dumps(done))  # the build loop reads this line
+        elif a.cmd == "integrate" and not a.id:
+            raise BuildError("name a task, or --slice PROPOSAL")
         elif a.cmd == "repair":
             if a.end == bool(a.ids):
                 raise BuildError("name the batch's tasks, or --end alone")
@@ -967,7 +1147,7 @@ def main(argv: list[str] | None = None) -> int:
             except (OSError, ValueError) as e:
                 raise BuildError(f"can't read {a.file}: {e}") from e
             print(json.dumps(record(data)))
-    except (BuildError, tasks.TaskError) as e:
+    except (BuildError, tasks.TaskError, proposals.ProposalError) as e:
         print(str(e), file=sys.stderr)
         return 2
     return 0

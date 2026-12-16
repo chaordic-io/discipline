@@ -552,7 +552,8 @@ A person's acceptance of a proposal is recorded in it (docs/proposals/accept-to-
 build step 1; decision docs/decisions/2026-12-16-accept-to-build-a-recorded-committed-acceptance-the-build-lo.md;
 `plugins/discipline/src/discipline/proposals.py`). What the build loop may slice and the check's
 warnings are build step 2; the tasks guide and returning a proposal are build step 3; the loop writing
-the tasks is built by the later steps of that proposal.
+the tasks is build step 4 (`workflows/build-loop.js`, `discipline build prepare --slice` and `build
+integrate --slice`, the guard's slice mode).
 
 - **Listing:** `discipline proposals list [--json]` shows every `docs/proposals/<name>.md` but
   `TEMPLATE.md`: its status, `accepted-by`, `accepted`, `returned` with the reason (below; `returnedWhy`
@@ -601,6 +602,30 @@ the tasks is built by the later steps of that proposal.
   the first condition it fails, in that order: "no accepted-by", "acceptance not committed",
   "incomplete: <the empty sections>", "has commits: <short SHAs>". Proposals with tasks, or of any other
   status, are in neither list.
+- **The build loop writes the tasks** (§3.3, §3.5, §Q 5): in its Plan phase, after the answers step and
+  while no batch is open, each proposal in `toSlice`, in order, gets one slicing agent (`slice:<name>`,
+  the builder's agent type) that follows `/discipline:tasks`. `discipline build prepare --slice <name>`
+  confines it first (refused unless the proposal is in `toSlice`): the task file `.claude/build/task.json`
+  holds `slice: <name>`, `owns` (`docs/tasks/<name>/` and `docs/proposals/<name>.md`) and the tree before
+  it. The guard then allows its file edits only inside those two paths (not the rest of `docs/`), and of
+  the commands that change records or loop state only `discipline tasks new` and `discipline proposals
+  return`, for that proposal. `discipline build integrate --slice <name> [--commit] [--failed]` ends it: it removes
+  that task file and says from the repository what the slicing left, as JSON on its last line (`{proposal,
+  outcome: "tasks" | "returned", tasks, drafts, reasons, questions, committed}`). With `--commit` (the
+  loop passes it when `commits.by` is `agent`) it commits only the changed files under the two paths, on
+  their own: "Tasks for <name>", or "Return <name>: <n> questions", each with `Proposal: <name>` and
+  `Verified: none (records only)`. It refuses, committing nothing and holding nothing back, when no
+  slicing of it was prepared or its task file or start tree is gone, since what the slicing changed
+  can't be told (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md). It refuses,
+  committing nothing, when the slicing left neither tasks nor a return, both, task files that don't read,
+  or changed files outside the two paths since it started (loop state under `.claude/review/` and
+  `.claude/build/` aside), and with `--failed`; only these refusals turn the ready tasks the slicing
+  wrote into drafts, so nothing is built from a half-written set (assumed 2026-12-16, not confirmed;
+  docs/assumptions/accept-to-build.md). A return is logged with its reasons
+  and the loop goes on with the other proposals; a slicing agent that fails or doesn't finish, a confinement
+  or an `integrate --slice` that is refused, stops the loop with the reason. After the proposals, the plan runs again
+  before anything is built. Each proposal is sliced at most once per run, and each `skipped` proposal is
+  logged once per run with its reason. The run's record counts the slicing agents among its `agents`.
 - **Warnings** (§3.4, §3.5): `discipline check` warns, never fails, on an accepted proposal without task
   files that names no one in `accepted-by`, on one in `toSlice` (waiting for its tasks), and on one with
   a `returned` date, with its reason: the first line of its latest "Returned" section (comments aside),

@@ -1,13 +1,19 @@
 ---
 title: 'The build loop writes an accepted proposal''s tasks'
 proposal: docs/proposals/accept-to-build.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/workflows/build-loop.js, plugins/discipline/tests/run_workflow.js, plugins/discipline/src/discipline/build.py, plugins/discipline/hooks/, plugins/discipline/tests/test_build_loop.py, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_guard.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [accept-to-build/02, accept-to-build/03] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [§6]                   # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_build_loop.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-16T20:56:06.694Z'
+base: 9a28bccdf6ffc30cef5c7cc0741bb316a962386c
+built: '2026-12-16T21:22:05.103Z'
+built-tree: 3623180ca1f6e9fb17bda3d242e48b3fb68ad92d
+units: [records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -44,3 +50,9 @@ for the new build subcommand(s) against real git; tests/test_guard.py for the sl
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+- Commands: `discipline build prepare --slice <name>` and `discipline build integrate --slice <name>
+  [--commit] [--failed]` (options, not a new subcommand; decision
+  docs/decisions/2026-12-16-the-loop-s-slicing-is-confined-and-ended-by-prepare-and-inte.md).
+- Assumptions reported to the loop: the return's commit also carries `Verified: none (records only)`;
+  a refused or failed slicing turns the ready tasks it wrote into drafts; slicing waits while a batch is
+  open; changes outside the two paths since the slicing started refuse it.

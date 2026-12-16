@@ -798,5 +798,135 @@ class BuildLoopTest(unittest.TestCase):
         self.assertEqual(r["waiting"], waits)
 
 
+def to_slice(*names: str) -> list:
+    return [{"proposal": n, "file": f"docs/proposals/{n}.md", "acceptedBy": ["maintainer"]} for n in names]
+
+
+def sliced(name: str, outcome: str = "tasks", tasks=("01",), drafts=(), reasons=(), questions=0, committed="abc1234") -> dict:
+    """A passing `discipline build integrate --slice` step: its last line is what the slicing left, as JSON."""
+    done = {"proposal": name, "outcome": outcome, "tasks": [f"{name}/{t}" for t in tasks] if outcome == "tasks" else [],
+            "drafts": [f"{name}/{d}" for d in drafts], "reasons": list(reasons), "questions": questions, "committed": committed}
+    return {"ok": True, "output": f"{name}: done\n" + json.dumps(done)}
+
+
+SLICE_DONE = {"finished": True, "outcome": "tasks", "tasks": ["x/01"], "summary": "wrote the tasks"}
+
+
+class SlicingTest(unittest.TestCase):
+    """docs/proposals/accept-to-build.md §3.3, §3.5, build step 4: the loop writes the tasks of accepted
+    proposals without them (`toSlice`), one slicing agent each, commits them on their own, and plans again."""
+    run_loop = BuildLoopTest.run_loop
+
+    def slicing(self, *names: str, plan1=None, **over) -> dict:
+        """Plan 1 lists `names` to slice; each is confined, sliced and committed; plan 2 builds a task of the
+        first; plan 3 has nothing left."""
+        first = plan1 or {**plan([]), "toSlice": to_slice(*names)}
+        base = {"plan:1": first, "plan:2": plan([task(f"{names[0]}/01")]), f"prepare:{names[0]}/01": {"ok": True, "path": "/repo"},
+                f"build:{names[0]}/01": BUILT, f"integrate:{names[0]}/01": OK, f"built:{names[0]}/01": OK, "commit:2": OK,
+                "plan:3": plan([])}
+        for n in names:
+            base.update({f"confine-slice:{n}": OK, f"slice:{n}": SLICE_DONE, f"sliced:{n}": sliced(n)})
+        base.update(over)
+        return base
+
+    def test_each_proposal_to_slice_gets_one_slicing_agent_then_the_plan_runs_again(self):
+        out = self.run_loop(self.slicing("invoicing", "pages"))
+        p, labels, r = out["prompts"], list(out["prompts"]), out["result"]
+        for n in ("invoicing", "pages"):
+            self.assertIn(f"run exactly `discipline build prepare --slice {n}`", p[f"confine-slice:{n}"])
+            self.assertEqual(out["types"][f"slice:{n}"], "discipline:builder")
+            self.assertIn("`discipline doc tasks`", p[f"slice:{n}"])
+            self.assertIn(f"Change only docs/tasks/{n}/ and, for a return, docs/proposals/{n}.md", p[f"slice:{n}"])
+            self.assertIn(f"discipline proposals return {n}", p[f"slice:{n}"])
+            self.assertIn(f"run exactly `discipline build integrate --slice {n} --commit`", p[f"sliced:{n}"])  # agents commit
+            # confined, sliced, then committed, in that order, one proposal after the other
+            self.assertLess(labels.index(f"confine-slice:{n}"), labels.index(f"slice:{n}"))
+            self.assertLess(labels.index(f"slice:{n}"), labels.index(f"sliced:{n}"))
+        self.assertLess(labels.index("sliced:invoicing"), labels.index("confine-slice:pages"))
+        # the plan again, before anything is built: the tasks' commit precedes the first build
+        self.assertLess(labels.index("sliced:pages"), labels.index("plan:2"))
+        self.assertLess(labels.index("plan:2"), labels.index("prepare:invoicing/01"))
+        self.assertEqual(r["sliced"], [{"proposal": "invoicing", "tasks": ["invoicing/01"], "drafts": []},
+                                       {"proposal": "pages", "tasks": ["pages/01"], "drafts": []}])
+        self.assertEqual((r["built"], r["committed"], r["stopped"]), (["invoicing/01"], ["invoicing/01"], "nothing left to build"))
+        self.assertIn("wrote 1 task for invoicing (committed abc1234)", out["logs"])
+        # the run's record counts the slicing agents with every other agent it spawned
+        self.assertEqual(out["result"]["run"]["agents"], len(p))
+
+    def test_a_proposal_is_sliced_once_per_run(self):
+        out = self.run_loop(self.slicing("invoicing", **{"plan:2": {**plan([]), "toSlice": to_slice("invoicing")}}))
+        self.assertEqual([l for l in out["prompts"] if l.startswith("slice:")], ["slice:invoicing"])
+        self.assertEqual(out["result"]["stopped"], "nothing left to build")
+
+    def test_when_the_user_commits_the_tasks_are_written_and_not_committed(self):
+        first = {**plan([], by="user"), "toSlice": to_slice("invoicing")}
+        out = self.run_loop(self.slicing("invoicing", plan1=first, **{"sliced:invoicing": sliced("invoicing", committed=""),
+                                                                      "plan:2": plan([], by="user")}))
+        self.assertIn("run exactly `discipline build integrate --slice invoicing`", out["prompts"]["sliced:invoicing"])
+        self.assertNotIn("--commit", out["prompts"]["sliced:invoicing"])
+        self.assertIn("wrote 1 task for invoicing", out["logs"])
+
+    def test_drafts_are_named_as_waiting_for_a_session(self):
+        out = self.run_loop(self.slicing("invoicing", **{"sliced:invoicing": sliced("invoicing", tasks=("01", "02"), drafts=("02",))}))
+        self.assertIn("wrote 2 tasks for invoicing (1 draft, waiting for a session: invoicing/02) (committed abc1234)", out["logs"])
+        self.assertEqual(out["result"]["sliced"][0]["drafts"], ["invoicing/02"])
+
+    def test_a_returned_proposal_is_committed_logged_with_its_reasons_and_the_loop_goes_on(self):
+        back = sliced("invoicing", outcome="returned", reasons=["Build step 2: what done looks like"], questions=1)
+        out = self.run_loop(self.slicing("invoicing", "pages", **{
+            "slice:invoicing": {"finished": True, "outcome": "returned", "reasons": ["Build step 2"], "summary": "returned"},
+            "sliced:invoicing": back, "plan:2": plan([task("pages/01")]), "prepare:pages/01": {"ok": True, "path": "/repo"},
+            "build:pages/01": BUILT, "integrate:pages/01": OK, "built:pages/01": OK}))
+        r, labels = out["result"], list(out["prompts"])
+        self.assertIn("discipline build integrate --slice invoicing --commit", out["prompts"]["sliced:invoicing"])  # its "Return" commit
+        self.assertEqual(r["returned"], [{"proposal": "invoicing", "reasons": ["Build step 2: what done looks like"], "questions": 1}])
+        self.assertIn("invoicing is returned to its author (committed abc1234): Build step 2: what done looks like", out["logs"])
+        self.assertIn("slice:pages", labels)  # the next proposal is sliced
+        self.assertEqual((r["committed"], r["stopped"]), (["pages/01"], "nothing left to build"))  # and built
+
+    def test_a_failed_slicing_agent_stops_the_loop_with_nothing_built(self):
+        for failed in (None, {"finished": False, "summary": "", "problems": ["the build steps name no paths"]}):
+            with self.subTest(failed=failed):
+                out = self.run_loop(self.slicing("invoicing", "pages", **{"slice:invoicing": failed,
+                                                                          "sliced:invoicing": {"ok": False, "output": "held back as drafts: invoicing/01"}}))
+                p, r = out["prompts"], out["result"]
+                # released, and what it wrote held back as drafts
+                self.assertIn("run exactly `discipline build integrate --slice invoicing --failed`", p["sliced:invoicing"])
+                for label in ("slice:pages", "plan:2", "prepare:invoicing/01"):
+                    self.assertNotIn(label, p)
+                self.assertIn("the tasks of invoicing are not written", r["stopped"])
+                self.assertIn("nothing of it is built", r["stopped"])
+                if failed:
+                    self.assertIn("the build steps name no paths", r["stopped"])
+                self.assertEqual((r["built"], r["sliced"]), ([], []))
+                self.assertIn("held back as drafts", r["failures"][0]["why"])
+
+    def test_a_slicing_that_leaves_neither_tasks_nor_a_return_stops_the_loop(self):
+        refused = {"ok": False, "output": "the tasks of invoicing are not written: it left neither tasks under docs/tasks/invoicing/ nor a return"}
+        for step in (refused, None, {"ok": True, "output": "no JSON"}):
+            with self.subTest(step=step):
+                out = self.run_loop(self.slicing("invoicing", **{"sliced:invoicing": step}))
+                r = out["result"]
+                self.assertNotIn("plan:2", out["prompts"])
+                self.assertIn("the tasks of invoicing are not written", r["stopped"])
+                self.assertEqual(r["built"], [])
+        self.assertIn("left neither tasks", self.run_loop(self.slicing("invoicing", **{"sliced:invoicing": refused}))["result"]["stopped"])
+
+    def test_a_slicing_that_cannot_be_confined_does_not_run(self):
+        out = self.run_loop(self.slicing("invoicing", **{"confine-slice:invoicing": {"ok": False, "output": "acceptance not committed"}}))
+        self.assertNotIn("slice:invoicing", out["prompts"])
+        self.assertIn("could not confine the slicing: acceptance not committed", out["result"]["stopped"])
+
+    def test_skipped_proposals_are_logged_once_per_run(self):
+        skipped = [{"proposal": "billing", "why": "no accepted-by"}]
+        out = self.run_loop(self.slicing("invoicing", plan1={**plan([]), "toSlice": to_slice("invoicing"), "skipped": skipped},
+                                         **{"plan:2": {**plan([task("invoicing/01")]), "skipped": skipped},
+                                            "plan:3": {**plan([]), "skipped": skipped}}))
+        line = "billing is accepted without tasks, and the loop doesn't write them: no accepted-by"
+        self.assertEqual(out["logs"].count(line), 1)
+        self.assertEqual(out["result"]["skipped"], skipped)
+        self.assertNotIn("confine-slice:billing", out["prompts"])
+
+
 if __name__ == "__main__":
     unittest.main()

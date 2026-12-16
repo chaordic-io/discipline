@@ -14,7 +14,11 @@ loop writes into the tree the builder works in (`discipline build prepare`, and 
 repair): file edits are allowed inside the task's `owns` and under `docs/`, and denied elsewhere,
 including `.agents/` and `.claude/`; commands that commit, move the branch or change the loop's state are
 denied. Other shell commands, redirections included, are not checked for builders. Without that file
-the builder is not restricted (it is being used by hand).
+the builder is not restricted (it is being used by hand). A task file with `slice` (`discipline build
+prepare --slice`) confines a slicing agent, which writes an accepted proposal's tasks: file edits only
+inside its `owns` (the proposal's task folder and its file, not the rest of docs/), and of the commands
+that change the records or the loop's state only `discipline tasks new` and `discipline proposals
+return`, for that proposal; `discipline build integrate --slice` then refuses changes anywhere else.
 
 This is the first line of defence. The second: for reviewers, the workflow's `discipline review touched`
 check after the read-only phases; for builders, `discipline tasks built --strict` (changes outside the
@@ -28,6 +32,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -60,6 +65,106 @@ BUILDER_BASH = [
      "changes the build or review loop's state, which the workflow does"),
 ]
 BUILD_ALLOWED = ("docs/",)
+# A slicing agent (the build loop writing an accepted proposal's tasks: `discipline build prepare --slice`,
+# the task file's `slice`) edits only its `owns`, the proposal's task folder and its file, not the rest of
+# docs/; it runs `discipline tasks new` and `discipline proposals return` for that proposal, and nothing
+# else that changes the records, the loop's state or the history.
+SLICER_BASH = [
+    BUILDER_BASH[0],
+    (r"\bdiscipline\s+(tasks\s+(start|built|set)|review\s+(plan|record|mark|baseline|answer|requeue)|assumptions\s+(add|settle)"
+     r"|decisions\s+(new|confirm|index|migrate)|proposals\s+accept|lenses\s+(apply|new)|build\b|init\b|work(?!\s+--list))",
+     "changes the build or review loop's state or records outside the proposal's tasks, which the workflow does"),
+]
+# The commands a slicing agent may run that write records, and must write them for its own proposal only.
+SLICE_COMMANDS = {("tasks", "new"), ("proposals", "return")}
+SLICE_MENTION = re.compile(r"\bdiscipline\b.*\b(tasks\s+new|proposals\s+return)\b", re.S)
+SHELL_SEPARATORS = {";", "&", "&&", "|", "||", "|&", "(", ")", ";;"}
+# The flags of `proposals return` that take a value (argparse also accepts any unambiguous prefix of them).
+RETURN_VALUE_FLAGS = ("--reason", "--question", "--check")
+
+
+def proposal_stem(value: str) -> str:
+    """`invoicing`, `invoicing.md` or `docs/proposals/invoicing.md` -> `invoicing`."""
+    base = value.rstrip("/").rsplit("/", 1)[-1]
+    return base[:-3] if base.endswith(".md") else base
+
+
+def _flag_of(token: str, flags: tuple[str, ...]) -> str | None:
+    """The flag `token` spells, as argparse reads it: in full or by a prefix of at least `--x`, `=value`
+    aside. None when it spells none of `flags`."""
+    head = token.split("=", 1)[0]
+    if len(head) < 3 or not head.startswith("--"):
+        return None
+    found = [f for f in flags if f.startswith(head)]
+    return found[0] if found else None
+
+
+def _slice_invocations(command: str) -> list[tuple[str, list[str]]] | None:
+    """Every `discipline tasks new` and `discipline proposals return` in a shell command, with the words
+    after it up to the next command separator: [("tasks new" or "proposals return", args)]. None when the
+    command doesn't tokenise (an unclosed quote)."""
+    text = command.replace("\\\n", " ").replace("\n", " ; ")
+    try:
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return None
+    found = []
+    for i in range(len(words) - 2):
+        if (words[i] == "discipline" or words[i].endswith("/discipline")) and (words[i + 1], words[i + 2]) in SLICE_COMMANDS:
+            args = []
+            for w in words[i + 3:]:
+                if w in SHELL_SEPARATORS:
+                    break
+                args.append(w)
+            found.append((f"{words[i + 1]} {words[i + 2]}", args))
+    return found
+
+
+def _named_proposals(which: str, args: list[str]) -> list[str]:
+    """The proposals an invocation writes for, every spelling argparse accepts: each value of `--proposal`
+    (or a prefix of it, `=` or the next word) for `tasks new`; each positional for `proposals return`."""
+    named: list[str] = []
+    i = 0
+    rest = False
+    while i < len(args):
+        word = args[i]
+        i += 1
+        if which == "tasks new":
+            if _flag_of(word, ("--proposal",)):
+                if "=" in word:
+                    named.append(word.split("=", 1)[1])
+                elif i < len(args):
+                    named.append(args[i])
+                    i += 1
+                else:
+                    named.append("")
+            continue
+        if rest or not word.startswith("-") or word == "-":
+            named.append(word)
+        elif word == "--":
+            rest = True
+        elif "=" not in word and _flag_of(word, RETURN_VALUE_FLAGS):
+            i += 1  # the flag's value
+    return named
+
+
+def slicer_command_reason(command: str, name: str) -> str | None:
+    for pattern, what in SLICER_BASH:
+        if re.search(pattern, command):
+            return f"this command {what}"
+    found = _slice_invocations(command)
+    if found is None:
+        return ("this command can't be read to tell which proposal it writes for, and this slicing is of "
+                f"{name} only" if SLICE_MENTION.search(command) else None)
+    if not found and SLICE_MENTION.search(command):  # run through a wrapper (`bash -c`, `eval`): not readable
+        return f"this command runs discipline in a way that can't be read to tell which proposal it writes for; this slicing is of {name} only"
+    for which, args in found:
+        for value in _named_proposals(which, args):
+            if proposal_stem(value) != name:
+                return f"this command writes for proposal {proposal_stem(value) or '(none)'}, and this slicing is of {name} only"
+    return None
 # An approval of a task that needs a person (`discipline build approve`) is only ever a person's: denied to
 # every subagent, whatever its type, even where its command only mentions it (confirmed: review-loop#3,
 # docs/assumptions/gate-speed.md#a84). The main session (no agent_type) is where a person runs it.
@@ -79,6 +184,15 @@ def builder_reason(event: dict) -> str | None:
     tool = event.get("tool_name")
     if tool == "Bash":
         command = (event.get("tool_input") or {}).get("command") or ""
+        cwd = event.get("cwd")
+        found = task_file(Path(cwd).resolve()) if cwd else None
+        try:  # an unreadable task file leaves the builder's rules, which hold without one too
+            data = json.loads(found.read_text()) if found else None
+        except (OSError, ValueError):
+            data = None
+        name = data.get("slice") if isinstance(data, dict) else None
+        if isinstance(name, str) and name:
+            return slicer_command_reason(command, name)
         for pattern, what in BUILDER_BASH:
             if re.search(pattern, command):
                 return f"this command {what}"
@@ -100,6 +214,11 @@ def builder_reason(event: dict) -> str | None:
     except ValueError:
         return f"{raw} is outside the repository the task is built in"
     owns = [o.rstrip("/") for o in task.get("owns") or []]
+    if task.get("slice"):
+        # A slicing: its two paths only, never "" or "." (nothing outside the proposal's records).
+        if any(o not in ("", ".") and (rel == o or rel.startswith(o + "/")) for o in owns):
+            return None
+        return f"{rel} is outside what the slicing of {task.get('slice')} may change ({', '.join(owns) or 'nothing'})"
     if rel.startswith(BUILD_ALLOWED) or any(rel == o or rel.startswith(o + "/") or o in ("", ".") for o in owns):
         return None
     return f"{rel} is outside what task {task.get('id', '?')} owns ({', '.join(owns) or 'nothing'})"

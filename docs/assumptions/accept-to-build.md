@@ -97,4 +97,50 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] A `discipline tasks set <id> blocked --reason` instead
   - [ ] Other:
 
+- [ ] **A15. What happens to the tasks a slicing wrote when the slicing is refused or the agent fails?** — built (task accept-to-build/04 · plugins/discipline/src/discipline/build.py _hold_back / sliced; docs/SPEC.md §6.5)
+  §3.3 says nothing is built from a half-written set but not what happens to the files. Left ready, the next run would build them; deleting them would destroy written work.
+  - [x] They become drafts: kept, never built, and they wait for a session _(recommended, built)_
+  - [ ] They are deleted
+  - [ ] They are left ready, so the next run builds them
+  - [ ] Other:
+
+- [ ] **A16. Does the return's commit carry a Verified line too?** — built (task accept-to-build/04 · plugins/discipline/src/discipline/build.py commit_records)
+  `discipline check` warns on commits without a `Verified:` line, and the return changes records only.
+  - [x] Yes: `Verified: none (records only)`, like the tasks' commit _(recommended, built)_
+  - [ ] Only the `Proposal:` trailer, as the brief writes it
+  - [ ] Other:
+
+- [ ] **A17. Does the loop write tasks while a batch is open?** — built (task accept-to-build/04 · plugins/discipline/workflows/build-loop.js Plan phase (toSlice filter))
+  The open batch's work is in the tree, uncommitted. The tasks' commit is path-limited, but keeping the batch rules simple seemed safer.
+  - [x] No: it waits until the batch has closed (the next round) _(recommended, built)_
+  - [ ] Yes, beside the open batch
+  - [ ] Other:
+
+- [ ] **A18. Is a slicing that changed files outside its two paths refused?** — built (task accept-to-build/04 · plugins/discipline/src/discipline/build.py sliced)
+  The hook doesn't check what shell commands write, so this is the second line of defence, as `tasks built --strict` is for builders.
+  - [x] Yes: refused, nothing committed, its tasks held back as drafts (loop state under .claude/review/ and .claude/build/ aside) _(recommended, built)_
+  - [ ] No: commit the two paths and ignore the rest
+  - [ ] Other:
+
+- [ ] **A19. Which command ends a slicing and commits it?** — built (task accept-to-build/04 · plugins/discipline/src/discipline/build.py main)
+  A new subcommand would need the README command table and src/discipline/cli.py help changed, both outside this task's paths.
+  - [x] `discipline build integrate --slice <name> [--commit] [--failed]` (an option on an existing subcommand) _(recommended, built)_
+  - [ ] A new subcommand such as `discipline build sliced`
+  - [ ] Other:
+
+- [ ] **A20. `integrate --slice` works without a slicing having been prepared: it skips the out-of-path check and can turn a proposal's committed ready tasks into drafts** — built (plugins/discipline/src/discipline/build.py:820)
+  Review (behaviour): What should `discipline build integrate --slice <name>` do when no slicing of that proposal was prepared: its task file is missing, names something else, or its `before` tree is gone? The spec's refusal of changes 'since it started' and its rule that the tasks 'the slicing wrote' are held back both assume a prepare. To build this, the existing test test_another_task_file_is_left_alone had to expect exit 2 instead of success. The test cites SPEC §accept-to-build as the reason.
+  - [x] Refuse (exit 2): commit nothing and hold no tasks back as drafts (built; the more restrictive choice) _(recommended, built)_
+  - [ ] Carry on without the check on files outside the two paths (the old behaviour), holding back every ready task of the proposal when it refuses
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/src/discipline/build.py", "lens": "behaviour", "title": "`integrate --slice` works without a slicing having been prepared: it skips the out-of-path check and can turn a proposal's committed ready tasks into drafts", "unit": "records"} -->
+
+- [ ] **A21. `integrate --slice` refuses an unprepared slicing, but the help text and SPEC still say every refusal turns the tasks it wrote into drafts** — built (plugins/discipline/src/discipline/build.py:34)
+  Review (contracts): What should `build integrate --slice` do when no slicing of the proposal was prepared, or when its task file or start tree is gone? Without the start tree, the command cannot tell what the slicing changed or which tasks it wrote.
+  - [x] Refuse with exit 2, commit nothing and hold nothing back, so tasks that were already committed never turn into drafts _(recommended, built)_
+  - [ ] Refuse and turn every ready task of the proposal into a draft
+  - [ ] Integrate anyway, treating every changed file under the proposal's paths as the slicing's work
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/src/discipline/build.py", "lens": "contracts", "title": "`integrate --slice` refuses an unprepared slicing, but the help text and SPEC still say every refusal turns the tasks it wrote into drafts", "unit": "records"} -->
+
 ## Settled

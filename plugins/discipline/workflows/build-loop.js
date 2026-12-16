@@ -3,7 +3,7 @@ export const meta = {
   description: 'Build accepted proposals: plan ready tasks → builder per task → verify (tests, gate) → list assumptions → review loop → commit, a task or a batch at a time, until nothing is ready',
   whenToUse: 'To build the tasks of accepted proposals unattended. Each round plans what can start (`discipline build plan`), builds it, verifies it with `discipline tasks built`, and lists the builders’ assumptions; when the batch closes (`build.batch`, one task by default), it runs the review loop over what the batch built, and commits it when the commit policy lets agents commit. Args: { maxTasks?: number (default build.maxTasks, 8), concurrency?: number (default build.concurrency, 1; more builds tasks whose paths don’t overlap in parallel worktrees), review?: boolean (default true), stopAt?: number, stopAt5h?: number (usage limits, as in the review loop) }. Progress: `discipline tasks list`.',
   phases: [
-    { title: 'Plan', detail: 'process answered assumptions; review and commit tasks built earlier and awaiting review; pick the tasks that can start, or close the open batch' },
+    { title: 'Plan', detail: 'process answered assumptions; write the tasks of accepted proposals without them (or return a thin proposal), committed on their own; review and commit tasks built earlier and awaiting review; pick the tasks that can start, or close the open batch' },
     { title: 'Build', detail: 'one builder per task, inside its paths; in parallel worktrees when concurrency > 1 and no batch is open' },
     { title: 'Verify', detail: 'bring the work back, then `discipline tasks built --strict` (with `--affected` in batches): acceptance tests, tests with code, the gate, then the smoke command when the project has one; one repair attempt' },
     { title: 'Review', detail: 'the review loop over the units the batch built, once' },
@@ -72,6 +72,17 @@ export const meta = {
 // - A builder that reports it didn't finish gets the repair attempt with its own problems as the brief.
 // - A failure stops the loop rather than being worked around: a task that can't be verified after one
 //   repair stays `building`, for a person or the next session, and the result says why.
+// - Accepted proposals without tasks (docs/proposals/accept-to-build.md §3.2, §3.3, §3.5; decision
+//   2026-12-16-accept-to-build-a-recorded-committed-acceptance-the-build-lo): after the answers step, when no
+//   batch is open, each proposal in the plan's `toSlice`, in order, gets one slicing agent (`slice:<name>`,
+//   the builder's type, confined by `discipline build prepare --slice` to docs/tasks/<name>/ and the
+//   proposal's file) that follows `discipline doc tasks`: it writes the tasks, or returns the proposal.
+//   `discipline build integrate --slice` then says from the repository what it left and, when agents commit, commits it
+//   on its own ("Tasks for <name>" or "Return <name>: <n> questions", `Verified: none (records only)`),
+//   before anything is built. A return is logged with its reasons and the loop goes on; a slicing agent that
+//   fails, or leaves neither (or anything else it refuses), stops the loop, the tasks it wrote held
+//   back as drafts. Then the plan runs again. Each proposal is sliced once per run; `skipped` ones are logged
+//   once per run.
 // - Every run ends by logging itself in .claude/review/runs.jsonl (`discipline build record`): when it
 //   started, the agents it spawned (the review loop it calls logs its own run), the tasks it started,
 //   the repair attempts, and the steps whose agent returned nothing (flakes).
@@ -116,7 +127,9 @@ const PLAN = {
     settings: { type: 'object', description: 'build {concurrency, maxTasks, batch}, commits {by, push, pushDefault, granularity}, gate, affectedGate, smoke, fixGate, targetedChecks' },
     batch: { type: 'object', description: 'limits {tasks, lines}, open (task ids), lines, close (why the open batch closes now, "" while a task may join it)' },
     quota: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
-    now: { type: 'number', description: 'the time of the plan (ms); the first round\'s is when the run started' },
+    toSlice: { type: 'array', items: { type: 'object' }, description: 'accepted proposals without tasks the loop writes tasks for: proposal, file, acceptedBy' },
+    skipped: { type: 'array', items: { type: 'object' }, description: 'the other accepted proposals without tasks: proposal, why' },
+    now:{ type: 'number', description: 'the time of the plan (ms); the first round\'s is when the run started' },
   },
   required: ['selected', 'waiting', 'settings', 'quota'],
 }
@@ -154,6 +167,20 @@ const BATCH_BUILT = {
     ...BUILT.properties,
     assumptions: { type: 'array', items: { ...ASSUMPTION, properties: { ...ASSUMPTION.properties, task: { type: 'string', description: 'the id of the batch\'s task it belongs to' } } } },
   },
+}
+// What a slicing agent reports; the loop trusts the repository (`discipline build integrate --slice`), not this.
+const SLICED = {
+  type: 'object',
+  properties: {
+    finished: { type: 'boolean', description: 'true when you wrote the tasks, or returned the proposal' },
+    outcome: { type: 'string', enum: ['tasks', 'returned'] },
+    tasks: { type: 'array', items: { type: 'string' }, description: 'the ids of the tasks you wrote' },
+    drafts: { type: 'array', items: { type: 'string' }, description: 'the draft tasks, each with its reason' },
+    reasons: { type: 'array', items: { type: 'string' }, description: 'for a return: why it is back' },
+    summary: { type: 'string' },
+    problems: { type: 'array', items: { type: 'string' }, description: 'anything you could not do' },
+  },
+  required: ['finished', 'summary'],
 }
 const STEP = {
   type: 'object',
@@ -236,7 +263,7 @@ const builtJson = (output) => {
   try { return line ? JSON.parse(line) : null } catch (e) { return null }
 }
 
-const results = { built: [], committed: [], assumptions: 0, failures: [], problems: [], rounds: 0 }
+const results = { built: [], committed: [], assumptions: 0, failures: [], problems: [], rounds: 0, sliced: [], returned: [] }
 let stopped = null
 const maxTasks = A.maxTasks || null
 let started = 0
@@ -245,6 +272,8 @@ let runStarted = null // the first plan's `now`: when this run started
 const tasksStarted = []
 let repairs = 0
 const pendingTried = new Set() // review-pending tasks this run reviewed: never reviewed twice
+const sliceTried = new Set() // proposals this run wrote tasks for (or returned): never sliced twice
+const skipLogged = new Set() // `skipped` proposals, with their reason, logged once per run
 // The open batch: tasks verified and not yet reviewed and committed, with the lines of code they changed.
 let open = []
 let openLines = 0
@@ -279,7 +308,7 @@ const reviewUnits = async (units) => {
     return true
   }
   try {
-    const rev = await workflow('discipline:review-loop', { ...(units.length ? { units } : {}), ...(stopAt ? { stopAt } : {}), ...(stopAt5h ? { stopAt5h } : {}) })
+    const rev = await workflow('discipline:review-loop', { units, ...(stopAt ? { stopAt } : {}), ...(stopAt5h ? { stopAt5h } : {}) })
     const ok = !!rev && !rev.aborted && !rev.stoppedForQuota && !(rev.failedUnits && rev.failedUnits.length)
     if (rev && rev.stoppedForQuota) stopped = stopped || 'usage limit reached during the review'
     if (!ok) log('the review did not complete; the built tasks stay review-pending and are not committed')
@@ -418,6 +447,60 @@ const closeBatch = async (round, why, unverified = [], quota = false, approvedOn
   }
 }
 
+// ---------------------------------------------------------------- Writing an accepted proposal's tasks
+const slicePrompt = (s) => `You are writing the tasks of the accepted proposal ${s.proposal} (${s.file}${(s.acceptedBy || []).length ? `, accepted by ${s.acceptedBy.join(', ')}` : ''}) inside the build-loop workflow. This step writes tasks; it builds nothing.
+Work in the repository root.
+
+Run \`discipline doc tasks\` and follow that guide for this proposal: read it and what it rests on, run its substance check, then either write its tasks (\`discipline tasks new "<title>" --proposal ${s.proposal} ...\`, filling in each brief; a step you can't slice with confidence becomes a \`--draft\` task with the reason), or, when the proposal fails the check as a whole, return it (\`discipline proposals return ${s.proposal} --reason ... --question ...\`) and write no task.
+
+Change only docs/tasks/${s.proposal}/ and, for a return, ${s.file}: the plugin's hook refuses edits anywhere else, and the loop refuses the slicing if anything else changed. In this step \`discipline tasks new\` and \`discipline proposals return\` for this proposal are the commands you run that change the records; your agent instructions forbid \`discipline tasks\` commands otherwise, and that still holds for every other one. Never commit: the loop commits the tasks, or the return, on their own.
+Return finished=true with outcome "tasks" and the ids written (drafts named in \`drafts\` with their reasons), or outcome "returned" with the reasons; finished=false with the problems when you could do neither.`
+
+// What `discipline build integrate --slice` printed (its JSON line), null when there is none.
+const slicedJson = (output) => {
+  const j = builtJson(output)
+  return j && typeof j.outcome === 'string' ? j : null
+}
+
+// Write one proposal's tasks (or return it): "" when done, else why the loop stops.
+const sliceProposal = async (s) => {
+  const name = s.proposal
+  const confined = await run(`confine-slice:${name}`, 'Plan', `${RP} build prepare --slice ${name}`)
+  if (!confined || !confined.ok) {
+    const why = `could not confine the slicing: ${confined ? String(confined.output || '').slice(-400) : 'the step failed'}`
+    results.failures.push({ id: name, why })
+    return `the tasks of ${name} are not written: ${why}`
+  }
+  const agentsCommit = settings.commits && settings.commits.by === 'agent'
+  const r = await spawn(slicePrompt(s), { label: `slice:${name}`, phase: 'Plan', schema: SLICED, agentType: BUILDER })
+  if (!r || r.finished === false) {
+    // Released, and whatever it wrote held back as drafts: nothing is built from a half-written set.
+    const end = await run(`sliced:${name}`, 'Plan', `${RP} build integrate --slice ${name} --failed`)
+    const why = r ? `the slicing agent did not finish: ${(r.problems || []).join('; ') || r.summary || 'nothing said'}` : 'the slicing agent failed'
+    results.failures.push({ id: name, why: `${why}${end ? `; ${String(end.output || '').slice(-300)}` : ''}` })
+    return `the tasks of ${name} are not written: ${why}; nothing of it is built`
+  }
+  const end = await run(`sliced:${name}`, 'Plan', `${RP} build integrate --slice ${name}${agentsCommit ? ' --commit' : ''}`)
+  const got = end && end.ok ? slicedJson(end.output) : null
+  if (!got) {
+    const why = end ? String(end.output || '').slice(-400) : 'the step failed'
+    results.failures.push({ id: name, why: `the slicing was refused: ${why}` })
+    return `the tasks of ${name} are not written: ${why}; nothing of it is built`
+  }
+  const committed = got.committed ? ` (committed ${got.committed})` : ''
+  if (got.outcome === 'returned') {
+    const reasons = Array.isArray(got.reasons) ? got.reasons : []
+    log(`${name} is returned to its author${committed}: ${reasons.join('; ') || 'see its "Returned" section'}`)
+    results.returned.push({ proposal: name, reasons, questions: got.questions || 0 })
+  } else {
+    const written = Array.isArray(got.tasks) ? got.tasks : []
+    const drafts = Array.isArray(got.drafts) ? got.drafts : []
+    log(`wrote ${written.length} task${written.length === 1 ? '' : 's'} for ${name}${drafts.length ? ` (${drafts.length} draft${drafts.length === 1 ? '' : 's'}, waiting for a session: ${drafts.join(', ')})` : ''}${committed}`)
+    results.sliced.push({ proposal: name, tasks: written, drafts })
+  }
+  return ''
+}
+
 // The review-pending tasks the current round left to a live review run: whatever stops the loop in that
 // round, the result names them (`reviewHeld`), as they are built and uncommitted.
 let heldThisRound = []
@@ -448,6 +531,27 @@ for (let round = 1; ; round++) {
     )
     if (done && done.ok) { log(`processed ${answered} answered assumption(s)`); continue }
     log('could not process the answered assumptions; building on')
+  }
+  // Accepted proposals without tasks (docs/proposals/accept-to-build.md §3.3): the ones the loop may not
+  // slice are logged once per run with the reason; the others get their tasks written, each committed on its
+  // own when agents commit, then the plan runs again before anything is built. Not while a batch is open:
+  // its work is in the tree, and it closes first.
+  for (const s of (plan.skipped || []).filter((x) => x && x.proposal)) {
+    const key = `${s.proposal}: ${s.why}`
+    if (skipLogged.has(key)) continue
+    skipLogged.add(key)
+    log(`${s.proposal} is accepted without tasks, and the loop doesn't write them: ${s.why || 'no reason given'}`)
+    results.skipped = (results.skipped || []).concat({ proposal: s.proposal, why: s.why || '' })
+  }
+  const toSlice = !open.length ? (plan.toSlice || []).filter((s) => s && s.proposal && !sliceTried.has(s.proposal)) : []
+  if (toSlice.length) {
+    for (const s of toSlice) {
+      sliceTried.add(s.proposal)
+      const why = await sliceProposal(s)
+      if (why) { stopped = why; break }
+    }
+    if (stopped) break
+    continue
   }
   // Tasks built earlier (another run, a person) and awaiting review: reviewed and committed first, as a
   // batch of their own, before anything new is built (docs/proposals/gate-speed.md §3.7). Not with the
