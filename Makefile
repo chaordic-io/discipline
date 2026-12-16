@@ -8,11 +8,12 @@ DISCIPLINE := $(PLUGIN)/bin/discipline
 
 check: lint test discipline validate
 
-# Every Python module compiles, and the workflow script parses (a workflow ends with a top-level
-# `return`, so it is parsed as a function body), as do the tests' node helpers. compileall -q prints
-# nothing unless a module fails to compile, and then names the file and line.
+# Every Python module (the plugin's and .github/release.py) compiles, and the workflow script parses
+# (a workflow ends with a top-level `return`, so it is parsed as a function body), as do the tests'
+# node helpers. compileall -q prints nothing unless a module fails to compile, and then names the file
+# and line.
 lint:
-	python3 -m compileall -q $(PLUGIN)/src $(PLUGIN)/hooks $(PLUGIN)/tests
+	python3 -m compileall -q $(PLUGIN)/src $(PLUGIN)/hooks $(PLUGIN)/tests .github
 	node $(PLUGIN)/tests/parse_workflow.js $(PLUGIN)/workflows/*.js
 	for f in $(PLUGIN)/tests/*.js; do node --check "$$f" || exit 1; done
 

@@ -22,7 +22,8 @@ this file. Budget: 80 lines. -->
 review of a unit whose only change was a generated (globalExclude'd) file; plus the same class found by
 a sweep (units_touched: lens context, overlapping units; a batch with no units starts no review). The
 rest of the sweep is in STATUS follow-ups. docs/proposals/commit-stops.md (0.8.0) waits for the
-maintainer's answers to §Q. Open for the maintainer: tag 0.7.1 (date its CHANGELOG heading); the evals
+maintainer's answers to §Q. A pushed v* tag now drafts a GitHub release (.github/workflows/release.yml,
+checked by .github/release.py); not yet run on GitHub. Open for the maintainer: tag 0.7.1 (date its CHANGELOG heading); the evals
 proposal (later); an affectedGate here. Untracked docs/.allmend, docs/AGENTS.md, docs/Inbox.md,
 docs/templates/, docs/views/ are not ours. Git identity set locally.
 

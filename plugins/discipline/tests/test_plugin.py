@@ -976,5 +976,91 @@ class ManifestTest(unittest.TestCase):
             self.assertIn("READ-ONLY", r.stdout, lens)
 
 
+class ReleaseScriptTest(unittest.TestCase):
+    """.github/release.py: the release workflow drafts a release only for a tag every versioned file and
+    a dated CHANGELOG heading carry, with that CHANGELOG section as its notes."""
+
+    def setUp(self) -> None:
+        import runpy  # noqa: PLC0415
+        self.release = runpy.run_path(str(REPO / ".github/release.py"))
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        self.write("0.2.0", "## 0.2.0 (2026-12-16)\n\nFixes.\n\n### Migration\n\nNothing.\n\n"
+                   "## 0.1.0 (2026-01-01)\n\nFirst.\n")
+
+    def write(self, version: str, sections: str, pin: str | None = None) -> None:
+        plugin = self.root / "plugins/discipline"
+        (plugin / ".claude-plugin").mkdir(parents=True, exist_ok=True)
+        (plugin / "src/discipline").mkdir(parents=True, exist_ok=True)
+        (plugin / ".claude-plugin/plugin.json").write_text(json.dumps({"name": "discipline", "version": version}))
+        (plugin / "src/discipline/__init__.py").write_text(f'__version__ = "{version}"\n')
+        line = ('uvx --from "git+https://github.com/chaordic-io/discipline@v'
+                f'{pin or version}#subdirectory=plugins/discipline" discipline check\n')
+        (self.root / "README.md").write_text(line)
+        (plugin / "README.md").write_text(line)
+        (self.root / "CHANGELOG.md").write_text(f"# Changelog\n\nIntro.\n\n{sections}")
+
+    def notes(self, tag: str) -> str:
+        return self.release["notes"](tag, self.root)
+
+    def refused(self, tag: str) -> str:
+        with self.assertRaises(self.release["NotReleasable"]) as e:
+            self.notes(tag)
+        return str(e.exception)
+
+    def test_a_releasable_tag_gets_its_changelog_section_without_the_heading(self) -> None:
+        self.assertEqual(self.notes("v0.2.0"), "Fixes.\n\n### Migration\n\nNothing.\n")
+
+    def test_the_last_section_runs_to_the_end_of_the_changelog(self) -> None:
+        self.write("0.1.0", "## 0.1.0 (2026-01-01)\n\nFirst.\n")
+        self.assertEqual(self.notes("v0.1.0"), "First.\n")
+
+    def test_a_tag_that_is_not_a_version_is_refused(self) -> None:
+        for tag in ("0.2.0", "v0.2", "v0.2.0-rc1", "vnext"):
+            self.assertIn("v<major>.<minor>.<patch>", self.refused(tag), tag)
+
+    def test_a_tag_the_versioned_files_dont_carry_is_refused_naming_them(self) -> None:
+        message = self.refused("v0.3.0")
+        for f in ("plugin.json", "__init__.py", "README.md"):
+            self.assertIn(f, message)
+
+    def test_a_stale_readme_pin_is_refused(self) -> None:
+        self.write("0.2.0", "## 0.2.0 (2026-12-16)\n\nFixes.\n", pin="0.1.0")
+        self.assertIn("README.md has 0.1.0", self.refused("v0.2.0"))
+
+    def test_an_unreleased_or_undated_heading_is_refused(self) -> None:
+        for heading in ("## 0.2.0 (unreleased)", "## 0.2.0"):
+            self.write("0.2.0", f"{heading}\n\nFixes.\n")
+            self.assertIn("not dated", self.refused("v0.2.0"), heading)
+
+    def test_a_missing_duplicate_or_empty_section_is_refused(self) -> None:
+        self.write("0.2.0", "## 0.1.0 (2026-01-01)\n\nFirst.\n")
+        self.assertIn("found 0", self.refused("v0.2.0"))
+        self.write("0.2.0", "## 0.2.0 (2026-12-16)\n\nA.\n\n## 0.2.0 (2026-12-17)\n\nB.\n")
+        self.assertIn("found 2", self.refused("v0.2.0"))
+        self.write("0.2.0", "## 0.2.0 (2026-12-16)\n\n## 0.1.0 (2026-01-01)\n\nFirst.\n")
+        self.assertIn("empty", self.refused("v0.2.0"))
+
+    def test_the_command_prints_the_notes_or_refuses_with_exit_1(self) -> None:
+        script = str(REPO / ".github/release.py")
+        ok = subprocess.run([sys.executable, script, "v0.7.0"], capture_output=True, text=True, cwd=REPO)
+        refused = subprocess.run([sys.executable, script, "vnext"], capture_output=True, text=True, cwd=REPO)
+        usage = subprocess.run([sys.executable, script], capture_output=True, text=True, cwd=REPO)
+        # This checkout carries one version, so the earlier one is refused for the versioned files.
+        self.assertEqual((ok.returncode, ok.stdout), (1, ""))
+        self.assertIn("carry another version", ok.stderr)
+        self.assertEqual(refused.returncode, 1)
+        self.assertEqual(usage.returncode, 2)
+
+    def test_the_release_workflow_runs_the_script_then_the_gate_then_drafts(self) -> None:
+        workflow = (REPO / ".github/workflows/release.yml").read_text()
+        self.assertIn('tags: ["v*"]', workflow)
+        steps = [workflow.index(s) for s in ('python3 .github/release.py "$GITHUB_REF_NAME"', "make check",
+                                             'gh release create "$GITHUB_REF_NAME"')]
+        self.assertEqual(steps, sorted(steps), "releasable, then the gate, then the draft")
+        self.assertIn("--draft", workflow)
+        self.assertNotIn("--latest", workflow)
+
+
 if __name__ == "__main__":
     unittest.main()
