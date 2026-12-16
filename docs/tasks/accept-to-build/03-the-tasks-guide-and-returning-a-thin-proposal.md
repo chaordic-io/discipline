@@ -1,13 +1,19 @@
 ---
 title: The tasks guide and returning a thin proposal
 proposal: docs/proposals/accept-to-build.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/skills/tasks/, plugins/discipline/skills/working/SKILL.md, plugins/discipline/src/discipline/doc.py, plugins/discipline/src/discipline/proposals.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/tests/test_proposals.py, plugins/discipline/tests/test_plugin.py, README.md] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [accept-to-build/01] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [§6]                   # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_proposals.py, plugins/discipline/tests/test_plugin.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-16T20:29:24.063Z'
+base: ce7c5dae29c77312928848ac646ced7c7f76acbd
+built: '2026-12-16T20:45:58.082Z'
+built-tree: 851f5b472e344c3bf1c27ab51db2ecc22e489366
+units: [cli, method, records]
+blocked-by:
 ---
 
 ## Brief

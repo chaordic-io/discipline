@@ -33,8 +33,10 @@ Commands are the `discipline` CLI from the plugin; `discipline help` lists them.
    options with trade-offs, the open questions with a recommended answer each, and numbered build
    steps. Statements about laws, standards or third-party behaviour cite their source and are marked
    *(verify)* until checked against the primary source. Batch the questions; build only once they are
-   answered. When the user accepts it (`status: accepted`), its build steps become tasks in
-   `docs/tasks/` (see "Tasks and the queue"): accepting the proposal is the approval to build all of it.
+   answered. When the user accepts it, record the acceptance with `discipline proposals accept <name>
+   --by <person>` on their word, naming them (never on your own judgement), and commit it on its own
+   with the trailers the command prints. Accepting the proposal is the approval to build all of it: its
+   build steps become tasks in `docs/tasks/` (see "Tasks and the queue").
 3. **Spec first.** Read the relevant `docs/SPEC.md` section, change the behaviour, update the spec, and
    add a decision in `docs/decisions/` (`--kind product`): trigger, decision, alternatives turned
    down, spec reference.
@@ -146,13 +148,12 @@ The defence is to keep every assumption visible until the user has confirmed or 
 A task is one build step of an accepted proposal, in a file of its own: `docs/tasks/<proposal>/<NN>-<slug>.md`,
 its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict over statuses.
 
-- **From proposal to tasks.** When a proposal is accepted, turn its "Build steps" into tasks:
-  `discipline tasks new "<title>" --proposal <name> --owns <paths> [--depends-on <id> ...]
-  [--spec <section> ...] [--acceptance <test> ...]`, then fill in each task's brief (what to build, the
-  spec sections and decisions it rests on, what done looks like). Splitting the steps is technical work:
-  no second approval. `owns` names the paths the task changes; `--exclusive` marks one that must run
-  alone (a rename across the code, a dependency upgrade); `--alone` one the build loop commits in a batch
-  of its own (a migration, shared configuration, the gate itself). A task still being worked out is `--draft`.
+- **From proposal to tasks.** When a proposal is accepted, turn its "Build steps" into tasks as
+  `/discipline:tasks` says (`discipline doc tasks` outside Claude Code): it first checks that the
+  proposal says why, and for each step what to build, where and what done looks like, and returns one
+  that doesn't to its author (`discipline proposals return`) instead of guessing; then one task per
+  step (`discipline tasks new`), each with its brief. Splitting the steps is technical work: no second
+  approval.
 - **The queue** is the accepted proposals, oldest first, each one's tasks in order.
   `discipline tasks plan` names the next task that can start (`--max N` for several at once, with
   paths that don't overlap): its proposal is accepted, every task it depends on is done, no blocking

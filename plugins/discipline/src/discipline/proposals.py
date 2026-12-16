@@ -9,6 +9,14 @@
                                       Answers"; the rest of the file is kept byte for byte. It doesn't
                                       commit: it prints the commit to make, on its own, with `Proposal:`
                                       and `Accepted-by:` trailers
+    discipline proposals return NAME --reason TEXT [--reason TEXT ...] [--question TEXT ...]
+                                      [--check substance|structure]
+                                      send an accepted proposal back to its author: `status: proposal`,
+                                      `returned` (today), `accepted-by` kept, and a "## Returned (<date>)"
+                                      section with the check it failed, a bullet per reason ("<section
+                                      or build step>: <what is missing>"), then the numbered questions.
+                                      It doesn't commit: it prints the commit to make, on its own, with a
+                                      `Proposal:` trailer
 
 A proposal is a file `docs/proposals/<name>.md` (TEMPLATE.md is the template, never a proposal); NAME is
 `<name>`, `<name>.md` or the path. An agent runs `accept` only when a person says they accept, naming them
@@ -30,6 +38,11 @@ What the build loop may slice (§3.2), read by `discipline build plan` (`toSlice
 structure is complete, and no commit with a `Proposal: <name>` (or `docs/proposals/<name>.md`) trailer
 changed a path outside the records (docs/, .agents/, .claude/): its acceptance, return and task commits
 change records only. Otherwise it is skipped with the first reason that holds.
+
+Returning (§3.5, the slicing agent's substance check in /discipline:tasks) refuses unless the status is
+`accepted`, and refuses a proposal that has task files already (its failing steps become `--draft` tasks
+instead). The section goes before "Built" (or at the end); an earlier return's section is kept. Accepting
+again removes `returned` and keeps the sections, as history.
 """
 from __future__ import annotations
 
@@ -162,6 +175,7 @@ class Proposal:
     accepted_by: list[str] = field(default_factory=list)
     accepted: str = ""
     returned: str = ""
+    returned_why: str = ""  # the first reason of its latest "Returned" section
     tasks: int = 0
     missing: list[str] = field(default_factory=list)  # the required sections that are empty
     error: str = ""
@@ -173,6 +187,7 @@ class Proposal:
     def as_json(self) -> dict:
         d = asdict(self)
         d["acceptedBy"] = d.pop("accepted_by")
+        d["returnedWhy"] = d.pop("returned_why")
         d["proposal"] = d.pop("name")
         d["complete"] = self.complete
         return d
@@ -215,6 +230,8 @@ def load(path: Path, tasks_dir: Path | None = None) -> Proposal:
     p.accepted_by = [v for v in frontmatter.as_list(meta.get("accepted-by")) if v and not v.startswith("<")]
     p.accepted, p.returned = _one(meta, "accepted"), _one(meta, "returned")
     p.missing = structure(text)
+    if p.returned:
+        p.returned_why = returned_reason(text)
     return p
 
 
@@ -354,13 +371,7 @@ def _add_answer(text: str, line: str) -> str:
             heads.append((i, l[3:].strip()))
     start = next((i for i, h in heads if h.startswith("Q-a")), None)
     if start is None:
-        built = next((i for i, h in heads if h.lower().startswith("built")), len(lines))
-        if lines and not lines[-1].endswith("\n") and built == len(lines):
-            lines[-1] += "\n"
-        block = ["## Q-a. Answers\n", "\n", f"- {line}\n"] + (["\n"] if built < len(lines) else [])
-        if built == len(lines) and lines and lines[-1].strip():
-            block.insert(0, "\n")
-        return "".join(lines[:built] + block + lines[built:])
+        return _insert_section(text, f"## Q-a. Answers\n\n- {line}\n")
     end = next((i for i, _ in heads if i > start), len(lines))
     last = end - 1
     while last > start and not lines[last].strip():
@@ -446,6 +457,94 @@ def accept(name: str, people: list[str], today: str | None = None, directory: Pa
     return path
 
 
+# ---- returning ----------------------------------------------------------------------------------------
+
+CHECKS = ("substance", "structure")
+
+
+def _clean(items: list[str]) -> list[str]:
+    """The items, each on one line (a newline would break the list it goes in), blanks left out."""
+    return [" ".join(i.split()) for i in items if i and i.strip()]
+
+
+def returned_section(date: str, check: str, reasons: list[str], questions: list[str]) -> str:
+    """The "## Returned (<date>)" section: the check that failed, a bullet per reason, then the questions."""
+    out = [f"## Returned ({date})", "", f"The {check} check failed:", ""]
+    out += [f"- {r}" for r in reasons]
+    if questions:
+        out += ["", "Questions (answer them here, then accept the proposal again):", ""]
+        out += [f"{n}. {q}" for n, q in enumerate(questions, 1)]
+    return "\n".join(out) + "\n"
+
+
+def _insert_section(text: str, section: str) -> str:
+    """`text` with `section` before its "## Built" heading (outside code blocks), else at the end."""
+    lines = text.splitlines(keepends=True)
+    fenced, at = False, len(lines)
+    for i, l in enumerate(lines):
+        if _FENCE.match(l):
+            fenced = not fenced
+        if not fenced and l.startswith("## ") and l[3:].strip().lower().startswith("built"):
+            at = i
+            break
+    if at == len(lines):
+        head = "".join(lines)
+        if head and not head.endswith("\n"):
+            head += "\n"
+        return head + ("\n" if head.strip() and not head.endswith("\n\n") else "") + section
+    before = "".join(lines[:at])
+    if before and not before.endswith("\n\n"):
+        before += "\n" if before.endswith("\n") else "\n\n"
+    return before + section + "\n" + "".join(lines[at:])
+
+
+def return_text(text: str, name: str, reasons: list[str], questions: list[str], date: str,
+                check: str = "substance", tasks: int = 0) -> str:
+    """The proposal returned on `date`; ProposalError naming why it can't be."""
+    reasons, questions = _clean(reasons), _clean(questions)
+    if not reasons:
+        raise ProposalError("say why it is back: --reason \"<section or build step>: <what is missing>\"")
+    if check not in CHECKS:
+        raise ProposalError(f"--check is one of {', '.join(CHECKS)}")
+    try:
+        meta, _ = frontmatter.split(text)
+    except frontmatter.FrontMatterError as e:
+        raise ProposalError(f"{name}: unreadable front matter, {e}") from e
+    if meta is None:
+        raise ProposalError(f"{name} has no front matter")
+    status = _one(meta, "status")
+    if status != "accepted":
+        why = {"proposal": "is not accepted: there is nothing to return"}.get(
+            status, f"has status {status!r}" if status else "has no status")
+        raise ProposalError(f"{name} {why}; only a proposal with `status: accepted` can be returned")
+    if tasks:
+        raise ProposalError(f"{name} has {tasks} task file{'' if tasks == 1 else 's'} under docs/tasks/{name}/: a "
+                            "proposal is returned before any task is written; for steps that can't be sliced "
+                            "with confidence, write `--draft` tasks with the reason instead")
+    new = edit_front_matter(text, {"status": "proposal", "returned": date},
+                            after=("status", "date", "accepted-by", "accepted"))
+    return _insert_section(new, returned_section(date, check, reasons, questions))
+
+
+def return_commit_command(path: Path, name: str, questions: int) -> str:
+    """The commit to make, quoted for a shell: the return on its own, with its trailer."""
+    rel = shlex.quote(_rel(path))
+    message = f"Return {name}: {questions} question{'' if questions == 1 else 's'}"
+    args = ["git", "commit", "-m", message, "--trailer", f"Proposal: {name}"]
+    return f"git add {rel} && {shlex.join(args)} -- {rel}"
+
+
+def return_(name: str, reasons: list[str], questions: list[str], check: str = "substance",
+            today: str | None = None, directory: Path | None = None, tasks_dir: Path | None = None) -> Path:
+    """Return the proposal in its file, keeping every byte the return doesn't change (CRLF too)."""
+    path = resolve(name, directory)
+    raw = path.read_bytes().decode("utf-8")
+    new = return_text(raw.replace("\r\n", "\n"), path.stem, reasons, questions,
+                      today or dt.date.today().isoformat(), check, task_count(path.stem, tasks_dir))
+    path.write_bytes(keep_line_endings(raw, new).encode("utf-8"))
+    return path
+
+
 # ---- what the build loop may slice --------------------------------------------------------------------
 
 # The records: a commit that changed only these did no work on the proposal (§3.2).
@@ -518,16 +617,25 @@ def slicing(found: list[Proposal] | None = None) -> tuple[list[dict], list[dict]
 
 
 def returned_reason(text: str) -> str:
-    """The first line of a proposal's "## Returned" section (comments aside), "" without one."""
-    content = next((c for h, c in sections(frontmatter.strip(text)) if h.lower().startswith("returned")), "")
-    return next((l.strip() for l in _visible(content).splitlines() if l.strip()), "")
+    """Why a proposal was returned, "" without a "## Returned" section: the first visible line of its
+    latest one (comments aside), followed by the first bullet when that line ends with ":", as `return`
+    writes it ("The substance check failed:" and a bullet per reason)."""
+    found = [c for h, c in sections(frontmatter.strip(text)) if h.lower().startswith("returned")]
+    lines = [l.strip() for l in _visible(found[-1] if found else "").splitlines() if l.strip()]
+    if not lines:
+        return ""
+    first = lines[0]
+    if first.endswith(":"):
+        bullet = next((l[2:].strip() for l in lines[1:] if l.startswith(("- ", "* "))), "")
+        if bullet:
+            return f"{first} {bullet}"
+    return first
 
 
-def warnings(found: list[Proposal], to_slice: list[dict], root: Path | None = None) -> list[str]:
+def warnings(found: list[Proposal], to_slice: list[dict]) -> list[str]:
     """`discipline check`'s warnings (never problems, §3.4, §3.5): an accepted proposal without tasks that
     names no one in `accepted-by`, one waiting for its tasks (in `to_slice`), and a returned one with the
     first line of its reasons. Proposals accepted before, with tasks, get none."""
-    root = root or review.ROOT
     waiting = {s["proposal"] for s in to_slice}
     out = []
     for p in found:
@@ -540,11 +648,7 @@ def warnings(found: list[Proposal], to_slice: list[dict], root: Path | None = No
             out.append(f"{p.file} is accepted (by {by}) and waits for its tasks: the build loop writes them on its "
                        "next run")
         if p.returned:
-            try:
-                reason = returned_reason((root / p.file).read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError):
-                reason = ""
-            out.append(f"{p.file} was returned {p.returned}" + (f": {reason}" if reason else "")
+            out.append(f"{p.file} was returned {p.returned}" + (f": {p.returned_why}" if p.returned_why else "")
                        + " (answer the questions of its \"Returned\" section, then accept it again)")
     return out
 
@@ -553,7 +657,7 @@ def warnings(found: list[Proposal], to_slice: list[dict], root: Path | None = No
 
 def line(p: Proposal) -> str:
     acc = f" accepted by {people_text(p.accepted_by)}" + (f" {p.accepted}" if p.accepted else "") if p.accepted_by else ""
-    ret = f" returned {p.returned}" if p.returned else ""
+    ret = f" returned {p.returned}" + (f" ({p.returned_why})" if p.returned_why else "") if p.returned else ""
     shape = "structure complete" if not p.missing else f"empty: {', '.join(p.missing)}"
     if p.error:
         shape = p.error
@@ -570,7 +674,26 @@ def main(argv: list[str] | None = None) -> int:
     ac.add_argument("name", help="the proposal: its file name under docs/proposals/ (with or without .md) or its path")
     ac.add_argument("--by", action="append", required=True, metavar="PERSON",
                     help="who accepted it (a name or a role); repeat for several people")
+    rt = sub.add_parser("return", help="send an accepted proposal back with the reasons and questions")
+    rt.add_argument("name", help="the proposal: its file name under docs/proposals/ (with or without .md) or its path")
+    rt.add_argument("--reason", action="append", required=True, metavar="TEXT",
+                    help="a gap: \"<section or build step>: <what is missing>\"; repeat for each")
+    rt.add_argument("--question", action="append", default=[], metavar="TEXT",
+                    help="a question for the person, with options and a recommendation; repeat for each")
+    rt.add_argument("--check", choices=CHECKS, default="substance",
+                    help="the check it failed (default: substance)")
     a = ap.parse_args(argv)
+    if a.cmd == "return":
+        try:
+            path = return_(a.name, a.reason, a.question, a.check)
+        except (ProposalError, OSError, UnicodeDecodeError) as e:
+            print(f"discipline proposals return: {e}", file=sys.stderr)
+            return 1
+        n, r = len(_clean(a.question)), len(_clean(a.reason))
+        print(f"{_rel(path)}: returned ({r} reason{'' if r == 1 else 's'}, {n} question{'' if n == 1 else 's'}). "
+              "Commit the return on its own:")
+        print(f"  {return_commit_command(path, path.stem, n)}")
+        return 0
     if a.cmd == "list":
         found = all_proposals()
         if a.json:

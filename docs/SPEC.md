@@ -551,12 +551,13 @@ command fails at the commit of approved tasks, nothing is repaired and the loop 
 A person's acceptance of a proposal is recorded in it (docs/proposals/accept-to-build.md §3.1, §3.5,
 build step 1; decision docs/decisions/2026-12-16-accept-to-build-a-recorded-committed-acceptance-the-build-lo.md;
 `plugins/discipline/src/discipline/proposals.py`). What the build loop may slice and the check's
-warnings are build step 2; the rest of the proposal's flow (the loop writing the tasks, returns) is built
-by the later steps of that proposal.
+warnings are build step 2; the tasks guide and returning a proposal are build step 3; the loop writing
+the tasks is built by the later steps of that proposal.
 
 - **Listing:** `discipline proposals list [--json]` shows every `docs/proposals/<name>.md` but
-  `TEMPLATE.md`: its status, `accepted-by`, `accepted`, `returned`, the number of task files under
-  `docs/tasks/<name>/`, and whether its structure is complete (the empty sections otherwise).
+  `TEMPLATE.md`: its status, `accepted-by`, `accepted`, `returned` with the reason (below; `returnedWhy`
+  in `--json`), the number of task files under `docs/tasks/<name>/`, and whether its structure is
+  complete (the empty sections otherwise).
 - **Accepting:** `discipline proposals accept <name> --by <person> [--by …]` (an agent runs it only when
   a person says they accept, naming them) refuses unless the status is `proposal`, naming the status it
   has, and refuses a proposal whose structure is incomplete, naming the empty sections. Otherwise it sets
@@ -574,6 +575,22 @@ by the later steps of that proposal.
   a "Step" column, any cell but a leading number) or a numbered item. A missing section is empty; a
   heading inside a fenced code block is not a heading. It reads text: it catches the empty template, not
   a vague proposal.
+- **Writing the tasks:** the guide `/discipline:tasks` (`discipline doc tasks`) turns an accepted
+  proposal's build steps into tasks. It starts with the substance check (§3.5): the proposal says why
+  it is wanted and how it serves §0, and each build step says what to build, where (a spec section, or
+  files or an area of the code) and what done looks like, precisely enough for an acceptance test; what
+  the spec, the decisions and the code settle counts as said. A proposal that fails as a whole gets no
+  task and is returned; steps that fail alone become `--draft` tasks with the reason, the rest is
+  sliced (§Q 6). It ends with `discipline tasks list --proposal <name>` and `discipline check`.
+- **Returning:** `discipline proposals return <name> --reason <text> [--reason …] [--question <text> …]
+  [--check substance|structure]` refuses unless the status is `accepted`, and refuses a proposal with
+  task files (its failing steps become drafts instead) or without a reason. Otherwise it sets `status:
+  proposal` and `returned` (today), keeps `accepted-by` and `accepted`, and adds a section "## Returned
+  (<date>)" before "Built" (or at the end): "The <check> check failed:", a bullet per reason ("<section
+  or build step>: <what is missing>"), then the questions, numbered. Each reason and question is put on
+  one line; an earlier return's section is kept. It doesn't commit: it prints the commit to make, on its
+  own, "Return <name>: <n> questions" with a `Proposal: <name>` trailer. Accepting it again removes
+  `returned` and keeps the sections.
 - **What the build loop may slice** (§3.2): `discipline build plan` lists in `toSlice`
   (`{proposal, file, acceptedBy}`) each proposal with `status: accepted` and no task files under
   `docs/tasks/<name>/` when all hold: `accepted-by` names someone; its file is committed as it is
@@ -586,7 +603,8 @@ by the later steps of that proposal.
   status, are in neither list.
 - **Warnings** (§3.4, §3.5): `discipline check` warns, never fails, on an accepted proposal without task
   files that names no one in `accepted-by`, on one in `toSlice` (waiting for its tasks), and on one with
-  a `returned` date, with the first line of its "## Returned" section (comments aside). Proposals
+  a `returned` date, with its reason: the first line of its latest "Returned" section (comments aside),
+  followed by the section's first bullet when that line ends with ":". Proposals
   accepted before, with tasks, get none.
 
 ## 7. Phases

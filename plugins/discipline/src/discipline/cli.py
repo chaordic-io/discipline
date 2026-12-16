@@ -13,7 +13,8 @@
     discipline spec-rules             spec rules and the tests that pin them
     discipline ai-evals               prompts and their eval sets
     discipline handover               size budgets of the files every session reads
-    discipline doc <name>             a guide: engineering, working, stack, bootstrap, upgrade, answers, retro
+    discipline doc <name>             a guide: engineering, working, stack, bootstrap, upgrade, answers, retro,
+                                      tasks
     discipline work [--list]          this branch's work file (its continuation point)
     discipline gate [--affected] [--since REV] [--no-cache] [--json]
                                       run the project's gate, or with --affected only the checks
@@ -31,8 +32,10 @@
                                       approval of a task in a unit that always needs one, the
                                       `Verified:` line for a person's own commit, pushing the branch
                                       when agents push, repairing a batch whose gate fails
-    discipline proposals list|accept  the proposals with their status, acceptance and task count;
-                                      accept records a person's acceptance (`--by`), never commits
+    discipline proposals list|accept|return
+                                      the proposals with their status, acceptance and task count;
+                                      accept records a person's acceptance (`--by`); return sends an
+                                      accepted one back with its reasons and questions; neither commits
     discipline trace <ref>            how and why something was built: from a proposal, a task, an
                                       assumption or a file, to its request, decisions, commits and review
     discipline decisions new|list|confirm|index|check|search|migrate

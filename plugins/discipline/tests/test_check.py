@@ -585,7 +585,7 @@ class ProposalWarningsTest(unittest.TestCase):
         found = proposals.all_proposals(repo / "docs/proposals", repo / "docs/tasks")
         self.assertEqual([p.name for p in found if p.error], [])
         files = {p.file for p in found}
-        for w in proposals.warnings(found, [], repo):
+        for w in proposals.warnings(found, []):
             self.assertTrue(w.startswith("docs/proposals/"), w)
             self.assertIn(w.split(" ", 1)[0], files, w)
 

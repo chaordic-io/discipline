@@ -7,6 +7,7 @@
     discipline doc upgrade       moving a repository to a newer discipline version
     discipline doc answers       processing the assumptions people answered
     discipline doc retro         reading the method's signals and proposing changes to the project's own files
+    discipline doc tasks         turning an accepted proposal's build steps into tasks, or returning a thin one
 
 Inside Claude Code these are the plugin's skills (/discipline:<name>); this command gives the same text
 to subagents that can't invoke a skill, and to anyone outside Claude Code.
@@ -25,6 +26,7 @@ GUIDES = {
     "upgrade": ("upgrade", None),
     "answers": ("answers", None),
     "retro": ("retro", None),
+    "tasks": ("tasks", None),
 }
 
 

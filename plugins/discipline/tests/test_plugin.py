@@ -626,6 +626,62 @@ class RetroSkillTest(unittest.TestCase):
         self.assertIn("The skill never sends it", text)
 
 
+class TasksSkillTest(unittest.TestCase):
+    """The tasks guide (docs/proposals/accept-to-build.md §3.3, §3.5 "Substance", build step 3): it names
+    only commands and flags that exist (prompts are code: E10), checks the substance before writing any
+    task, and the working guide points to it."""
+
+    TEXT = (PLUGIN / "skills" / "tasks" / "SKILL.md").read_text()
+
+    def commands(self) -> list[str]:
+        """Every `discipline ...` the guide names: in backticks, and in its code blocks (continued lines joined)."""
+        spans = re.findall(r"`(discipline [^`]+)`", self.TEXT)
+        for block in re.findall(r"```\n(.*?)```", self.TEXT, re.S):
+            spans += [l.strip() for l in block.replace("\\\n", " ").splitlines() if l.strip().startswith("discipline ")]
+        return spans
+
+    def test_every_command_and_flag_it_names_exists(self) -> None:
+        spans = self.commands()
+        for needed in ("discipline proposals return", "discipline tasks new", "discipline tasks list --proposal",
+                       "discipline check", "discipline proposals accept"):
+            self.assertTrue(any(s.startswith(needed) for s in spans), needed)
+        for span in spans:
+            self.assertIsNone(command_span_error(span))
+        # Each flag the guide names, in a span or in its prose (`--check structure`), is one its command has:
+        # checked against that command's help, so a renamed or removed flag fails here.
+        for command, flags in ((["proposals", "return"], ("--reason", "--question", "--check")),
+                               (["tasks", "new"], ("--proposal", "--owns", "--depends-on", "--spec", "--acceptance",
+                                                   "--exclusive", "--alone", "--draft"))):
+            help_text = subprocess.run([DISCIPLINE, *command, "--help"], capture_output=True, text=True).stdout
+            for flag in flags:
+                self.assertIn(flag, self.TEXT, flag)
+                self.assertRegex(help_text, rf"(?<![\w-]){re.escape(flag)}(?![\w-])", (command, flag))
+
+    def test_the_substance_check_comes_before_any_task_and_it_ends_with_the_checks(self) -> None:
+        text = " ".join(self.TEXT.split())
+        substance = text.index("## 2. The substance check")
+        self.assertLess(substance, text.index("## 3. Write the tasks"))
+        check = text[substance:text.index("## 3. Write the tasks")]
+        for needed in ("why it is wanted", "`docs/SPEC.md` section 0", "**what** to build", "**where**",
+                       "**what done looks like**", "acceptance test", "counts as said", "write no task",
+                       "`--draft` task", "the reason"):
+            self.assertIn(needed, check, needed)
+        end = text[text.index("## 4. Check"):]
+        self.assertLess(end.index("`discipline tasks list --proposal <name>`"), end.index("`discipline check`"))
+
+    def test_the_working_guide_points_to_it_and_records_acceptance_with_the_command(self) -> None:
+        working = " ".join((PLUGIN / "skills/working/SKILL.md").read_text().split())
+        step = working.split("**From proposal to tasks.**", 1)[1].split("- **The queue**", 1)[0]
+        self.assertIn("`/discipline:tasks`", step)
+        self.assertIn("`discipline doc tasks`", step)
+        self.assertIn("`discipline proposals return`", step)
+        self.assertLess(len(step), 600)  # a pointer: the steps themselves are in the tasks guide
+        loop = working.split("2. **Proposal for features.**", 1)[1].split("3. **Spec first.**", 1)[0]
+        self.assertIn("`discipline proposals accept <name> --by <person>`", loop)
+        self.assertIn("on their word", loop)
+        self.assertIn("commit it on its own", loop)
+
+
 class FeedbackLoopDocsTest(unittest.TestCase):
     """The docs of the feedback loop (docs/proposals/feedback-loop.md, build step 6) claim only what is
     built: the README's command table names every command and subcommand, every `discipline ...` it and
@@ -966,7 +1022,7 @@ class ManifestTest(unittest.TestCase):
             self.assertEqual(tools, {"Read", "Grep", "Glob", "Bash"}, agent.name)
 
     def test_doc_and_checklist_commands_print_every_guide(self) -> None:
-        for name in ("engineering", "working", "stack", "bootstrap", "upgrade", "answers", "retro"):
+        for name in ("engineering", "working", "stack", "bootstrap", "upgrade", "answers", "retro", "tasks"):
             r = subprocess.run([DISCIPLINE, "doc", name], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, (name, r.stderr))
             self.assertNotIn("\n---\n", r.stdout[:20], name)  # frontmatter stripped

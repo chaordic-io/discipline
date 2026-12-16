@@ -307,6 +307,7 @@ flowchart LR
 | `/discipline:upgrade` | Move a repository to a newer plugin version. |
 | `/discipline:working` | The way of working (below), including tasks, the build loop and assumptions. |
 | `/discipline:answers` | Process the assumptions people answered: decisions, spec, tasks. |
+| `/discipline:tasks` | Turn an accepted proposal's build steps into tasks, after checking it says why, what, where and what done looks like; return a thin one to its author. |
 | `/discipline:retro` | Read the method's signals and propose changes to the project's own files, each citing its signal. |
 | `/discipline:engineering` | The engineering principles E1–E10. |
 | `/discipline:stack` | Choosing a stack: criteria S1–S7, shapes by product kind, capability checklist, examples. |
@@ -980,7 +981,7 @@ trailers or without a `Verified:` line, over-budget handover files.
 | `discipline check` | The gate checks. |
 | `discipline gate [--affected [--since REV]] [--no-cache] [--json]` | Run the project's gate, or with `--affected` only the checks the changed files affect (`affectedGate`); timed, logged and cached by scope. |
 | `discipline tasks new · list · plan · start · built · set` | Tasks from accepted proposals: create one; every task with its state (`--json` for a tracker); what can start next; mark one building, then built after its checks (records the units the review loop reviews next); block, drop or re-ready one. |
-| `discipline proposals list · accept` | The proposals with their status, who accepted each and when, their task count and whether their structure is complete (`--json` too); record a person's acceptance (`accept <name> --by <person>`), refused unless it is a `proposal` whose Request, Purpose fit, Design and Build steps are filled; it prints the commit to make and never commits. |
+| `discipline proposals list · accept · return` | The proposals with their status, who accepted each and when, whether and why one was returned, their task count and whether their structure is complete (`--json` too); record a person's acceptance (`accept <name> --by <person>`), refused unless it is a `proposal` whose Request, Purpose fit, Design and Build steps are filled; send an accepted proposal without tasks back to its author (`return <name> --reason <text> --question <text>`, each repeatable): `status: proposal`, `returned` and a "Returned" section with the reasons and the questions. Both print the commit to make and never commit. |
 | `discipline build plan · prepare · integrate · commit · approve · stamp · push · repair · reopen · cleanup · record` | The build loop's bookkeeping: what to build with the settings, each builder's brief (with the `builder` overlay) and when a batch closes (`--batch`); a builder's place (in place or a worktree) and guard; bringing a worktree's work back; committing through the gate with trailers and a `Verified:` line saying what ran; a person's approval of a task that changed a unit marked `"human": true` (`approve [--by <name>]`), which `commit` needs before it commits it with an `Approved-by:` trailer; printing that line for a person's own commit (`stamp`, running nothing); pushing the branch to its upstream when agents push (`commits.push`; never forced, never the default branch unless `commits.pushDefault`); confining one repair to a batch whose gate fails, and putting it back to building when it still fails; clearing what a dead run left; logging the run to `.claude/review/runs.jsonl`. |
 | `discipline assumptions [list] · add · settle` | The checklists in `docs/assumptions/`: what is open, answered, to discuss or unclear; add questions (built on, or `--blocking`; `--json` for several); settle an answer into its decision and, when it asks for a change, a task. |
 | `discipline trace <proposal \| task \| assumption \| file>` | How and why something was built: the request, decisions, tasks, commits, review outcomes and answers (`--json` too). |
@@ -997,7 +998,7 @@ trailers or without a `Verified:` line, over-budget handover files.
 | `discipline lenses new NAME --why R` | Add a lens of the project's own: its checklist, profile entry and review-context section. |
 | `discipline work [--list]` | This branch's work file, created if missing; or every branch in flight, from git. |
 | `discipline spec-rules` · `ai-evals` · `handover` | The individual checks, with details. |
-| `discipline doc engineering · working · stack · bootstrap · upgrade · answers · retro` | The guides, as text (for subagents and outside Claude Code). |
+| `discipline doc engineering · working · stack · bootstrap · upgrade · answers · retro · tasks` | The guides, as text (for subagents and outside Claude Code). |
 
 It acts on the git repository around the current directory. Inside Claude Code the plugin puts it on
 the PATH; elsewhere, run it with `uvx` as above or `uv tool install` it.
@@ -1014,7 +1015,7 @@ a change run the code being changed: start sessions with `claude --plugin-dir pl
 .claude-plugin/marketplace.json     the chaordic marketplace
 plugins/discipline/
   .claude-plugin/plugin.json        the plugin manifest (version)
-  skills/                           bootstrap (with templates/), upgrade, working, answers, engineering, stack, retro
+  skills/                           bootstrap (with templates/), upgrade, working, answers, engineering, stack, retro, tasks
   workflows/                        build-loop.js, review-loop.js
   agents/                           reviewer checklists, review-reader, builder
   hooks/                            the guard; resume on session start, work-file check on stop

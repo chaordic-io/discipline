@@ -72,4 +72,29 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Yes: diff the merge against its first parent
   - [ ] Other:
 
+- [ ] **A11. How does the return record which check failed (structure or substance)?** — built (task accept-to-build/03 · plugins/discipline/src/discipline/proposals.py (CHECKS, return_text); docs/SPEC.md §6.5 Returning)
+  The brief asks for the check that failed but names only `--reason` and `--question`; a hand-edited accepted proposal can still fail the structure check.
+  - [x] A `--check substance|structure` flag, default substance _(recommended, built)_
+  - [ ] Always substance, with structure failures left to `accept` and `build plan`
+  - [ ] Free text in the first `--reason`
+  - [ ] Other:
+
+- [ ] **A12. Should `proposals return` refuse a proposal that already has task files?** — built (task accept-to-build/03 · plugins/discipline/src/discipline/proposals.py return_text; docs/SPEC.md §6.5)
+  §3.5 returns a proposal before any task is written. Tasks left under a proposal that is back at `status: proposal` would never be planned.
+  - [x] Refuse, and point to `--draft` tasks for the failing steps _(recommended, built)_
+  - [ ] Allow it and leave the tasks in place
+  - [ ] Other:
+
+- [ ] **A13. Where does the Returned section go, and what does the shown reason say?** — built (task accept-to-build/03 · plugins/discipline/src/discipline/proposals.py _insert_section, returned_reason; docs/SPEC.md §6.5)
+  The brief says 'appends'. Q8 asks for the details of why a proposal is back, so the reason shown should name both the check and the first gap.
+  - [x] Before `## Built` (else at the end); the reason is the first line ('The <check> check failed:') plus the first bullet _(recommended, built)_
+  - [ ] Appended at the very end of the file; the reason is the first line only
+  - [ ] Other:
+
+- [ ] **A14. Where does a draft task's reason go?** — built (task accept-to-build/03 · plugins/discipline/skills/tasks/SKILL.md section 2)
+  `tasks new --draft` has no reason field, and §Q 6 asks for draft tasks with the reason.
+  - [x] The first line of its brief ('Draft: <what is missing>') with the question to settle _(recommended, built)_
+  - [ ] A `discipline tasks set <id> blocked --reason` instead
+  - [ ] Other:
+
 ## Settled

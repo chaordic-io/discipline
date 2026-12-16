@@ -23,6 +23,11 @@ Build step 5 of docs/proposals/accept-to-build.md (decision docs/decisions/2026-
   accepted proposal without tasks that is built gets `status: built`; one not built, accepted by a
   person, gets `discipline proposals accept`-style fields (accepted-by, accepted); the two template
   lines. /discipline:upgrade (skills/upgrade/SKILL.md) walks through it.
+- CHANGELOG Migration, also: the new `skills/tasks/` makes `tasks` a plugin skill name, so a custom lens
+  called `tasks` is now refused (`discipline check` fails, as in 0.7.0's "Reserved lens names"). Rename
+  such a lens (its key in `.agents/profile.json` `customLenses` and `overrides`, its checklist, its
+  entries in `.claude/review/units.json`, its `.agents/overlays/tasks.md`), the same steps as 0.7.0's;
+  /discipline:upgrade checks the profile for one.
 - Versions to 0.8.0: plugin.json, __init__.py, both READMEs' uvx pins, .agents/profile.json.
 
 ## Tests

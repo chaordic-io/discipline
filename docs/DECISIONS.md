@@ -8,6 +8,7 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
+| 2026-12-16 | [Returning a proposal: a section before Built, refused once it has tasks, reason is the check and the first gap](decisions/2026-12-16-returning-a-proposal-a-section-before-built-refused-once-it-.md) | technical | agent | build, method |  |
 | 2026-12-16 | [Releases drafted by CI from a pushed v* tag](decisions/2026-12-16-releases-drafted-by-ci-from-a-pushed-v-tag.md) | technical | together (maintainer) | method |  |
 | 2026-12-16 | [Records quote the user only where the words add something](decisions/2026-12-16-records-quote-the-user-only-where-the-words-add-something.md) | product | together (maintainer) | method, records |  |
 | 2026-12-16 | [proposals accept edits the front matter line by line, keeping comments and every other byte](decisions/2026-12-16-proposals-accept-edits-the-front-matter-line-by-line-keeping.md) | technical | agent | build |  |

@@ -1,9 +1,10 @@
-"""Proposals: recording a person's acceptance and the structure check (docs/proposals/accept-to-build.md
-§3.1, §3.5 "Structure", build step 1). The text edits are tested as pure functions; the command against
+"""Proposals: recording a person's acceptance, the structure check and returning a thin proposal
+(docs/proposals/accept-to-build.md §3.1, §3.5, build steps 1 and 3). The text edits are tested as pure functions; the command against
 real git repositories in temporary folders."""
 import datetime as dt
 import json
 import random
+import shutil
 import subprocess
 import sys
 import unittest
@@ -163,13 +164,18 @@ class SlicingRulesTest(unittest.TestCase):
         for p in (make(status="proposal"), make(status="built"), make(status="accepted", tasks=3),
                   make(status="building", tasks=2), make(status="accepted", accepted_by=["ann"])):
             with self.subTest(p):
-                self.assertEqual(proposals.warnings([p], [], REPO), [])
+                self.assertEqual(proposals.warnings([p], []), [])
         waiting = make(status="accepted", accepted_by=["ann", "bo"], accepted="2026-12-16")
-        self.assertEqual(proposals.warnings([waiting], [{"proposal": "x"}], REPO),
+        self.assertEqual(proposals.warnings([waiting], [{"proposal": "x"}]),
                          ["docs/proposals/x.md is accepted (by ann and bo, 2026-12-16) and waits for its tasks: the "
                           "build loop writes them on its next run"])
-        # A returned proposal whose file is gone still warns, without a reason.
-        self.assertEqual(proposals.warnings([make(status="proposal", returned="2026-12-16")], [], REPO),
+        # A returned proposal warns with the reason load() read (one source for `list` and `check`), or
+        # without one when it has none.
+        why = make(status="proposal", returned="2026-12-16", returned_why="Design: what")
+        self.assertEqual(proposals.warnings([why], []),
+                         ["docs/proposals/x.md was returned 2026-12-16: Design: what (answer the questions of its "
+                          "\"Returned\" section, then accept it again)"])
+        self.assertEqual(proposals.warnings([make(status="proposal", returned="2026-12-16")], []),
                          ["docs/proposals/x.md was returned 2026-12-16 (answer the questions of its \"Returned\" "
                           "section, then accept it again)"])
 
@@ -310,6 +316,113 @@ class AcceptTextTest(unittest.TestCase):
                                                            "- Accepted by ann, 2026-12-16. Recommendations accepted.\n")
 
 
+ACCEPTED = FILLED.replace("status: proposal ", "status: accepted ") \
+                 .replace("accepted-by:                 #", "accepted-by: [ann]           #") \
+                 .replace("accepted:                    #", "accepted: 2026-12-10         #")
+
+
+class ReturnTextTest(unittest.TestCase):
+    """Returning a thin proposal (docs/proposals/accept-to-build.md §3.5 "Substance", §Q-a Q8)."""
+
+    def ret(self, text: str = ACCEPTED, reasons=("Build step 1: what done looks like",),
+            questions=("What shows step 1 works? (a) a test of the numbering *(recommended)*",), **kw) -> str:
+        return proposals.return_text(text, "invoicing", list(reasons), list(questions), "2026-12-16", **kw)
+
+    def test_return_sets_the_fields_and_keeps_who_accepted(self):
+        new = self.ret()
+        meta = frontmatter.read(new)
+        self.assertEqual((meta["status"], meta["returned"], meta["accepted-by"], meta["accepted"]),
+                         ("proposal", "2026-12-16", ["ann"], "2026-12-10"))
+        head = new.split("\n---\n", 1)[0]
+        # status keeps its comment; returned goes right after accepted.
+        self.assertIn("status: proposal             # proposal | accepted", head)
+        self.assertIn("accepted: 2026-12-10         # the date it was accepted\nreturned: 2026-12-16\n", head)
+
+    def test_the_section_has_the_check_then_the_reasons_then_the_questions_before_built(self):
+        new = self.ret(reasons=["Build step 1: what done looks like", "Purpose fit: how it serves docs/SPEC.md §0"],
+                       questions=["First? (a) yes *(recommended)*", "Second?"])
+        section = new.split("## Returned (2026-12-16)\n", 1)[1].split("## Built", 1)[0]
+        self.assertEqual(section, "\nThe substance check failed:\n\n"
+                                  "- Build step 1: what done looks like\n"
+                                  "- Purpose fit: how it serves docs/SPEC.md §0\n\n"
+                                  "Questions (answer them here, then accept the proposal again):\n\n"
+                                  "1. First? (a) yes *(recommended)*\n2. Second?\n\n")
+        self.assertIn("<!-- Filled in when the user answers. -->\n\n## Returned (2026-12-16)\n", new)
+        # Everything else is the accepted proposal, byte for byte.
+        rest = new[:new.index("## Returned (")] + new[new.index("## Built"):]
+        self.assertEqual(body(rest), body(ACCEPTED))
+        self.assertEqual(self.ret(check="structure").count("The structure check failed:"), 1)
+
+    def test_reasons_and_questions_are_one_line_each_and_blanks_are_dropped(self):
+        new = self.ret(reasons=["Design:\n  where it goes", "  "], questions=["", "Which\nfile?"])
+        self.assertIn("- Design: where it goes\n\nQuestions", new)
+        self.assertIn("1. Which file?\n", new)
+        self.assertNotIn("2. ", new.split("## Returned", 1)[1])
+
+    def test_without_questions_there_is_no_questions_list(self):
+        new = self.ret(questions=())
+        self.assertNotIn("Questions (answer", new)
+        self.assertIn("- Build step 1: what done looks like\n\n## Built", new)
+
+    def test_without_a_built_section_it_goes_at_the_end(self):
+        text = ACCEPTED.split("## Built", 1)[0].rstrip("\n")
+        new = self.ret(text)
+        self.assertTrue(body(new).startswith(body(text) + "\n\n## Returned (2026-12-16)\n"), new[-300:])
+        self.assertTrue(new.endswith("1. What shows step 1 works? (a) a test of the numbering *(recommended)*\n"))
+        # A Built heading inside a code block is not the section.
+        fenced = text + "\n\n```\n## Built\n```\n"
+        self.assertTrue(body(self.ret(fenced)).startswith(body(fenced) + "\n## Returned"))
+
+    def test_the_reason_lists_and_checks_show_is_the_check_and_the_first_reason(self):
+        new = self.ret(reasons=["Build step 2: where", "Design: what"])
+        self.assertEqual(proposals.returned_reason(new), "The substance check failed: Build step 2: where")
+        # Returned twice (accepted again in between): the latest section speaks; the earlier one is kept.
+        again = proposals.accept_text(new, "invoicing", ["ann"], "2026-12-17")
+        twice = proposals.return_text(again, "invoicing", ["Design: what"], [], "2026-12-18")
+        self.assertLess(twice.index("## Returned (2026-12-16)"), twice.index("## Returned (2026-12-18)"))
+        self.assertEqual(proposals.returned_reason(twice), "The substance check failed: Design: what")
+
+    def test_the_reason_takes_a_star_bullet_and_a_colon_line_without_one_stands_alone(self):
+        star = FILLED + "\n## Returned\n\nReasons:\n\n* Design: what\n- Build step 1: where\n"
+        self.assertEqual(proposals.returned_reason(star), "Reasons: Design: what")
+        alone = FILLED + "\n## Returned\n\nReasons:\n\nnot a bullet\n"
+        self.assertEqual(proposals.returned_reason(alone), "Reasons:")
+
+    def test_accepting_after_a_return_clears_returned_and_keeps_the_section(self):
+        new = proposals.accept_text(self.ret(), "invoicing", ["bo"], "2026-12-17")
+        meta = frontmatter.read(new)
+        self.assertEqual((meta["status"], meta["accepted-by"], meta["accepted"]), ("accepted", ["bo"], "2026-12-17"))
+        self.assertNotIn("returned", meta)
+        self.assertIn("## Returned (2026-12-16)\n\nThe substance check failed:\n\n- Build step 1:", new)
+
+    def test_refusals(self):
+        for status, words in (("proposal", "is not accepted"), ("building", "has status 'building'"),
+                              ("built", "has status 'built'"), ("dropped", "has status 'dropped'")):
+            with self.subTest(status):
+                with self.assertRaises(proposals.ProposalError) as e:
+                    self.ret(ACCEPTED.replace("status: accepted ", f"status: {status} "))
+                self.assertIn(f"invoicing {words}", str(e.exception))
+                self.assertIn("`status: accepted`", str(e.exception))
+        with self.assertRaises(proposals.ProposalError) as e:
+            self.ret(tasks=2)
+        self.assertIn("has 2 task files", str(e.exception))
+        self.assertIn("--draft", str(e.exception))
+        for reasons in ((), ("  ",)):
+            with self.subTest(reasons):
+                with self.assertRaises(proposals.ProposalError) as e:
+                    self.ret(reasons=reasons)
+                self.assertIn("--reason", str(e.exception))
+        with self.assertRaises(proposals.ProposalError):
+            self.ret(check="vibes")
+        with self.assertRaises(proposals.ProposalError):
+            self.ret("no front matter\n")
+
+    def test_the_commit_to_make_is_quoted_with_its_trailer(self):
+        cmd = proposals.return_commit_command(Path("docs/proposals/invoicing.md"), "invoicing", 1)
+        self.assertEqual(cmd, "git add docs/proposals/invoicing.md && git commit -m 'Return invoicing: 1 question' "
+                              "--trailer 'Proposal: invoicing' -- docs/proposals/invoicing.md")
+
+
 class TemplateTest(unittest.TestCase):
     def test_the_templates_point_at_the_command_and_quote_the_line_it_writes(self):
         new = proposals.accept_text(FILLED, "invoicing", ["<people>"], "<date>")
@@ -435,6 +548,17 @@ class CommandTest(unittest.TestCase):
         # status and accepted-by and accepted changed (3), and the answers line added (1).
         self.assertEqual(diff[:2], ["4", "3"], self.repo.git("diff"))
 
+
+    def test_a_crlf_proposal_returned_keeps_crlf_on_every_line(self):
+        path = self.repo.root / "docs/proposals/billing.md"
+        path.write_bytes(ACCEPTED.replace("\n", "\r\n").encode())
+        self.repo.commit("crlf accepted")
+        self.ok("proposals", "return", "billing", "--reason", "Build step 1: what done looks like",
+                "--question", "What shows step 1 works?")
+        raw = path.read_bytes().decode()
+        self.assertIn("\r\n## Returned (", raw)
+        self.assertNotIn("\n", raw.replace("\r\n", ""))  # every line, the inserted section's too, ends CRLF
+        self.assertLess(raw.index("## Returned ("), raw.index("## Built"))
     def test_the_printed_commit_commits_only_the_proposal(self):
         self.repo.write("src/a.py", "a = 2\n")
         self.repo.git("add", "src/a.py")
@@ -445,6 +569,44 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(self.repo.git("show", "--name-only", "--format=", "HEAD").split(), ["docs/proposals/invoicing.md"])
         self.assertIn("Proposal: invoicing", self.repo.git("log", "-1", "--format=%B"))
         self.assertEqual(self.repo.git("diff", "--cached", "--name-only").split(), ["src/a.py"])  # still staged
+
+    def test_return_then_list_then_accept_again(self):
+        self.ok("proposals", "accept", "invoicing", "--by", "ann")
+        self.repo.commit("accept")
+        r = self.repo.run("proposals", "return", "invoicing", "--reason", "x: y")
+        self.assertEqual(r.returncode, 1)  # it has a task file
+        self.assertIn("has 1 task file under docs/tasks/invoicing/", r.stderr)
+        shutil.rmtree(self.repo.root / "docs/tasks/invoicing")
+        self.repo.commit("no tasks")
+        out = self.ok("proposals", "return", "invoicing", "--reason", "Build step 1: what done looks like",
+                      "--reason", "Design: where", "--question", "Which test? (a) one *(recommended)*")
+        self.assertIn("returned (2 reasons, 1 question)", out)
+        cmd = out.splitlines()[-1].strip()
+        self.assertIn("git commit -m 'Return invoicing: 1 question' --trailer 'Proposal: invoicing'", cmd)
+        r = subprocess.run(["sh", "-c", cmd], cwd=self.repo.root, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.repo.git("status", "--porcelain"), "")
+        today = dt.date.today().isoformat()
+        inv = {p["proposal"]: p for p in json.loads(self.ok("proposals", "list", "--json"))}["invoicing"]
+        self.assertEqual((inv["status"], inv["returned"], inv["acceptedBy"]), ("proposal", today, ["ann"]))
+        self.assertEqual(inv["returnedWhy"], "The substance check failed: Build step 1: what done looks like")
+        self.assertIn(f"returned {today} (The substance check failed: Build step 1: what done looks like)",
+                      self.ok("proposals", "list"))
+        # A second return is refused: it is a proposal again.
+        r = self.repo.run("proposals", "return", "invoicing", "--reason", "x: y")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("is not accepted", r.stderr)
+        self.ok("proposals", "accept", "invoicing", "--by", "bo")
+        text = (self.repo.root / "docs/proposals/invoicing.md").read_text()
+        self.assertNotIn("returned:", text.split("\n---\n", 1)[0])
+        self.assertIn(f"## Returned ({today})\n", text)
+        inv = {p["proposal"]: p for p in json.loads(self.ok("proposals", "list", "--json"))}["invoicing"]
+        self.assertEqual((inv["returned"], inv["returnedWhy"]), ("", ""))
+
+    def test_return_needs_a_reason(self):
+        r = self.repo.run("proposals", "return", "invoicing")
+        self.assertEqual(r.returncode, 2)  # --reason is required
+        self.assertEqual(self.repo.git("status", "--porcelain"), "")
 
     def test_refusals(self):
         for args, words in ((("missing",), "no proposal docs/proposals/missing.md"),

@@ -149,7 +149,7 @@ def run(root: Path | None = None) -> Result:
         pass  # an unreadable project.json is reported once, under commits (`build.settings`)
     res.section("tasks", *tasks.problems())
     found = proposals.all_proposals(root / "docs" / "proposals", root / "docs" / "tasks")
-    res.section("proposals", warnings=proposals.warnings(found, proposals.slicing(found)[0], root))
+    res.section("proposals", warnings=proposals.warnings(found, proposals.slicing(found)[0]))
     try:
         untraced = build.untraced_commits()
         unstamped = build.unstamped_commits()
