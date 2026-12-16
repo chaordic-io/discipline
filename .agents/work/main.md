@@ -18,12 +18,12 @@ this file. Budget: 80 lines. -->
 
 <!-- The next concrete step, precise enough that a fresh session can start on it without asking. -->
 0.7.0 released (tagged 2026-12-14; gate-speed and the feedback loop; all assumptions confirmed).
-0.7.1 (tagged 2026-12-16, awaiting the maintainer's push) fixes a user's report: a build-loop commit waited forever for a
+0.7.1 released 2026-12-16; it fixes a user's report: a build-loop commit waited forever for a
 review of a unit whose only change was a generated (globalExclude'd) file; plus the same class found by
 a sweep (units_touched: lens context, overlapping units; a batch with no units starts no review). The
 rest of the sweep is in STATUS follow-ups. docs/proposals/commit-stops.md (0.8.0) waits for the
 maintainer's answers to §Q. A pushed v* tag now drafts a GitHub release (.github/workflows/release.yml,
-checked by .github/release.py); not yet run on GitHub. Open for the maintainer: push main and v0.7.1, publish the draft; the evals
+checked by .github/release.py); first used for 0.7.1. Open for the maintainer: the evals
 proposal (later); an affectedGate here. Untracked docs/.allmend, docs/AGENTS.md, docs/Inbox.md,
 docs/templates/, docs/views/ are not ours. Git identity set locally.
 

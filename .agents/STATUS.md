@@ -37,9 +37,9 @@ proposal and decisions, and the user's words that ordered it, with the date. -->
    0.7.0 (2026-12-14; maintainer: "this becomes 0.7.0", "let's tag and push 0.7.0 now"). `docs/proposals/gate-speed.md`, accepted 2026-12-14 with the recommendations; tasks 01-13 in
    `docs/tasks/gate-speed/` (01 review context first: "Reviewers should know why something changes.
    This is fundamental."; 07-09 who pushes and the build-loop follow-ups; 10-13 from published
-   practice; 06 the docs, last). Its assumptions wait in `docs/assumptions/gate-speed.md`. This
+   practice; 06 the docs, last). Its assumptions were all confirmed 2026-12-14. This
    repository has `build.batch` 3 (§Q-a 3) but no `affectedGate` yet (follow-up below), so batches are
-   still one task. Dating 0.7.0 and tagging are the maintainer's.
+   still one task. 0.7.1 (2026-12-16) fixed build-loop commit stalls a user reported; a pushed v* tag now drafts the GitHub release.
 
 ## Branches in flight
 
