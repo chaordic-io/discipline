@@ -34,7 +34,8 @@ its own.
   "From proposal to tasks" made explicit; then the loop plans again and builds them as now.
 - A proposal accepted without `accepted-by` keeps working where it has tasks; the loop only won't write
   tasks for it, and `discipline check` warns.
-- Effort: five steps, about two days; this is 0.8.0 work, beside docs/proposals/commit-stops.md.
+- Effort: five steps, about 2.5 to 3 hours of build-loop time (gate-speed's pace: about 30 minutes a
+  task); this is 0.8.0 work, beside docs/proposals/commit-stops.md.
 
 ## Assumptions
 
@@ -150,13 +151,13 @@ before; the CHANGELOG says how to add the fields to an accepted one without task
 
 ## 6. Build steps
 
-| # | Step | Estimate |
+| # | Step | Estimate (build-loop time) |
 |---|---|---|
-| 1 | `discipline proposals list` and `accept` (new `proposals.py`, in the cli unit), the template's two fields, tests | 0.5 day |
-| 2 | `build plan`: `toSlice` and `skipped`; `discipline check` warnings; tests against real git | 0.5 day |
-| 3 | The guide `skills/tasks/SKILL.md` (`discipline doc tasks`), the working guide pointing to it | 0.25 day |
-| 4 | `build-loop.js`: the slicing step in Plan, re-plan, the tasks' own commit, the stop on failure; workflow tests | 0.5 day |
-| 5 | Docs: SPEC §6, README (accepting a proposal, the build loop), CHANGELOG with the migration, `/discipline:upgrade` | 0.25 day |
+| 1 | `discipline proposals list` and `accept` (new `proposals.py`, in the cli unit), the template's two fields, tests | 30 min |
+| 2 | `build plan`: `toSlice` and `skipped`; `discipline check` warnings; tests against real git | 30 min |
+| 3 | The guide `skills/tasks/SKILL.md` (`discipline doc tasks`), the working guide pointing to it | 20 min |
+| 4 | `build-loop.js`: the slicing step in Plan, re-plan, the tasks' own commit, the stop on failure; workflow tests | 45 min |
+| 5 | Docs: SPEC §6, README (accepting a proposal, the build loop), CHANGELOG with the migration, `/discipline:upgrade` | 20 min |
 
 ## Q. Questions for the user
 
