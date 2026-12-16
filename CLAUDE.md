@@ -112,7 +112,10 @@ assumptions, review, and commit (`commits.by` is `agent` here). Answered assumpt
 each round (`/discipline:answers`). Agents commit, the maintainer pushes (`commits.push` is `user`).
 - **Batches:** `build.batch` is 3 tasks here, to try batching before recommending it (docs/proposals/gate-speed.md
   §Q-a 3); it takes effect only once this repository has an `affectedGate` (none yet: `.agents/STATUS.md`).
-- **Standing permission:** not given yet; propose a build run and wait for the maintainer's go-ahead.
+- **Standing permission:** agents start the build loop on their own, without asking, whenever tasks
+  of accepted proposals are ready (given by the maintainer on 2026-12-16, towards bounded autonomy).
+  The bounds stay: only accepted proposals are built, agents commit and the maintainer pushes, and the
+  loop's stops (a failing gate after its repair, an incomplete review) wait for a person.
 
 ## Review loop
 Run `/discipline:review-loop` at the end of each phase or sizeable feature, or as a periodic
