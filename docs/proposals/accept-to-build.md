@@ -95,10 +95,12 @@ and check read the same function).
 - status `accepted`, and `accepted-by` names someone;
 - the acceptance is committed: `git status --porcelain -- <file>` is empty, the same test
   `/discipline:answers` uses for ticks;
-- no task files exist under `docs/tasks/<name>/`.
+- no task files exist under `docs/tasks/<name>/`;
+- no commit carries a `Proposal: <name>` trailer: work for it was committed already (a proposal built
+  by hand in a session, without tasks, and left `accepted`), so it is never built twice.
 `discipline build plan` adds `toSlice: [{proposal, file, acceptedBy}]`, and `skipped: [{proposal,
-why}]` for accepted proposals without tasks that miss a condition (no `accepted-by`, uncommitted), so
-the loop can report them instead of saying nothing.
+why}]` for accepted proposals without tasks that miss a condition (no `accepted-by`, uncommitted, has
+commits), so the loop can report them instead of saying nothing.
 
 **3.3 Writing the tasks.** A new guide, `skills/tasks/SKILL.md` (`/discipline:tasks`, `discipline doc
 tasks`): today's "From proposal to tasks" in full: read the proposal and the spec sections it names,
@@ -117,7 +119,10 @@ built from a half-written set.
 **3.4 Migration and warnings.** `discipline check` warns (never fails) on an `accepted` proposal
 without `accepted-by`, and on one in `toSlice` (accepted, no tasks), so a person sees it waiting. The
 template gains the two fields, commented. Existing accepted and building proposals with tasks build as
-before; the CHANGELOG says how to add the fields to an accepted one without tasks.
+before. The CHANGELOG's migration: an accepted proposal without tasks that is already built gets
+`status: built` (never `accepted-by`, which would let the loop slice it); one not yet built gets the
+acceptance recorded, if a person accepted it. A proposal built before commits carried trailers has none,
+so the migration's check is the guard there, not the trailer.
 
 ## 4. Options considered
 
@@ -144,6 +149,8 @@ before; the CHANGELOG says how to add the fields to an accepted one without task
   accepted committed proposal without tasks is listed; uncommitted, without `accepted-by`, or with
   tasks are not, each with its reason.
 - `discipline check`: the two warnings, and none for proposals accepted before (with tasks).
+- A proposal with a committed `Proposal:` trailer and no tasks is never in `toSlice` (`skipped`, "has
+  commits"), whatever its fields say.
 - The workflow (`tests/run_workflow.js`): a plan with `toSlice` runs one slicing agent per proposal,
   then plans again; a slicing failure stops the loop with nothing built; the tasks' commit precedes the
   first build.
@@ -178,7 +185,8 @@ before; the CHANGELOG says how to add the fields to an accepted one without task
    that proposal until a session slices it; (c) a setting for a person to review every task set first.
 7. **Accepted proposals without `accepted-by` and without tasks** (accepted before this release).
    Options: (a) a `check` warning, the loop leaves them, and the CHANGELOG says how to record the
-   acceptance *(recommended)*; (b) the loop slices them as today's sessions would.
+   acceptance *(recommended)*; (b) the loop slices them as today's sessions would (turned down: one
+   built by hand and left `accepted` would be built again).
 
 ## Q-a. Answers
 
