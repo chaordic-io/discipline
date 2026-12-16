@@ -53,8 +53,8 @@ it: its build steps become tasks in `docs/tasks/` (`discipline tasks new`), buil
 - Releasing: `plugin.json`, `src/discipline/__init__.py`, `CHANGELOG.md` (a dated heading) and the
   README pin lines carry the same version as the tag. Pushing a `v*` tag runs
   `.github/workflows/release.yml`: `.github/release.py <tag>` checks all that and prints the
-  CHANGELOG section, the gate runs, and a draft release with those notes waits for the maintainer to
-  publish it.
+  CHANGELOG section, and a draft release with those notes waits for the maintainer to publish it
+  (`check.yml` gates the tag, as every push).
 
 ## Non-negotiable rules
 The short, binding form of how we build. The reasoning, and the engineering principles these come from

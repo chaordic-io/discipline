@@ -1,7 +1,8 @@
 # A draft GitHub release for every pushed v* tag. The maintainer pushes the tag (.agents/WORKING.md)
 # and publishes the draft by hand; nothing here publishes. The draft's notes are the tag's CHANGELOG
 # section, and .github/release.py refuses a tag whose version the versioned files or a dated CHANGELOG
-# heading don't carry. The gate runs first, on exactly the tagged commit.
+# heading don't carry. The gate isn't run here: check.yml runs it on every push, the tag's included,
+# and the draft waits for the maintainer, who sees that check before publishing.
 name: release
 on:
   push:
@@ -13,23 +14,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
-      contents: write  # gh release create; only this job, only after the gate
+      contents: write  # gh release create; only this job
     steps:
       # Pinned by commit (E6), the same as check.yml; the comment names the release.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          fetch-depth: 0  # the gate's work-file and review checks read git history
           persist-credentials: false  # gh gets the token from GH_TOKEN; keep it out of .git/config
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.x"
       - name: Releasable
         run: python3 .github/release.py "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
-      - name: Gate
-        run: |
-          git config --global user.email ci@example.invalid
-          git config --global user.name ci
-          make check
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}

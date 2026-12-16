@@ -1052,12 +1052,15 @@ class ReleaseScriptTest(unittest.TestCase):
         self.assertEqual(refused.returncode, 1)
         self.assertEqual(usage.returncode, 2)
 
-    def test_the_release_workflow_runs_the_script_then_the_gate_then_drafts(self) -> None:
+    def test_the_release_workflow_runs_the_script_then_drafts(self) -> None:
         workflow = (REPO / ".github/workflows/release.yml").read_text()
         self.assertIn('tags: ["v*"]', workflow)
-        steps = [workflow.index(s) for s in ('python3 .github/release.py "$GITHUB_REF_NAME"', "make check",
+        steps = [workflow.index(s) for s in ('python3 .github/release.py "$GITHUB_REF_NAME"',
                                              'gh release create "$GITHUB_REF_NAME"')]
-        self.assertEqual(steps, sorted(steps), "releasable, then the gate, then the draft")
+        self.assertEqual(steps, sorted(steps), "releasable, then the draft")
+        # The gate is check.yml's, which runs on every push, tags included (decision 2026-12-16).
+        self.assertNotIn("make check", workflow)
+        self.assertRegex((REPO / ".github/workflows/check.yml").read_text(), r"on:\n  push:\n")
         self.assertIn("--draft", workflow)
         self.assertNotIn("--latest", workflow)
 

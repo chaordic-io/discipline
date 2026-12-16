@@ -21,9 +21,8 @@ release pipeline that automatically creates a release draft for a tag v*?"
 `.github/workflows/release.yml` runs on every pushed `v*` tag. It runs `.github/release.py <tag>`,
 which refuses (exit 1, the reason in the log) unless the tag is `v<major>.<minor>.<patch>`, the
 versioned files (`plugin.json`, `__init__.py`, both READMEs' uvx pins) carry that version, and
-`CHANGELOG.md` has exactly one non-empty, dated `## <version> (YYYY-MM-DD)` section. Then it runs the
-gate (`make check`) on the tagged commit, and creates a **draft** release titled with the tag whose
-notes are that CHANGELOG section without its heading (`gh release create --draft --verify-tag`). The
+`CHANGELOG.md` has exactly one non-empty, dated `## <version> (YYYY-MM-DD)` section. Then it creates a
+**draft** release titled with the tag whose notes are that CHANGELOG section without its heading (`gh release create --draft --verify-tag`). The
 maintainer reviews and publishes the draft; nothing publishes automatically, as the maintainer pushes
 (`.agents/WORKING.md`). Only that job gets `contents: write`. The script is standard library only and
 compiled by `make lint`.
@@ -35,11 +34,13 @@ compiled by `make lint`.
 - Publishing the release directly: publishing is outward-facing and the maintainer's call.
 - Generated notes (`--generate-notes`, from commits): the CHANGELOG is the release notes users read,
   with its migration steps; commit lists would duplicate it less clearly.
+- Running the gate in the release job: the tagged commit was already gated when `main` was pushed, and
+  `check.yml` (on every push, tags included) gates the tag again; a third run cost about 4 minutes for
+  nothing. The draft may appear before or despite a red check; the maintainer sees it before
+  publishing. (Built first, removed the same day at the maintainer's question.)
 - Checking the versions only in the gate: the gate runs between releases, when the CHANGELOG heading is
   rightly "unreleased"; the tag is the moment they must agree.
 
 ## Conventions taken during the build
 
 - The draft's title is the tag (`v0.7.1`).
-- The gate runs again in the release job (once, on the newest Python) rather than waiting on
-  `check.yml`'s run for the same tag, so the draft never depends on another workflow's timing.
