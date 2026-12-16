@@ -31,6 +31,8 @@
                                       approval of a task in a unit that always needs one, the
                                       `Verified:` line for a person's own commit, pushing the branch
                                       when agents push, repairing a batch whose gate fails
+    discipline proposals list|accept  the proposals with their status, acceptance and task count;
+                                      accept records a person's acceptance (`--by`), never commits
     discipline trace <ref>            how and why something was built: from a proposal, a task, an
                                       assumption or a file, to its request, decisions, commits and review
     discipline decisions new|list|confirm|index|check|search|migrate
@@ -64,6 +66,7 @@ COMMANDS = {
     "gate": ("gate", "main"),
     "tasks": ("tasks", "main"),
     "build": ("build", "main"),
+    "proposals": ("proposals", "main"),
     "trace": ("trace", "main"),
     "assumptions": ("assumptions", "main"),
     "review": ("review", "main"),

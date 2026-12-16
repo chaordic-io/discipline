@@ -546,6 +546,34 @@ trailer ends the wait (#a81); a waiting task keeps its paths claimed (#a82); whe
 command fails at the commit of approved tasks, nothing is repaired and the loop stops for a person
 (#a83, #a86); no subagent may approve (#a84).
 
+### 6.5 Accepting a proposal
+
+A person's acceptance of a proposal is recorded in it (docs/proposals/accept-to-build.md §3.1, §3.5,
+build step 1; decision docs/decisions/2026-12-16-accept-to-build-a-recorded-committed-acceptance-the-build-lo.md;
+`plugins/discipline/src/discipline/proposals.py`). The rest of the proposal's flow (the build loop
+writing its tasks, returns) is built by the later steps of that proposal.
+
+- **Listing:** `discipline proposals list [--json]` shows every `docs/proposals/<name>.md` but
+  `TEMPLATE.md`: its status, `accepted-by`, `accepted`, `returned`, the number of task files under
+  `docs/tasks/<name>/`, and whether its structure is complete (the empty sections otherwise).
+- **Accepting:** `discipline proposals accept <name> --by <person> [--by …]` (an agent runs it only when
+  a person says they accept, naming them) refuses unless the status is `proposal`, naming the status it
+  has, and refuses a proposal whose structure is incomplete, naming the empty sections. Otherwise it sets
+  `status: accepted`, `accepted-by` (a list) and `accepted` (today), removes `returned`, and adds a
+  bullet "Accepted by <people>, <date>." at the end of "Q-a. Answers" (adding that section before
+  "Built" when there is none). Every other byte of the file is kept, the comments of the fields it
+  changes too. It doesn't commit: it prints the commit to make, on its own, with a `Proposal: <name>`
+  trailer and an `Accepted-by: <person>` trailer per person.
+- **Recommendations accepted:** the line ends " Recommendations accepted." when "Q." has a numbered
+  question (`N.` at the start of a line) whose number "Q-a." doesn't mention as `QN` or within a range
+  `Qa to Qb` / `Qa-Qb`, unless Q-a already says "Recommendations accepted".
+- **The structure check:** the Request (a heading starting "Request"), Purpose fit, Design (a heading
+  starting "3" or containing "Design") and Build steps sections must hold something besides HTML
+  comments and blank lines, and Build steps at least one table row whose "Step" cell is filled (without
+  a "Step" column, any cell but a leading number) or a numbered item. A missing section is empty; a
+  heading inside a fenced code block is not a heading. It reads text: it catches the empty template, not
+  a vague proposal.
+
 ## 7. Phases
 
 <!-- What is built, what is next, what is deliberately out of scope. -->

@@ -2,6 +2,8 @@
 title: <feature>
 status: proposal             # proposal | accepted | building | built | dropped
 date: <YYYY-MM-DD>
+accepted-by:                 # who accepted it (names or roles); set by `discipline proposals accept`
+accepted:                    # the date it was accepted
 area: [<one or two of the spec's areas>]
 decisions: []                # the docs/decisions/ files this proposal led to
 ---
@@ -76,8 +78,10 @@ owns and the steps it depends on; accepting the proposal is the approval to buil
 
 ## Q-a. Answers
 
-<!-- Filled in when the user answers: each answer and the date. Accepting the recommendations is one
-line ("Recommendations accepted, <date>"); quote only an answer whose words add to the choice. -->
+<!-- Filled in when the user answers: each answer and the date; quote only an answer whose words add to
+the choice. Accepting is recorded by `discipline proposals accept <name> --by <person>`, run when a person
+says they accept: it adds "Accepted by <people>, <date>." here (with " Recommendations accepted." when a
+question has no answer of its own) and sets `accepted-by` and `accepted`. -->
 
 ## Built
 

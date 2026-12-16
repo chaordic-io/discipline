@@ -1,13 +1,19 @@
 ---
 title: 'Proposals: accept, list, the structure check'
 proposal: docs/proposals/accept-to-build.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/proposals.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/tests/test_proposals.py, plugins/discipline/skills/bootstrap/templates/docs/proposals/TEMPLATE.md, .claude/review/units.json, README.md] # the paths this task changes; nobody else edits them meanwhile
 depends-on: []               # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [§6]                   # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_proposals.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-16T19:35:26.349Z'
+base: 85223b655897a60bfe06e178f1fcb644fee25327
+built: '2026-12-16T19:49:13.123Z'
+built-tree: 277f32be38cc377d9627474d45d1553f29ea433a
+units: [cli, method, records]
+blocked-by:
 ---
 
 ## Brief
@@ -55,3 +61,9 @@ filled proposal (this repository's built proposals pass).
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+- `proposals.py` (`list`, `accept`, `structure`, `all_proposals` for task 02), wired into `cli.py`;
+  SPEC §6.5; decision 2026-12-16-proposals-accept-edits-the-front-matter-line-by-line-keeping.md.
+- Conventions: the Q-a line is a bullet (`- Accepted by …`), as this repository's answers are; a
+  proposal without "Q-a." gets the section before "Built"; the printed commit uses `--trailer` and
+  shell quoting; ranges `Qa to Qb` / `Qa-Qb` count as mentioning every number between; the
+  template's new fields go after `date:`.

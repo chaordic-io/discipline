@@ -1,6 +1,6 @@
 ---
 title: Accept to build - a recorded acceptance, and the build loop writes the accepted proposal's tasks
-status: accepted             # proposal | accepted | building | built | dropped
+status: building             # proposal | accepted | building | built | dropped
 date: 2026-12-16
 accepted-by: [maintainer]
 accepted: 2026-12-16

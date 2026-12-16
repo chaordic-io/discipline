@@ -1043,14 +1043,21 @@ class ReleaseScriptTest(unittest.TestCase):
 
     def test_the_command_prints_the_notes_or_refuses_with_exit_1(self) -> None:
         script = str(REPO / ".github/release.py")
-        ok = subprocess.run([sys.executable, script, "v0.7.0"], capture_output=True, text=True, cwd=REPO)
+        old = subprocess.run([sys.executable, script, "v0.7.0"], capture_output=True, text=True, cwd=REPO)
         refused = subprocess.run([sys.executable, script, "vnext"], capture_output=True, text=True, cwd=REPO)
         usage = subprocess.run([sys.executable, script], capture_output=True, text=True, cwd=REPO)
         # This checkout carries one version, so the earlier one is refused for the versioned files.
-        self.assertEqual((ok.returncode, ok.stdout), (1, ""))
-        self.assertIn("carry another version", ok.stderr)
+        self.assertEqual((old.returncode, old.stdout), (1, ""))
+        self.assertIn("carry another version", old.stderr)
         self.assertEqual(refused.returncode, 1)
         self.assertEqual(usage.returncode, 2)
+        # A releasable tag: the script, copied into the releasable tree (its root is the folder above
+        # its own), exits 0 with the notes alone on stdout, which release.yml makes the draft from.
+        (self.root / ".github").mkdir()
+        shutil.copy(script, self.root / ".github/release.py")
+        ok = subprocess.run([sys.executable, str(self.root / ".github/release.py"), "v0.2.0"],
+                            capture_output=True, text=True, cwd=self.root)
+        self.assertEqual((ok.returncode, ok.stdout, ok.stderr), (0, "Fixes.\n\n### Migration\n\nNothing.\n", ""))
 
     def test_the_release_workflow_runs_the_script_then_drafts(self) -> None:
         workflow = (REPO / ".github/workflows/release.yml").read_text()

@@ -10,6 +10,7 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 |---|---|---|---|---|---|
 | 2026-12-16 | [Releases drafted by CI from a pushed v* tag](decisions/2026-12-16-releases-drafted-by-ci-from-a-pushed-v-tag.md) | technical | together (maintainer) | method |  |
 | 2026-12-16 | [Records quote the user only where the words add something](decisions/2026-12-16-records-quote-the-user-only-where-the-words-add-something.md) | product | together (maintainer) | method, records |  |
+| 2026-12-16 | [proposals accept edits the front matter line by line, keeping comments and every other byte](decisions/2026-12-16-proposals-accept-edits-the-front-matter-line-by-line-keeping.md) | technical | agent | build |  |
 | 2026-12-16 | [Agents start the build loop without asking](decisions/2026-12-16-agents-start-the-build-loop-without-asking.md) | product | people (maintainer) | build |  |
 | 2026-12-16 | [Accept to build: a recorded, committed acceptance; the build loop writes the tasks and returns thin proposals](decisions/2026-12-16-accept-to-build-a-recorded-committed-acceptance-the-build-lo.md) | product | people (maintainer) | build, method |  |
 | 2026-12-14 | [The Verified line is worked out from the records, never from what an agent says ran](decisions/2026-12-14-the-verified-line-is-worked-out-from-the-records-never-from-.md) | technical | agent | build |  |
