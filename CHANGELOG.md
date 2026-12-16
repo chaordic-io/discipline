@@ -5,7 +5,7 @@ version has to do (`/discipline:upgrade` walks through it). Versions follow sema
 before 1.0, a minor release may need migration steps, listed under **Migration**; from 1.0 on, a minor
 release adds without breaking and only a major one needs migration steps.
 
-## 0.7.1 (unreleased)
+## 0.7.1 (2026-12-16)
 
 A fix release: a build-loop commit no longer waits for a review the review loop will never run, and no
 longer goes in before a review it would run.
