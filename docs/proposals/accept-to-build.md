@@ -1,7 +1,9 @@
 ---
 title: Accept to build - a recorded acceptance, and the build loop writes the accepted proposal's tasks
-status: proposal             # proposal | accepted | building | built | dropped
+status: accepted             # proposal | accepted | building | built | dropped
 date: 2026-12-16
+accepted-by: [maintainer]
+accepted: 2026-12-16
 area: [build, method]
 decisions: []                # the docs/decisions/ files this proposal led to
 ---
@@ -234,6 +236,8 @@ so the migration's check is the guard there, not the trailer.
 <!-- Filled in when the user answers: each answer and the date. Accepting the recommendations is one
 line ("Recommendations accepted, <date>"); quote only an answer whose words add to the choice. -->
 - Q1 and Q7, 2026-12-16, the maintainer: the recommendations, (a) each.
+- Q2 to Q6, 2026-12-16, the maintainer: the recommendations, (a) each. Accepted by the maintainer,
+  2026-12-16.
 - Q8, 2026-12-16, the maintainer: (a), on condition that a returned proposal is tagged with the details
   of why it is back. Built into §3.5: the `returned` field, and the "Returned" section's reasons before
   its questions, shown by `proposals list`, `check` and the loop's report.
