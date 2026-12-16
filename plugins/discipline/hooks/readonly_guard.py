@@ -78,6 +78,9 @@ SLICER_BASH = [
 # The commands a slicing agent may run that write records, and must write them for its own proposal only.
 SLICE_COMMANDS = {("tasks", "new"), ("proposals", "return")}
 SLICE_MENTION = re.compile(r"\bdiscipline\b.*\b(tasks\s+new|proposals\s+return)\b", re.S)
+# One invocation each, as the raw text spells it: more of these than tokenised invocations means one is
+# run in a way that can't be read (inside `bash -c` or `eval`), even beside a readable one.
+SLICE_INVOCATION = re.compile(r"\bdiscipline\b\S*\s+(?:tasks\s+new|proposals\s+return)\b")
 SHELL_SEPARATORS = {";", "&", "&&", "|", "||", "|&", "(", ")", ";;"}
 # The flags of `proposals return` that take a value (argparse also accepts any unambiguous prefix of them).
 RETURN_VALUE_FLAGS = ("--reason", "--question", "--check")
@@ -99,27 +102,60 @@ def _flag_of(token: str, flags: tuple[str, ...]) -> str | None:
     return found[0] if found else None
 
 
-def _slice_invocations(command: str) -> list[tuple[str, list[str]]] | None:
-    """Every `discipline tasks new` and `discipline proposals return` in a shell command, with the words
-    after it up to the next command separator: [("tasks new" or "proposals return", args)]. None when the
-    command doesn't tokenise (an unclosed quote)."""
+def _words(command: str) -> list[str] | None:
+    """A shell command's words, as the shell splits them (quotes removed, separators as words of their own).
+    None when it doesn't tokenise (an unclosed quote). `#` is read as a word, not a comment, so that a
+    comment can't hide the lines after it from the scan (a commented invocation is read, and refused, as if
+    run)."""
     text = command.replace("\\\n", " ").replace("\n", " ; ")
     try:
         lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
-        words = list(lexer)
+        lexer.commenters = ""
+        return list(lexer)
     except ValueError:
+        return None
+
+
+def _is_discipline(word: str) -> bool:
+    return word == "discipline" or word.endswith("/discipline")
+
+
+def _hides_invocation(word: str, depth: int = 0) -> bool:
+    """Whether one shell word spells a slice invocation: the argument of `bash -c`, `eval` or the like, which
+    runs it in a way that can't be read, or text that mentions it (refused too, the restrictive choice).
+    Read as the shell reads it once more, so quotes inside the word can't hide it (review delta1#1)."""
+    if SLICE_MENTION.search(word):
+        return True
+    if depth >= 4 or not any(c.isspace() for c in word):
+        return False
+    inner = _words(word)
+    if inner is None:
+        return "discipline" in word
+    for i in range(len(inner) - 2):
+        if _is_discipline(inner[i]) and (inner[i + 1], inner[i + 2]) in SLICE_COMMANDS:
+            return True
+    return any(_hides_invocation(w, depth + 1) for w in inner)
+
+
+def _slice_invocations(command: str) -> tuple[list[tuple[str, list[str]]], bool] | None:
+    """Every `discipline tasks new` and `discipline proposals return` in a shell command, with the words
+    after it up to the next command separator: [("tasks new" or "proposals return", args)], and whether any
+    single word spells one (run through a wrapper such as `bash -c` or `eval`, or quoted as text). None when
+    the command doesn't tokenise (an unclosed quote)."""
+    words = _words(command)
+    if words is None:
         return None
     found = []
     for i in range(len(words) - 2):
-        if (words[i] == "discipline" or words[i].endswith("/discipline")) and (words[i + 1], words[i + 2]) in SLICE_COMMANDS:
+        if _is_discipline(words[i]) and (words[i + 1], words[i + 2]) in SLICE_COMMANDS:
             args = []
             for w in words[i + 3:]:
                 if w in SHELL_SEPARATORS:
                     break
                 args.append(w)
             found.append((f"{words[i + 1]} {words[i + 2]}", args))
-    return found
+    return found, any(_hides_invocation(w) for w in words)
 
 
 def _named_proposals(which: str, args: list[str]) -> list[str]:
@@ -154,11 +190,14 @@ def slicer_command_reason(command: str, name: str) -> str | None:
     for pattern, what in SLICER_BASH:
         if re.search(pattern, command):
             return f"this command {what}"
-    found = _slice_invocations(command)
-    if found is None:
+    read = _slice_invocations(command)
+    if read is None:
         return ("this command can't be read to tell which proposal it writes for, and this slicing is of "
                 f"{name} only" if SLICE_MENTION.search(command) else None)
-    if not found and SLICE_MENTION.search(command):  # run through a wrapper (`bash -c`, `eval`): not readable
+    found, wrapped = read
+    if wrapped or (not found and SLICE_MENTION.search(command)) or len(SLICE_INVOCATION.findall(command)) > len(found):
+        # run through a wrapper (`bash -c`, `eval`), alone or beside a readable invocation: not readable. The
+        # wrapper is found from the words (review delta1#1); the count of raw spellings is a second check
         return f"this command runs discipline in a way that can't be read to tell which proposal it writes for; this slicing is of {name} only"
     for which, args in found:
         for value in _named_proposals(which, args):

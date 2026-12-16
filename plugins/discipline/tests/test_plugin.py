@@ -945,6 +945,114 @@ class GateSpeedDocsTest(unittest.TestCase):
             self.assertIn(section, spec)
 
 
+class AcceptToBuildDocsTest(unittest.TestCase):
+    """The docs of accept to build (docs/proposals/accept-to-build.md, build step 5) claim only what is
+    built: the 0.8.0 release notes with their migration, the README's "Accepting a proposal", the upgrade
+    guide, and one version across the files that carry it."""
+
+    README = (REPO / "README.md").read_text()
+    CHANGELOG = (REPO / "CHANGELOG.md").read_text()
+
+    def section(self, text: str, heading: str) -> str:
+        return FeedbackLoopDocsTest.section(self, text, heading)
+
+    def release(self) -> str:
+        headings = re.findall(r"^## 0\.8\.0\b.*$", self.CHANGELOG, re.MULTILINE)
+        self.assertEqual(len(headings), 1, "the CHANGELOG has one 0.8.0 heading")
+        return self.section(self.CHANGELOG, headings[0])
+
+    def migration(self) -> str:
+        notes = self.release()
+        self.assertIn("\n### Migration\n", notes)
+        return " ".join(notes.split("\n### Migration\n", 1)[1].split())
+
+    def test_0_8_0_comes_directly_above_0_7_2_and_names_the_proposal(self) -> None:
+        # Not "first": a later release adds its section above (CLAUDE.md "Releasing").
+        releases = re.findall(r"^## (\d+\.\d+\.\d+)\b", self.CHANGELOG, re.M)
+        self.assertIn("0.8.0", releases)
+        self.assertEqual(releases[releases.index("0.8.0") + 1:][:1], ["0.7.2"])
+        self.assertIn("docs/proposals/accept-to-build.md", self.release())
+
+    def test_every_command_and_flag_the_release_and_the_upgrade_guide_name_exists(self) -> None:
+        upgrade = (PLUGIN / "skills/upgrade/SKILL.md").read_text()
+        spans = re.findall(r"`(discipline [^`]+)`", self.release() + upgrade)
+        for needed in ("discipline proposals accept", "discipline proposals list", "discipline proposals return",
+                       "discipline build plan", "discipline build prepare --slice", "discipline build integrate --slice",
+                       "discipline check", "discipline lenses apply", "discipline doc tasks"):
+            self.assertTrue(any(s.startswith(needed) for s in spans), needed)
+        for span in sorted(set(spans)):
+            self.assertIsNone(command_span_error(span))
+
+    def test_the_migration_says_what_to_do_with_proposals_accepted_before(self) -> None:
+        migration = self.migration()
+        accepted = migration.split("Proposals accepted before this release.", 1)[1].split("**The proposal template.**", 1)[0]
+        for needed in ("`status: built`", "Don't add `accepted-by`", "`accepted-by: [<person>]`", "`accepted: <date>`",
+                       "on its own", "`discipline proposals list`"):
+            self.assertIn(needed, accepted, needed)
+        # The two template lines, exactly as the template `discipline init` copies has them.
+        template = (PLUGIN / "skills/bootstrap/templates/docs/proposals/TEMPLATE.md").read_text().splitlines()
+        lines = [l for l in template if l.startswith(("accepted-by:", "accepted:"))]
+        self.assertEqual(len(lines), 2)
+        notes = self.release()
+        for line in lines:
+            self.assertIn(f"\n  {line}\n", notes, line)
+
+    def test_the_migration_renames_a_custom_lens_called_tasks_and_check_refuses_one(self) -> None:
+        self.assertIn("tasks", lenses.plugin_skills())  # the new skill is what reserves the name
+        with self.assertRaises(lenses.ProfileError) as refused:
+            lenses.validate({"kinds": [], "languages": ["en"], "interfaces": [], "performance": "minor",
+                             "customLenses": {"tasks": {"checklist": ".claude/agents/tasks-reviewer.md", "why": "x"}}})
+        self.assertIn("'tasks'", str(refused.exception))
+        reserved = self.migration().split("A custom lens named `tasks`", 1)[1]
+        for step in ("`.agents/profile.json`", "`customLenses`", "`overrides.add`", "`.claude/review/units.json`",
+                     "`.agents/overlays/tasks.md`", "`discipline lenses apply`", "`discipline check`", "reviewed afresh",
+                     "0.7.0", "`/discipline:upgrade`"):
+            self.assertIn(step, reserved, step)
+        upgrade = " ".join((PLUGIN / "skills/upgrade/SKILL.md").read_text().split())
+        self.assertIn("**Reserved lens names:**", upgrade)
+        self.assertIn("0.8.0 `tasks`", upgrade)
+        self.assertIn("ask the user to move it", upgrade)  # it still never moves an overlay itself
+        self.assertIn("never edit, move or delete anything in `.agents/overlays/`", upgrade)
+        self.assertIn("Never record an acceptance on your own judgement", upgrade)
+
+    def test_the_readme_describes_accepting_and_running_the_loop_regularly(self) -> None:
+        accepting = " ".join(self.section(self.README, "## Accepting a proposal").split())
+        for claim in ("discipline proposals accept invoicing --by Ann", "`accepted-by`",
+                      "`Accepted-by:`", "never commits", "`toSlice`", "`/discipline:tasks`", "`discipline proposals return`",
+                      "`returned`", "`skipped`", "`/loop 1h /discipline:build-loop`", "`/schedule`"):
+            self.assertIn(claim, accepting, claim)
+        self.assertIn("[Accepting a proposal](#accepting-a-proposal)", self.README)
+        self.assertIsNone(command_span_error("discipline proposals accept invoicing --by Ann"))
+
+    def test_the_version_agrees_across_the_files_that_carry_it(self) -> None:
+        # One source for which files carry the version: the release script's own list (.github/release.py),
+        # not a copy of it; plus this repository's profile stamp, which the release script doesn't read.
+        import runpy  # noqa: PLC0415 -- the release script is not a module on the path
+        carried = runpy.run_path(str(REPO / ".github/release.py"))["versions"](REPO)
+        self.assertEqual(set(carried.values()), {__version__}, carried)
+        profile = json.loads((REPO / ".agents/profile.json").read_text())
+        self.assertEqual(profile["discipline"], __version__)
+
+    def test_the_claude_md_template_says_the_loop_writes_the_tasks_and_the_migration_says_merge_it(self) -> None:
+        template = (PLUGIN / "skills/bootstrap/templates/CLAUDE.template.md").read_text()
+        loop = " ".join(self.section(template, "## Build loop").split())
+        for claim in ("writes the tasks of accepted proposals that have none", "`toSlice`", "`discipline build plan`",
+                      "`/discipline:tasks`", "returns a thin one"):
+            self.assertIn(claim, loop, claim)
+        self.assertIsNone(command_span_error("discipline build plan"))
+        merge = self.migration().split("**The `CLAUDE.md` template.**", 1)[1].split("- **", 1)[0]
+        for needed in ("by hand", "`/discipline:upgrade`", "Standing permission"):
+            self.assertIn(needed, merge, needed)
+
+    def test_the_spec_links_the_decision_and_the_migration(self) -> None:
+        spec = (REPO / "docs/SPEC.md").read_text()
+        section = spec.split("### 6.5 Accepting a proposal", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("docs/decisions/2026-12-16-accept-to-build-a-recorded-committed-acceptance-the-build-lo.md", section)
+        self.assertTrue((REPO / "docs/decisions/2026-12-16-accept-to-build-a-recorded-committed-acceptance-the-build-lo.md").is_file())
+        self.assertIn("- **Migration**", section)
+        self.assertIn("CHANGELOG 0.8.0", section)
+
+
 class CliTest(unittest.TestCase):
     """The dispatcher: every command it names exists, and its help text names every command and subcommand."""
 

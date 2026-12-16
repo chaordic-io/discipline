@@ -110,7 +110,10 @@ request loop, verification, delegation, handover) is /discipline:working.
 build plan`), builds each task with a builder confined to the task's paths, verifies it (`discipline
 tasks built --strict`: acceptance tests, tests with the code, the gate), lists the builders' assumptions,
 runs the review loop over what it built, and commits when `commits.by` in `.claude/review/project.json`
-is `agent` (and pushes the branch after each commit when `commits.push` is `agent`). Before each round it processes answered assumptions (`/discipline:answers`).
+is `agent` (and pushes the branch after each commit when `commits.push` is `agent`). Before each round it processes answered assumptions (`/discipline:answers`), then writes
+the tasks of accepted proposals that have none (`toSlice` in `discipline build plan`: accepted by a
+person, committed), one agent each following `/discipline:tasks` (committed on their own when agents
+commit), or returns a thin one with its questions.
 With `build.batch` above one task and an `affectedGate`, it builds a batch (each task verified with the
 affected checks), then reviews it once, runs the full gate once and, when agents commit, makes one
 commit in place of one per task: every commit still passes the full gate.

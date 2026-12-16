@@ -24,11 +24,22 @@ disable-model-invocation: true
    decision (a new lens, a new profile question) as one batch, with a recommendation each.
 5. **Profile and lenses:** answer any new profile fields, then `discipline lenses apply`; add newly
    enabled lenses to the units where they apply and fill their sections of
-   `.agents/review-context.md`.
-6. **Pin the new version** in the gate (the `uvx --from "git+…@v<version>…"` line) and set
+   `.agents/review-context.md`. **Reserved lens names:** a custom lens may not be named `builder` or
+   after a plugin skill, and a release that adds a skill reserves its name (0.7.0 the existing skills,
+   0.8.0 `tasks`). Check `customLenses` in `.agents/profile.json` for one (`discipline check` fails on
+   it and lists the reserved names); propose a new name to the user, then rename it with the steps the
+   release's migration note gives (the profile key and `overrides`, the checklist file, the
+   review-context section, the units). An overlay named after the old lens is the project's: ask the
+   user to move it to the new name.
+6. **Accepted proposals** (0.8.0): for each proposal `discipline proposals list` shows as `accepted`
+   with no tasks, ask the user whether it is already built (set `status: built`, never `accepted-by`)
+   or still to build, and who accepted it (add `accepted-by` and `accepted`, as the migration note
+   says, to be committed on its own, apart from the rest of the upgrade). Never record an acceptance
+   on your own judgement.
+7. **Pin the new version** in the gate (the `uvx --from "git+…@v<version>…"` line) and set
    `discipline` in `.agents/profile.json` to the new version.
-7. **Verify:** `discipline check`, then the full gate. Fix what fails.
-8. **Record** a decision in `docs/decisions/` ("Upgraded discipline from <old> to <new>") with what changed
+8. **Verify:** `discipline check`, then the full gate. Fix what fails.
+9. **Record** a decision in `docs/decisions/` ("Upgraded discipline from <old> to <new>") with what changed
    for this project and the decisions taken; update this branch's work file and, if the roadmap
    changed, `.agents/STATUS.md`. Tell the user which files
    changed, for them to commit.

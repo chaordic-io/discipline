@@ -193,12 +193,25 @@ class BuilderGuardTest(unittest.TestCase):
                         "discipline proposals return invoicing --reason x billing",
                         "discipline tasks new X --proposal invoicing\ndiscipline tasks new Y --proposal billing",
                         "discipline tasks new X --proposal $P", "discipline tasks new X --proposal 'invoicing",
-                        "bash -c 'discipline tasks new X --proposal billing'"):
+                        "bash -c 'discipline tasks new X --proposal billing'",
+                        # a `#` comment hiding the lines after it, and a wrapped invocation beside a readable one
+                        # (review finding open#1)
+                        "discipline tasks new X --proposal invoicing # note\ndiscipline tasks new Y --proposal billing",
+                        "discipline tasks new X --proposal invoicing\n#c\ndiscipline proposals return billing --reason x",
+                        'discipline tasks new X --proposal invoicing; bash -c "discipline tasks new Y --proposal billing"',
+                        'discipline tasks new X --proposal invoicing; eval "discipline proposals return billing --reason x"',
+                        # an invocation the raw-text count misses can't balance a wrapped one (review delta1#1)
+                        'discipline \'tasks\' new X --proposal invoicing; bash -c "discipline tasks new Y --proposal billing"',
+                        'discipline tasks \\\nnew X --proposal invoicing; eval "discipline proposals return billing --reason x"',
+                        'bash -c "discipline \'tasks\' new Y --proposal billing"',
+                        "sh -c 'discipline tasks new Y --proposal invoicing'"):
             self.assertTrue(self.slicer(command), command)
         for command in ("discipline tasks new X --owns billing/ --proposal invoicing",
                         "discipline tasks new X --prop invoicing && discipline proposals list",
                         "discipline proposals return --reason billing --question 'which?' invoicing",
-                        "discipline proposals return --check=substance invoicing --reason \"a; b\""):
+                        "discipline proposals return --check=substance invoicing --reason \"a; b\"",
+                        "discipline tasks new X --proposal invoicing # the first step\ndiscipline tasks new Y --proposal=invoicing",
+                        "discipline tasks new 'Issue #4' --proposal invoicing"):
             self.assertFalse(self.slicer(command), command)
         # an ordinary builder still may not run `tasks new`, nor may one whose task file doesn't read
         for text in (json.dumps({"id": "invoicing/02", "owns": ["src/"]}), "not json", "[]"):

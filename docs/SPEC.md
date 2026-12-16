@@ -411,7 +411,8 @@ of the plugin's, without forking it. `<name>` is a lens (built-in, or one of the
   lines. Only `*.md` files count; other files in the folder are ignored.
 - A custom lens may not be named `builder` or after a plugin skill (its overlay would add to both):
   the profile fails validation, and so `discipline check`, with the reserved names listed. Such names
-  were valid in 0.6.0; `CHANGELOG.md` (0.7.0) says how to rename one.
+  were valid in 0.6.0; `CHANGELOG.md` (0.7.0) says how to rename one, and (0.8.0) for `tasks`, the
+  skill that release added.
 - They are the project's: `/discipline:upgrade` never edits, moves or deletes them, and
   `/discipline:retro` proposes them like any other change. A project's own lessons and principles go in
   `.agents/WORKING.md` and `.agents/ENGINEERING.md`; an overlay of the `working` or `engineering` skill
@@ -553,7 +554,11 @@ build step 1; decision docs/decisions/2026-12-16-accept-to-build-a-recorded-comm
 `plugins/discipline/src/discipline/proposals.py`). What the build loop may slice and the check's
 warnings are build step 2; the tasks guide and returning a proposal are build step 3; the loop writing
 the tasks is build step 4 (`workflows/build-loop.js`, `discipline build prepare --slice` and `build
-integrate --slice`, the guard's slice mode).
+integrate --slice`, the guard's slice mode); the docs and the migration are build step 5 (README
+"Accepting a proposal", CHANGELOG 0.8.0, `/discipline:upgrade`). The acceptance goes into a commit of its
+own, so an accepted proposal, once committed, is all the build loop needs: a person can accept one
+anywhere (a pull request, an edit on GitHub), and a recurring build-loop run (`/loop`, a scheduled run)
+writes its tasks and builds them.
 
 - **Listing:** `discipline proposals list [--json]` shows every `docs/proposals/<name>.md` but
   `TEMPLATE.md`: its status, `accepted-by`, `accepted`, `returned` with the reason (below; `returnedWhy`
@@ -616,12 +621,12 @@ integrate --slice`, the guard's slice mode).
   their own: "Tasks for <name>", or "Return <name>: <n> questions", each with `Proposal: <name>` and
   `Verified: none (records only)`. It refuses, committing nothing and holding nothing back, when no
   slicing of it was prepared or its task file or start tree is gone, since what the slicing changed
-  can't be told (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md). It refuses,
+  can't be told (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a20, #a21). It refuses,
   committing nothing, when the slicing left neither tasks nor a return, both, task files that don't read,
   or changed files outside the two paths since it started (loop state under `.claude/review/` and
   `.claude/build/` aside), and with `--failed`; only these refusals turn the ready tasks the slicing
   wrote into drafts, so nothing is built from a half-written set (assumed 2026-12-16, not confirmed;
-  docs/assumptions/accept-to-build.md). A return is logged with its reasons
+  docs/assumptions/accept-to-build.md#a15). A return is logged with its reasons
   and the loop goes on with the other proposals; a slicing agent that fails or doesn't finish, a confinement
   or an `integrate --slice` that is refused, stops the loop with the reason. After the proposals, the plan runs again
   before anything is built. Each proposal is sliced at most once per run, and each `skipped` proposal is
@@ -631,6 +636,13 @@ integrate --slice`, the guard's slice mode).
   a `returned` date, with its reason: the first line of its latest "Returned" section (comments aside),
   followed by the section's first bullet when that line ends with ":". Proposals
   accepted before, with tasks, get none.
+- **Migration** (§3.4, CHANGELOG 0.8.0): proposals accepted before, with tasks, build as before. An
+  accepted proposal without tasks that is already built gets `status: built`, never `accepted-by`
+  (which would let the loop slice it); one not yet built, accepted by a person, gets `accepted-by` and
+  `accepted` as `discipline proposals accept` writes them, committed on its own. Projects add the
+  template's two lines to their `docs/proposals/TEMPLATE.md`. The new skill `tasks` is a reserved lens
+  name (§6.1, overlays): a custom lens called `tasks` fails `discipline check` until renamed
+  as `CHANGELOG.md` (0.8.0) says; `/discipline:upgrade` walks through both.
 
 ## 7. Phases
 

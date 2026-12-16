@@ -143,4 +143,24 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Other:
   <!-- review: {"file": "plugins/discipline/src/discipline/build.py", "lens": "contracts", "title": "`integrate --slice` refuses an unprepared slicing, but the help text and SPEC still say every refusal turns the tasks it wrote into drafts", "unit": "records"} -->
 
+- [ ] **A22. Which commands does the README name for running the build loop on a regular schedule?** — built (task accept-to-build/05 · README.md "Accepting a proposal" (Run it regularly); CHANGELOG.md 0.8.0; docs/SPEC.md §6.5 intro)
+  The brief asks for `/loop` or `/schedule`. Both are Claude Code commands, not discipline's, so the claims test can only pin that the text names them, not that they work.
+  - [x] `/loop 1h /discipline:build-loop` in a long-running session, or a scheduled run with `/schedule`, plus a note that each run still needs the build-loop permission in CLAUDE.md _(recommended, built)_
+  - [ ] Only `/loop`, because `/schedule` is a Claude Code feature this repository's tests can't pin
+  - [ ] Neither: only say that a recurring run picks up accepted proposals
+  - [ ] Other:
+
+- [ ] **A23. How does /discipline:upgrade handle accepted proposals that have no tasks, and a custom lens called `tasks`?** — built (task accept-to-build/05 · plugins/discipline/skills/upgrade/SKILL.md steps 5 and 6)
+  An acceptance is a person's decision (the decision for Q1 and Q2). The guide's existing rule forbids moving overlays, but the brief's rename steps include `.agents/overlays/tasks.md`.
+  - [x] It asks the user, for each proposal, whether it is built (`status: built`) or still to build and who accepted it, and never records an acceptance on its own judgement. It proposes a new lens name and asks the user to move the lens's overlay, because the guide never moves overlays _(recommended, built)_
+  - [ ] The agent infers from git which proposals are built and sets the fields itself
+  - [ ] The upgrade guide only points to the CHANGELOG and has no step of its own
+  - [ ] Other:
+
+- [ ] **A24. How does the migration record the acceptance of a proposal that is already `accepted` but not built?** — built (task accept-to-build/05 · CHANGELOG.md 0.8.0 Migration; docs/SPEC.md §6.5 Migration)
+  `proposals accept` refuses anything that isn't at `status: proposal` (§6.5).
+  - [x] By hand, adding `accepted-by: [<person>]` and `accepted: <date>` the way `discipline proposals accept` writes them and committing that on its own, because the command refuses a proposal that is already accepted _(recommended, built)_
+  - [ ] Set it back to `status: proposal`, then run `discipline proposals accept`
+  - [ ] Other:
+
 ## Settled

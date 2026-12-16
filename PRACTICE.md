@@ -66,9 +66,11 @@ levels in writing specs, not reading diffs
 ([Shapiro, 2026](https://www.danshapiro.com/blog/2026/01/the-five-levels-from-spicy-autocomplete-to-the-software-factory/)).
 
 **In discipline.** Work starts as a proposal: the request in brief, the design, the options, the open
-questions and the build steps. Accepting it approves the build. Each step becomes a task with the paths
-it may change and its acceptance tests, written before it is built; the spec is updated in the same
-change as the behaviour.
+questions and the build steps. Accepting it approves the build, and the proposal records who accepted
+and when (`discipline proposals accept`), committed on its own. Each step becomes a task with the paths
+it may change and its acceptance tests, written before it is built, by the build loop itself once the
+acceptance is committed; a proposal that doesn't say why, what, where and what done looks like is
+returned with questions instead of guessed at. The spec is updated in the same change as the behaviour.
 
 ## 4. State lives in files and git, not in the agent's memory
 

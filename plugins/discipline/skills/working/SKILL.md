@@ -36,7 +36,8 @@ Commands are the `discipline` CLI from the plugin; `discipline help` lists them.
    answered. When the user accepts it, record the acceptance with `discipline proposals accept <name>
    --by <person>` on their word, naming them (never on your own judgement), and commit it on its own
    with the trailers the command prints. Accepting the proposal is the approval to build all of it: its
-   build steps become tasks in `docs/tasks/` (see "Tasks and the queue").
+   build steps become tasks in `docs/tasks/` (see "Tasks and the queue"), written by the build loop once
+   the acceptance is committed, or by you in a session.
 3. **Spec first.** Read the relevant `docs/SPEC.md` section, change the behaviour, update the spec, and
    add a decision in `docs/decisions/` (`--kind product`): trigger, decision, alternatives turned
    down, spec reference.
@@ -184,9 +185,12 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
   (`discipline build push`, never forced, never the default branch unless `commits.pushDefault`) when
   `commits.push` is `agent`. It stops when nothing is ready, when a task still fails verification after
   one repair, when a push fails (the commit stays), or at the usage or task limit. Before each round it
-  processes answered assumptions (`discipline doc answers`), then reviews and commits tasks built
-  earlier and still awaiting review (`reviewPending`) before building anything new; when that review
-  doesn't complete it stops with nothing built. With `build.concurrency` above 1, tasks
+  processes answered assumptions (`discipline doc answers`), then writes the tasks of accepted
+  proposals that have none (`toSlice` in `discipline build plan`: accepted by a person, committed), one
+  agent each following `/discipline:tasks` (committed on their own when agents commit), or returns a
+  thin one with its questions; then it reviews and commits tasks built earlier and still awaiting
+  review (`reviewPending`) before building anything new; when that review doesn't complete it stops
+  with nothing built. With `build.concurrency` above 1, tasks
   whose paths don't overlap are built in parallel worktrees (the code must be committed first). With
   `build.batch` above one task and an `affectedGate`, it builds a batch before it reviews: each task
   verified with `discipline tasks built --strict --affected` (a task depending on one in the batch may

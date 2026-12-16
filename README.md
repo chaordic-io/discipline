@@ -81,8 +81,10 @@ flowchart LR
 
 1. **You ask; a proposal comes back.** Your request in brief, the options with their trade-offs,
    the build steps, and the questions only you can answer. Accepting it is your approval to build all
-   of it.
-2. **The build loop builds it, unattended.** Each step becomes a task. A builder agent builds it inside
+   of it, and it is recorded: who accepted and when, committed on its own (see
+   [Accepting a proposal](#accepting-a-proposal)).
+2. **The build loop builds it, unattended.** It writes a task for each build step, or sends a proposal
+   too thin to build from back to you with its questions. A builder agent builds each task inside
    the paths the task owns, with tests in the same change. `discipline tasks built` then refuses it
    unless its acceptance tests exist and changed, code didn't change without a test, and the gate
    passes. The review loop reviews what was built, independent skeptics try to refute every finding,
@@ -202,7 +204,8 @@ process than the work needs.
 ---
 
 [Set up a repository](#set-up-a-repository) · [How the parts fit](#how-the-parts-fit) ·
-[The way of working](#the-way-of-working) · [Tasks and the build loop](#tasks-and-the-build-loop) ·
+[The way of working](#the-way-of-working) · [Accepting a proposal](#accepting-a-proposal) ·
+[Tasks and the build loop](#tasks-and-the-build-loop) ·
 [Assumptions](#assumptions-answered-by-ticking) · [Traceability](#traceability) ·
 [The review loop](#the-review-loop) · [Reviewers](#reviewers-chosen-by-the-product) ·
 [The feedback loop](#the-feedback-loop) · [Principles](#engineering-principles-and-stack-criteria) · [Handover files](#handover-files) ·
@@ -385,6 +388,42 @@ Some rules run through all of it:
 
 The full text is `/discipline:working`.
 
+## Accepting a proposal
+
+Accepting a proposal is a person's decision, and the proposal records it: `accepted-by` (who) and
+`accepted` (when) in its front matter, beside `status: accepted`.
+
+```sh
+discipline proposals accept invoicing --by Ann
+```
+
+sets the three fields, adds "Accepted by Ann, <date>." under the proposal's answers ("Recommendations
+accepted." too, when a question has no other answer there: accepting takes the recommendations), keeps
+the rest of the file as it was, and prints the commit to make, on its own, with `Proposal:` and
+`Accepted-by:` trailers. It never commits. An agent runs it only when you say you accept, naming you;
+you can also set the fields yourself, in a pull request or an edit on GitHub. It refuses a proposal
+whose Request, Purpose fit, Design or Build steps section is still empty, naming them.
+`discipline proposals list` shows every proposal with its status, who accepted it, its tasks, and
+whether and why it was returned.
+
+**The build loop takes it from there.** Once the acceptance is committed, `discipline build plan` lists
+the proposal in `toSlice`, and the build loop gives it one agent that writes its tasks, following
+`/discipline:tasks`, confined to `docs/tasks/<name>/` and the proposal's file. That agent first checks
+the proposal says why it is wanted and, for each build step, what to build, where and what done looks
+like. When it doesn't, the agent writes no task and returns it (`discipline proposals return`): back to
+`status: proposal`, tagged `returned`, with a "Returned" section giving the reasons and a question per
+gap, for you to answer and accept again. A step it can't slice with confidence becomes a `draft` task
+with the reason, waiting for a session; the rest is built. When agents commit, the tasks (or the return)
+are committed on their own before anything is built. The loop leaves alone an accepted proposal that
+names no one in `accepted-by`, isn't committed, has an empty required section, or already has commits
+of code for it, and says why (`skipped`); `discipline check` warns about accepted proposals waiting for
+their tasks, and about returned ones.
+
+**Run it regularly.** Since an accepted, committed proposal is all the build loop needs, a recurring
+run picks up whatever you accept, wherever you accept it: `/loop 1h /discipline:build-loop` in a
+long-running session, or a scheduled run with `/schedule`. Each run still needs the permission
+`CLAUDE.md` gives the build loop.
+
 ## Tasks and the build loop
 
 A task is one build step of an accepted proposal, in a file of its own:
@@ -424,7 +463,8 @@ spec: ["4.1"]
 
 ```mermaid
 flowchart TD
-    AN["Process answered assumptions<br/>(/discipline:answers)"] --> PL{"discipline build plan:<br/>anything ready?"}
+    AN["Process answered assumptions<br/>(/discipline:answers)"] --> SL["Write the tasks of accepted<br/>proposals (toSlice),<br/>or return thin ones"]
+    SL --> PL{"discipline build plan:<br/>anything ready?"}
     PL -- no --> STOP([Stop: report what waits])
     PL -- yes --> PR["Prepare each task<br/>(in place, or a worktree<br/>per task in parallel)"]
     PR --> B["Builder per task<br/>(discipline:builder,<br/>guarded to its paths)"]
@@ -438,6 +478,8 @@ flowchart TD
     CM --> AN
 ```
 
+Before planning, each round writes the tasks of accepted proposals that have none yet, or returns
+them ([Accepting a proposal](#accepting-a-proposal)), and plans again with those tasks.
 Tasks built earlier and still awaiting review (`reviewPending` in `discipline build plan`) go first: a
 round reviews and commits them before it builds anything new, and stops, nothing built, when that
 review doesn't complete. It stops when nothing is ready, when a task still fails verification after one
@@ -926,7 +968,7 @@ duplication, vulnerability and licence scans, and `discipline check`, pinned so 
 agree:
 
 ```sh
-uvx --from "git+https://github.com/chaordic-io/discipline@v0.7.2#subdirectory=plugins/discipline" discipline check
+uvx --from "git+https://github.com/chaordic-io/discipline@v0.8.0#subdirectory=plugins/discipline" discipline check
 ```
 
 `discipline tasks built` and `discipline build commit` run the same gate (`gate` in

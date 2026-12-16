@@ -5,6 +5,95 @@ version has to do (`/discipline:upgrade` walks through it). Versions follow sema
 before 1.0, a minor release may need migration steps, listed under **Migration**; from 1.0 on, a minor
 release adds without breaking and only a major one needs migration steps.
 
+## 0.8.0 (unreleased)
+
+Accepting a proposal is enough to start its build: the acceptance is recorded, and the build loop writes
+the accepted proposal's tasks itself, or returns a proposal too thin to build from
+(docs/proposals/accept-to-build.md).
+
+- **A recorded acceptance.** Proposals gain two front-matter fields, `accepted-by` (who accepted, names
+  or roles) and `accepted` (the date). `discipline proposals accept <name> --by <person> [--by …]` sets
+  them with `status: accepted`, adds "Accepted by <people>, <date>." under "Q-a. Answers" (with
+  "Recommendations accepted." when a question in "Q." has no answer there), keeps every other byte of
+  the file, and prints the commit to make, on its own, with `Proposal:` and `Accepted-by:` trailers. It
+  never commits. An agent runs it only when a person says they accept, naming them.
+- **The structure check.** `discipline proposals accept` refuses a proposal whose Request, Purpose fit,
+  Design or Build steps section is empty (only the template's comments, or a Build steps table without a
+  filled row), naming the empty sections. It reads text: it catches the empty template, not a vague
+  proposal.
+- **`discipline proposals list [--json]`**: every proposal with its status, who accepted it and when,
+  whether and why it was returned, its task count and whether its structure is complete.
+- **The build loop writes the tasks.** `discipline build plan` lists in `toSlice` each accepted proposal
+  without task files whose acceptance names someone in `accepted-by`, is committed, has a complete
+  structure, and has no commit with its `Proposal:` trailer that changed a path outside the records (`docs/`,
+  `.agents/`, `.claude/`), so work done by hand is never built twice; every other accepted proposal without tasks is in `skipped`, with the reason. In its
+  Plan phase the build loop gives each proposal in `toSlice` one slicing agent that follows the new
+  guide `/discipline:tasks` (`discipline doc tasks`), confined to `docs/tasks/<name>/` and the proposal's
+  own file (`discipline build prepare --slice <name>`, `discipline build integrate --slice <name>`).
+  When agents commit, the tasks go in on their own ("Tasks for <name>") before anything is built; then
+  the loop plans again and builds them as before. A slicing agent that fails, or leaves neither tasks nor
+  a return, stops the loop with nothing built from a half-written set. Steps it can't slice with
+  confidence become `--draft` tasks with the reason, which wait for a session.
+- **Thin proposals are returned, not guessed at.** The tasks guide starts with a substance check: why
+  the proposal is wanted, and for each build step what to build, where and what done looks like. A
+  proposal that fails it gets no tasks: `discipline proposals return <name> --reason <text> --question
+  <text> [--check substance|structure]` puts it back to `status: proposal`, tags it `returned: <date>`
+  and adds a "Returned" section with the reasons and one question per gap; the loop commits it ("Return
+  <name>: <n> questions") and goes on with the rest. Accepting it again clears `returned` and keeps the
+  section as history.
+- **Warnings.** `discipline check` warns (never fails) on an accepted proposal without tasks that names
+  no one in `accepted-by`, on one waiting for its tasks, and on a returned one, with its reason.
+- **Running it regularly.** Since an accepted, committed proposal is all the build loop needs, a person
+  can accept one anywhere (a pull request, an edit on GitHub) and a recurring run picks it up:
+  `/loop` in a long-running session, or `/schedule`.
+- **The working guide** records acceptances with the command and points to `/discipline:tasks` for
+  turning build steps into tasks, instead of carrying those steps itself.
+
+### Migration
+
+- **Proposals accepted before this release.** They keep working where they have tasks; nothing changes
+  for them. An accepted proposal **without** tasks is never sliced by the loop until its acceptance is
+  recorded, and `discipline check` warns about it. For each one `discipline proposals list` shows as
+  `accepted` with no tasks:
+  - if it was already built (by hand, in a session, without tasks), set `status: built`. Don't add
+    `accepted-by`: that would let the build loop write tasks for it and build it again. (A proposal built
+    before commits carried `Proposal:` trailers has none for the loop's own guard to find, so this step
+    is the guard.)
+  - if it isn't built yet and a person accepted it, record that the way `discipline proposals accept`
+    does: add `accepted-by: [<person>]` and `accepted: <date>` to its front matter, and commit the change
+    on its own. (`discipline proposals accept` itself refuses a proposal already `accepted`.) The next
+    build-loop run writes its tasks.
+- **The proposal template.** `discipline init` doesn't overwrite your `docs/proposals/TEMPLATE.md`; add
+  the two new lines after `date:` by hand (`/discipline:upgrade` shows them):
+
+  ```yaml
+  accepted-by:                 # who accepted it (names or roles); set by `discipline proposals accept`
+  accepted:                    # the date it was accepted
+  ```
+- **The `CLAUDE.md` template.** Its "Build loop" section now says that, before each round, the loop
+  writes the tasks of accepted proposals that have none (`toSlice`) or returns a thin one. `discipline
+  init` doesn't overwrite your `CLAUDE.md`: merge the sentence in by hand (`/discipline:upgrade` shows
+  the template's changes), and read your "Standing permission" line with it in mind: running the loop
+  now also lets an agent write, and when agents commit, commit, the tasks of a proposal a person accepted.
+- **A custom lens named `tasks` (breaking for some profiles).** The new guide `skills/tasks/` makes
+  `tasks` a plugin skill name, so `discipline check` now fails a profile whose `customLenses` has a lens
+  named `tasks`, as for 0.7.0's "Reserved lens names". Rename it, say to `team-tasks`, with the same
+  steps:
+  1. in `.agents/profile.json`, rename its key in `customLenses` and, if it is there, in
+     `overrides.add` or `overrides.remove`;
+  2. if its checklist file is named after it (`.claude/agents/tasks-reviewer.md`), rename the file, its
+     `name:` front matter, and the `checklist` path in the profile entry; rename its section in
+     `.agents/review-context.md` (`## tasks` to `## team-tasks`); and move its overlay, if it has one,
+     from `.agents/overlays/tasks.md` to `.agents/overlays/team-tasks.md` (left where it is, it would add
+     to the new `/discipline:tasks` guide instead);
+  3. note which units in `.claude/review/units.json` use the old name, then run `discipline lenses
+     apply`: it takes the old name out of every unit (and its `context`) and lists the new lens as used
+     by no unit; add the new name to the `lenses` (and any `context`) of those units;
+  4. run `discipline check`.
+  The renamed lens is reviewed afresh on every unit at its next run; its earlier findings stay in the
+  history under the old name. `/discipline:upgrade` checks the profile for such a lens and walks
+  through these steps; it never moves an overlay itself, so it asks you to move `.agents/overlays/tasks.md`.
+
 ## 0.7.2 (2026-12-16)
 
 Records keep what was decided, not how it was said.
