@@ -32,9 +32,14 @@ its own.
 - The build loop's plan phase, which already processes answered assumptions, gets a second step: one
   agent per such proposal writes its tasks, following a new guide (`/discipline:tasks`) that is today's
   "From proposal to tasks" made explicit; then the loop plans again and builds them as now.
+- A proposal too thin to build from ("build details screen", with no why, what or where) is returned,
+  not guessed at: `proposals accept` refuses one whose required sections are empty, and the slicing
+  agent returns one that has the sections but doesn't say what to build, why, and what done looks
+  like. Returned means back to `status: proposal` with a "Returned" section of questions, committed;
+  the loop goes on with the rest.
 - A proposal accepted without `accepted-by` keeps working where it has tasks; the loop only won't write
   tasks for it, and `discipline check` warns.
-- Effort: five steps, about 2.5 to 3 hours of build-loop time (gate-speed's pace: about 30 minutes a
+- Effort: five steps, about 3 hours of build-loop time (gate-speed's pace: about 30 minutes a
   task); this is 0.8.0 work, beside docs/proposals/commit-stops.md.
 
 ## Assumptions
@@ -96,8 +101,10 @@ and check read the same function).
 - the acceptance is committed: `git status --porcelain -- <file>` is empty, the same test
   `/discipline:answers` uses for ticks;
 - no task files exist under `docs/tasks/<name>/`;
-- no commit carries a `Proposal: <name>` trailer: work for it was committed already (a proposal built
-  by hand in a session, without tasks, and left `accepted`), so it is never built twice.
+- no commit with a `Proposal: <name>` trailer changed anything outside the records (`docs/`,
+  `.agents/`, `.claude/`): work for it was committed already (a proposal built by hand in a session,
+  without tasks, and left `accepted`), so it is never built twice. The acceptance, the return and the
+  tasks' own commits change records only, so they don't count.
 `discipline build plan` adds `toSlice: [{proposal, file, acceptedBy}]`, and `skipped: [{proposal,
 why}]` for accepted proposals without tasks that miss a condition (no `accepted-by`, uncommitted, has
 commits), so the loop can report them instead of saying nothing.
@@ -110,11 +117,12 @@ one task per build step (or a split where a step can't gate on its own), `discip
 becomes a `--draft` task with the reason, which waits for a session (§Q 6). It ends with `discipline
 tasks list --proposal <name>` and `discipline check`. The working guide's section shrinks to a pointer.
 In the loop's Plan phase, after the answers step: for each `toSlice` proposal, in order, one agent
-(`slice:<proposal>`, the builder's tools, confined to `docs/tasks/<name>/`) follows the guide; then
+(`slice:<proposal>`, the builder's tools, confined to `docs/tasks/<name>/` and the proposal's own
+file, for a return) follows the guide; then
 `discipline build plan` runs again. The task files are committed on their own when agents commit
 ("Tasks for <name>", `Proposal:` trailer, `Verified: none (records only)`) before anything is built
-(§Q 5). A slicing agent that fails, or leaves no task, stops the loop with the reason; nothing is
-built from a half-written set.
+(§Q 5). A slicing agent that fails, or leaves neither tasks nor a return (§3.5), stops the loop with
+the reason; nothing is built from a half-written set.
 
 **3.4 Migration and warnings.** `discipline check` warns (never fails) on an `accepted` proposal
 without `accepted-by`, and on one in `toSlice` (accepted, no tasks), so a person sees it waiting. The
@@ -123,6 +131,24 @@ before. The CHANGELOG's migration: an accepted proposal without tasks that is al
 `status: built` (never `accepted-by`, which would let the loop slice it); one not yet built gets the
 acceptance recorded, if a person accepted it. A proposal built before commits carried trailers has none,
 so the migration's check is the guard there, not the trailer.
+
+**3.5 Thin proposals are returned.** Two layers, the cheap one first:
+- **Structure (deterministic).** `discipline proposals accept` refuses, naming what is missing, and
+  `build plan` lists in `skipped` ("incomplete"), a proposal whose Request, Purpose fit, Design or
+  Build steps section is empty: only the template's comments, or a Build steps table without a filled
+  row. The check reads text, so it catches the empty template, not a vague one.
+- **Substance (the slicing agent, before any task).** The `/discipline:tasks` guide starts with a
+  check: for the proposal as a whole, why it is wanted and how it serves docs/SPEC.md §0; for each
+  build step, what to build, where (the spec section, or the files or the area of the code) and what
+  done looks like, precise enough for an acceptance test. Whatever the spec, the decisions and the code
+  already settle counts as said. When the proposal fails it, the agent writes no task: it sets
+  `status: proposal` (keeping `accepted-by`, now meaning "accepted, returned"), adds a "## Returned"
+  section with the date and one question per gap, each with options and a recommendation where it can
+  give one, and the loop commits it ("Return <name>: <n> questions", `Proposal:` trailer). The loop
+  reports the return and goes on with the other proposals and tasks. When only some steps fail it,
+  §Q 6 decides (draft tasks for those steps, the rest built).
+- A person answers the questions in the proposal and accepts it again, which is a new acceptance
+  (§3.1): the loop then slices it as any other.
 
 ## 4. Options considered
 
@@ -149,8 +175,13 @@ so the migration's check is the guard there, not the trailer.
   accepted committed proposal without tasks is listed; uncommitted, without `accepted-by`, or with
   tasks are not, each with its reason.
 - `discipline check`: the two warnings, and none for proposals accepted before (with tasks).
-- A proposal with a committed `Proposal:` trailer and no tasks is never in `toSlice` (`skipped`, "has
-  commits"), whatever its fields say.
+- A proposal with a committed `Proposal:` trailer on a commit that changed code, and no tasks, is never
+  in `toSlice` (`skipped`, "has commits"), whatever its fields say; its acceptance and return commits
+  alone don't skip it.
+- `proposals accept` and `build plan` on thin proposals: the empty template, each required section
+  empty in turn, a Build steps table without a filled row; a filled one passes.
+- The guide's substance check, pinned by the workflow test: a slicing agent that returns the proposal
+  leads to its "Return" commit, no tasks, and the loop going on with the next proposal.
 - The workflow (`tests/run_workflow.js`): a plan with `toSlice` runs one slicing agent per proposal,
   then plans again; a slicing failure stops the loop with nothing built; the tasks' commit precedes the
   first build.
@@ -160,9 +191,9 @@ so the migration's check is the guard there, not the trailer.
 
 | # | Step | Estimate (build-loop time) |
 |---|---|---|
-| 1 | `discipline proposals list` and `accept` (new `proposals.py`, in the cli unit), the template's two fields, tests | 30 min |
+| 1 | `discipline proposals list` and `accept` (new `proposals.py`, in the cli unit), the template's two fields, the structure check, tests | 40 min |
 | 2 | `build plan`: `toSlice` and `skipped`; `discipline check` warnings; tests against real git | 30 min |
-| 3 | The guide `skills/tasks/SKILL.md` (`discipline doc tasks`), the working guide pointing to it | 20 min |
+| 3 | The guide `skills/tasks/SKILL.md` (`discipline doc tasks`), the substance check and the return, the working guide pointing to it | 30 min |
 | 4 | `build-loop.js`: the slicing step in Plan, re-plan, the tasks' own commit, the stop on failure; workflow tests | 45 min |
 | 5 | Docs: SPEC §6, README (accepting a proposal, the build loop), CHANGELOG with the migration, `/discipline:upgrade` | 20 min |
 
@@ -187,6 +218,9 @@ so the migration's check is the guard there, not the trailer.
    Options: (a) a `check` warning, the loop leaves them, and the CHANGELOG says how to record the
    acceptance *(recommended)*; (b) the loop slices them as today's sessions would (turned down: one
    built by hand and left `accepted` would be built again).
+8. **Where a returned proposal goes.** Options: (a) back to `status: proposal` with a "## Returned"
+   section of questions *(recommended)*; (b) a new status `returned`, shown apart in lists and checks;
+   (c) `dropped`, so the person writes a new one (turned down: dropping is a person's decision).
 
 ## Q-a. Answers
 
