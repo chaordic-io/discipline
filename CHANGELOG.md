@@ -5,7 +5,7 @@ version has to do (`/discipline:upgrade` walks through it). Versions follow sema
 before 1.0, a minor release may need migration steps, listed under **Migration**; from 1.0 on, a minor
 release adds without breaking and only a major one needs migration steps.
 
-## 0.7.2 (unreleased)
+## 0.7.2 (2026-12-16)
 
 Records keep what was decided, not how it was said.
 
