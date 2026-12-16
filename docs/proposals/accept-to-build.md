@@ -142,9 +142,14 @@ so the migration's check is the guard there, not the trailer.
   build step, what to build, where (the spec section, or the files or the area of the code) and what
   done looks like, precise enough for an acceptance test. Whatever the spec, the decisions and the code
   already settle counts as said. When the proposal fails it, the agent writes no task: it sets
-  `status: proposal` (keeping `accepted-by`, now meaning "accepted, returned"), adds a "## Returned"
-  section with the date and one question per gap, each with options and a recommendation where it can
-  give one, and the loop commits it ("Return <name>: <n> questions", `Proposal:` trailer). The loop
+  `status: proposal` and tags it `returned: <date>` in the front matter (keeping `accepted-by`, now
+  meaning "accepted, returned"), and adds a "## Returned" section saying why it is back: which check
+  it failed (structure or substance), and for each gap the section or build step and what is missing
+  (the why, what to build, where, what done looks like), then one question per gap, each with options
+  and a recommendation where it can give one. The loop commits it ("Return <name>: <n> questions",
+  `Proposal:` trailer) and its report names the reasons. `discipline proposals list` and `discipline
+  check` show a returned proposal apart, with the first line of its reasons. Accepting it again
+  clears `returned` and keeps the section, answered, as history. The loop
   reports the return and goes on with the other proposals and tasks. When only some steps fail it,
   §Q 6 decides (draft tasks for those steps, the rest built).
 - A person answers the questions in the proposal and accepts it again, which is a new acceptance
@@ -178,6 +183,8 @@ so the migration's check is the guard there, not the trailer.
 - A proposal with a committed `Proposal:` trailer on a commit that changed code, and no tasks, is never
   in `toSlice` (`skipped`, "has commits"), whatever its fields say; its acceptance and return commits
   alone don't skip it.
+- A return writes `returned`, the reasons (check, section or step, what is missing) and the questions;
+  `proposals list` and `check` show them; accepting again clears `returned` and keeps the section.
 - `proposals accept` and `build plan` on thin proposals: the empty template, each required section
   empty in turn, a Build steps table without a filled row; a filled one passes.
 - The guide's substance check, pinned by the workflow test: a slicing agent that returns the proposal
@@ -226,6 +233,9 @@ so the migration's check is the guard there, not the trailer.
 
 <!-- Filled in when the user answers: each answer and the date. Accepting the recommendations is one
 line ("Recommendations accepted, <date>"); quote only an answer whose words add to the choice. -->
+- Q8, 2026-12-16, the maintainer: (a), on condition that a returned proposal is tagged with the details
+  of why it is back. Built into §3.5: the `returned` field, and the "Returned" section's reasons before
+  its questions, shown by `proposals list`, `check` and the loop's report.
 
 ## Built
 
