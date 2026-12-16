@@ -29,8 +29,9 @@ they asked to discuss, and an answer you can't read.
      --people <who answered>` (or `--by together` when you had to interpret their words; then say how you
      read them). Who answered comes from git, the author of the commit that ticked it. In a session
      with the user, uncommitted ticks are the maintainer's or the people `CLAUDE.md` names for
-     questions, by role. Fill in the trigger (the item, quoting the answer), the decision, and the
-     options turned down.
+     questions, by role. Fill in the trigger (the item and the option chosen; quote the answer only
+     where its words add to the tick, such as an "Other:" answer or a condition), the decision, and
+     the options turned down.
    - **Update the spec:** change the text that rests on the assumption to state the decision, and remove
      its `(assumed …; docs/assumptions/<proposal>.md#aN)` marker.
    - **Settle it:** `discipline assumptions settle <proposal>#aN --decision <file>`. For an uncommitted
@@ -39,8 +40,9 @@ they asked to discuss, and an answer you can't read.
      `--owns <paths>` (and `--proposal <name>` for an item in `general.md`). The task a blocking question held back carries the answer itself, with no new task.
 3. **Items to discuss** ("Other: discuss in chat"): don't process them. Raise each with the user in this
    session: the question, what was built, the options, your recommendation. When they agree, tick the
-   option they chose (their words, quoted in the decision) and process it as above. In an unattended run
-   (the build loop, a scheduled loop), leave them for the next session with the user.
+   option they chose (quoted in the decision only if they added a condition or chose outside the
+   options) and process it as above. In an unattended run (the build loop, a scheduled loop), leave
+   them for the next session with the user.
 4. **Unclear answers** (no option, or several besides the built one): leave them, and name them in your
    report.
 5. **Run the gate's checks** (`discipline check`) and report: what was confirmed, what changed and which

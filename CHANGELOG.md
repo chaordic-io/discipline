@@ -5,6 +5,25 @@ version has to do (`/discipline:upgrade` walks through it). Versions follow sema
 before 1.0, a minor release may need migration steps, listed under **Migration**; from 1.0 on, a minor
 release adds without breaking and only a major one needs migration steps.
 
+## 0.7.2 (unreleased)
+
+Records keep what was decided, not how it was said.
+
+- **Records quote people less.** The guides (`/discipline:working`, `/discipline:answers`) and the
+  templates for decisions, proposals' answers, the roadmap and the work file asked for the user's words
+  wherever they gave them, so a plain "go with that" ended up quoted in decisions, the status and
+  the work file. Now a record says what was decided, who decided and when; a person is quoted only where
+  their exact words carry what a summary would lose (a condition, a limit, an answer outside the
+  options). Accepting a recommendation is recorded as accepted (the tick, `--by people`, the date).
+
+### Migration
+
+Nothing to do. `discipline init` copied the old guidance comments into `docs/decisions/README.md`,
+`docs/proposals/TEMPLATE.md` and `.agents/STATUS.md`; they still work. To match, replace the comment
+under "Trigger" in `docs/decisions/README.md`, the one under "Q-a. Answers" in
+`docs/proposals/TEMPLATE.md` and the roadmap comment in `.agents/STATUS.md` with the new templates'
+(`/discipline:upgrade` shows them). Records written before stay as they are.
+
 ## 0.7.1 (2026-12-16)
 
 A fix release: a build-loop commit no longer waits for a review the review loop will never run, and no

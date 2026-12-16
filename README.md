@@ -925,7 +925,7 @@ duplication, vulnerability and licence scans, and `discipline check`, pinned so 
 agree:
 
 ```sh
-uvx --from "git+https://github.com/chaordic-io/discipline@v0.7.1#subdirectory=plugins/discipline" discipline check
+uvx --from "git+https://github.com/chaordic-io/discipline@v0.7.2#subdirectory=plugins/discipline" discipline check
 ```
 
 `discipline tasks built` and `discipline build commit` run the same gate (`gate` in

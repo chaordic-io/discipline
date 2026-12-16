@@ -1065,5 +1065,32 @@ class ReleaseScriptTest(unittest.TestCase):
         self.assertNotIn("--latest", workflow)
 
 
+class RecordsQuoteLessTest(unittest.TestCase):
+    """Records say what was decided, who decided and when; a plain acceptance is recorded as accepted,
+    never quoted (decision 2026-12-16, records quote the user only where the words add something)."""
+
+    def test_the_guides_and_templates_record_acceptance_without_quoting_it(self) -> None:
+        from discipline import decisions, work  # noqa: PLC0415
+        skills = PLUGIN / "skills"
+        templates = skills / "bootstrap/templates"
+        working = " ".join((skills / "working/SKILL.md").read_text().split())
+        self.assertIn('"take your recommendations" is recorded as accepted', working)
+        self.assertIn("never quoted", working)
+        answers = " ".join((skills / "answers/SKILL.md").read_text().split())
+        self.assertIn("quote the answer only where its words add to the tick", answers)
+        for text in (decisions.BODY, (templates / "docs/decisions/README.md").read_text(),
+                     (REPO / "docs/decisions/README.md").read_text()):
+            self.assertIn("is recorded as accepted, not quoted", " ".join(text.split()))
+        # No guide or template asks for the user's words by default any more.
+        everything = [decisions.BODY, work.TEMPLATE]
+        everything += [p.read_text() for p in skills.rglob("*.md")]
+        for text in everything:
+            flat = " ".join(text.split())
+            for phrase in ("quoting the answer", "the user's words that ordered it", "with their words and the date",
+                           "with the proposal and the user's words", "words quoted where they gave them",
+                           "records it, quoting them"):
+                self.assertNotIn(phrase, flat)
+
+
 if __name__ == "__main__":
     unittest.main()

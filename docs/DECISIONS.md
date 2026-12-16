@@ -9,6 +9,7 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
 | 2026-12-16 | [Releases drafted by CI from a pushed v* tag](decisions/2026-12-16-releases-drafted-by-ci-from-a-pushed-v-tag.md) | technical | together (maintainer) | method |  |
+| 2026-12-16 | [Records quote the user only where the words add something](decisions/2026-12-16-records-quote-the-user-only-where-the-words-add-something.md) | product | together (maintainer) | method, records |  |
 | 2026-12-14 | [The Verified line is worked out from the records, never from what an agent says ran](decisions/2026-12-14-the-verified-line-is-worked-out-from-the-records-never-from-.md) | technical | agent | build |  |
 | 2026-12-14 | [The smoke command runs in its own process group, is never reused, and is logged as a gate run of scope smoke](decisions/2026-12-14-the-smoke-command-runs-in-its-own-process-group-is-never-reu.md) | technical | agent | build |  |
 | 2026-12-14 | [The maintainer confirms the remaining build-workflow, traceability and general assumptions as built](decisions/2026-12-14-the-maintainer-confirms-the-remaining-build-workflow-traceab.md) | product | people (maintainer) | method |  |

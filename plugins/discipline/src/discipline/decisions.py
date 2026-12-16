@@ -72,7 +72,9 @@ COMMENTS = {
 BODY = """
 ## Trigger
 
-<!-- What prompted it, with the user's or developer's words quoted where they gave them. -->
+<!-- What prompted it, in a sentence or two. Quote someone only where their exact words carry what a summary
+would lose (a condition, a limit, an answer outside the options); a plain yes or "go with your
+recommendation" is recorded as accepted, not quoted. -->
 
 ## Decision
 

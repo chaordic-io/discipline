@@ -48,7 +48,11 @@ Commands are the `discipline` CLI from the plugin; `discipline help` lists them.
    permission (for everyone, or for this person in their `.agents/USER.local.md`), run it without
    asking, within the limits recorded there; otherwise propose the run and wait for the go-ahead.
 7. **Write it down as you go.** Record each user decision, design answer and backlog item the moment it
-   is made, not at the end: product and technical decisions as files in `docs/decisions/`
+   is made, not at the end. Record the substance, not the conversation: what was decided, who decided
+   and when. Quote someone only where their exact words carry what a summary would lose (a condition, a
+   limit, an answer outside the options offered); "go with that" or "take your recommendations" is
+   recorded as accepted (the ticks, `--by people`, the date), never quoted. Product and technical
+   decisions go as files in `docs/decisions/`
    (`discipline decisions new "<title>" --kind … --by …`), with what was turned down and what was
    tried and abandoned; this branch's continuation point in its work file (`discipline work`), and, before
    a step that edits files, that step and its files under "In progress" (back to "nothing" when it is
@@ -84,7 +88,7 @@ The defence is to keep every assumption visible until the user has confirmed or 
   turned down and why, mentioned in the report so a developer can revisit it.
 - **Technical decisions people take part in are recorded too.** `--by together --people <names>` when
   a developer and an agent settled it in conversation; `--by people --people <names>` when developers
-  decided without an agent (an agent told of one records it, quoting them). `--by agent` is only for
+  decided without an agent (an agent told of one records it, naming them). `--by agent` is only for
   what an agent may decide alone; a product decision is never `agent`. Until people answer, an open
   product question is an assumption in `docs/assumptions/` (below), not a decision.
 - **What the user decides, always:** anything that changes what a user sees or can do, money, permissions

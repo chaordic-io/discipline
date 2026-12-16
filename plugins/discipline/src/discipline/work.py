@@ -61,7 +61,7 @@ of it, and checks those files for half-done edits before going on. -->
 
 ## Goal of this branch
 
-<!-- The roadmap item(s) from STATUS.md this branch delivers, with the proposal and the user's words. -->
+<!-- The roadmap item(s) from STATUS.md this branch delivers, with the proposal and who asked. -->
 
 ## State
 

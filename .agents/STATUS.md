@@ -10,7 +10,7 @@ within a phase goes onto the roadmap or is dropped with a one-line reason. Budge
 ## Roadmap (in the user's order)
 
 <!-- Numbered items, each with its state (done / in progress on <branch> / next), a pointer to its
-proposal and decisions, and the user's words that ordered it, with the date. -->
+proposal and decisions, and who ordered it, with the date. -->
 1. **0.6.0: tasks, assumption checklists, the review loop building recommendations** — done and
    committed with the README rewrite (d5faacc, 7e6de26); pushing and tagging are the maintainer's.
    (`CHANGELOG.md` 0.6.0, `docs/decisions/2026-12-01-working-method-set-up-with-discipline-0-6-0.md`.)

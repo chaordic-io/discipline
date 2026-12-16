@@ -10,7 +10,7 @@ within a phase goes onto the roadmap or is dropped with a one-line reason. Budge
 ## Roadmap (in the user's order)
 
 <!-- Numbered items, each with its state (done / in progress on <branch> / next), a pointer to its
-proposal and decisions, and the user's words that ordered it, with the date. -->
+proposal and decisions, and who ordered it, with the date. -->
 1.
 
 ## Branches in flight

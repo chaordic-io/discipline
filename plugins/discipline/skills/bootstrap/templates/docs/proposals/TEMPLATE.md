@@ -76,7 +76,8 @@ owns and the steps it depends on; accepting the proposal is the approval to buil
 
 ## Q-a. Answers
 
-<!-- Filled in when the user answers, with their words and the date. -->
+<!-- Filled in when the user answers: each answer and the date. Accepting the recommendations is one
+line ("Recommendations accepted, <date>"); quote only an answer whose words add to the choice. -->
 
 ## Built
 
