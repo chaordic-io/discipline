@@ -126,6 +126,54 @@ class StructureTest(unittest.TestCase):
             self.assertEqual(proposals.structure(p.read_text()), [], p.name)
 
 
+class SlicingRulesTest(unittest.TestCase):
+    """The pure parts of what the build loop may slice (§3.2) and the returned reason (§3.5); the git
+    parts are tested against real repositories in test_build.SliceTest and test_check.ProposalWarningsTest."""
+
+    def test_a_trailer_names_a_proposal_by_name_or_path(self):
+        for value, want in (("invoicing", "invoicing"), (" docs/proposals/invoicing.md ", "invoicing"),
+                            ("docs/proposals/sub/invoicing.md", ""), ("invoicing/01", ""), ("", ""),
+                            ("docs/proposals/invoicing", "")):
+            with self.subTest(value):
+                self.assertEqual(proposals.named(value), want)
+
+    def test_the_first_failing_reason_in_order(self):
+        p = proposals.Proposal("x", "docs/proposals/x.md", status="accepted", accepted_by=["ann"])
+        self.assertEqual(proposals.why_not(p, True, []), "")
+        self.assertEqual(proposals.why_not(p, True, ["abc1234", "def5678"]), "has commits: abc1234, def5678")
+        p.missing = ["Design", "Build steps"]
+        self.assertEqual(proposals.why_not(p, True, ["abc1234"]), "incomplete: Design, Build steps")
+        self.assertEqual(proposals.why_not(p, False, ["abc1234"]), "acceptance not committed")
+        p.accepted_by = []
+        self.assertEqual(proposals.why_not(p, False, ["abc1234"]), "no accepted-by")
+        q = proposals.Proposal("y", "docs/proposals/y.md", status="accepted", accepted_by=["ann"], error="no front matter")
+        self.assertEqual(proposals.why_not(q, True, []), "incomplete: no front matter")
+
+    def test_the_returned_reason_is_the_first_visible_line_of_its_section(self):
+        self.assertEqual(proposals.returned_reason(FILLED), "")
+        text = FILLED + "\n## Returned\n\n<!-- why\nit is back -->\n\n  Structure: Design is empty.  \nmore\n"
+        self.assertEqual(proposals.returned_reason(text), "Structure: Design is empty.")
+        self.assertEqual(proposals.returned_reason(FILLED + "\n## Returned\n\n<!-- nothing -->\n"), "")
+        fenced = FILLED + "\n```\n## Returned\nfake\n```\n"
+        self.assertEqual(proposals.returned_reason(fenced), "")
+
+    def test_warnings_only_for_accepted_proposals_without_tasks(self):
+        def make(**kw) -> proposals.Proposal:
+            return proposals.Proposal("x", "docs/proposals/x.md", **kw)
+        for p in (make(status="proposal"), make(status="built"), make(status="accepted", tasks=3),
+                  make(status="building", tasks=2), make(status="accepted", accepted_by=["ann"])):
+            with self.subTest(p):
+                self.assertEqual(proposals.warnings([p], [], REPO), [])
+        waiting = make(status="accepted", accepted_by=["ann", "bo"], accepted="2026-12-16")
+        self.assertEqual(proposals.warnings([waiting], [{"proposal": "x"}], REPO),
+                         ["docs/proposals/x.md is accepted (by ann and bo, 2026-12-16) and waits for its tasks: the "
+                          "build loop writes them on its next run"])
+        # A returned proposal whose file is gone still warns, without a reason.
+        self.assertEqual(proposals.warnings([make(status="proposal", returned="2026-12-16")], [], REPO),
+                         ["docs/proposals/x.md was returned 2026-12-16 (answer the questions of its \"Returned\" "
+                          "section, then accept it again)"])
+
+
 class FrontMatterEditTest(unittest.TestCase):
     def test_changed_fields_keep_their_comments_and_everything_else_is_byte_for_byte(self):
         new = proposals.edit_front_matter(FILLED, {"status": "accepted", "accepted-by": ["ann", "bo b"],

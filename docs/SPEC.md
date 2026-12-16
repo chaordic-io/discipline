@@ -550,8 +550,9 @@ command fails at the commit of approved tasks, nothing is repaired and the loop 
 
 A person's acceptance of a proposal is recorded in it (docs/proposals/accept-to-build.md §3.1, §3.5,
 build step 1; decision docs/decisions/2026-12-16-accept-to-build-a-recorded-committed-acceptance-the-build-lo.md;
-`plugins/discipline/src/discipline/proposals.py`). The rest of the proposal's flow (the build loop
-writing its tasks, returns) is built by the later steps of that proposal.
+`plugins/discipline/src/discipline/proposals.py`). What the build loop may slice and the check's
+warnings are build step 2; the rest of the proposal's flow (the loop writing the tasks, returns) is built
+by the later steps of that proposal.
 
 - **Listing:** `discipline proposals list [--json]` shows every `docs/proposals/<name>.md` but
   `TEMPLATE.md`: its status, `accepted-by`, `accepted`, `returned`, the number of task files under
@@ -573,6 +574,20 @@ writing its tasks, returns) is built by the later steps of that proposal.
   a "Step" column, any cell but a leading number) or a numbered item. A missing section is empty; a
   heading inside a fenced code block is not a heading. It reads text: it catches the empty template, not
   a vague proposal.
+- **What the build loop may slice** (§3.2): `discipline build plan` lists in `toSlice`
+  (`{proposal, file, acceptedBy}`) each proposal with `status: accepted` and no task files under
+  `docs/tasks/<name>/` when all hold: `accepted-by` names someone; its file is committed as it is
+  (`git status --porcelain` shows nothing for it, ignored or untracked included); its structure is
+  complete; and no commit reachable from HEAD whose `Proposal:` trailer (key in any case) names it, as
+  `<name>` or `docs/proposals/<name>.md`, changed a path outside the records (`docs/`, `.agents/`,
+  `.claude/`). Every other accepted proposal without task files is in `skipped` (`{proposal, why}`) with
+  the first condition it fails, in that order: "no accepted-by", "acceptance not committed",
+  "incomplete: <the empty sections>", "has commits: <short SHAs>". Proposals with tasks, or of any other
+  status, are in neither list.
+- **Warnings** (§3.4, §3.5): `discipline check` warns, never fails, on an accepted proposal without task
+  files that names no one in `accepted-by`, on one in `toSlice` (waiting for its tasks), and on one with
+  a `returned` date, with the first line of its "## Returned" section (comments aside). Proposals
+  accepted before, with tasks, get none.
 
 ## 7. Phases
 

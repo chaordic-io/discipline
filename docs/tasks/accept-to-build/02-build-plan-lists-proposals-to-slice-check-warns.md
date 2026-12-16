@@ -1,13 +1,19 @@
 ---
 title: Build plan lists proposals to slice; check warns
 proposal: docs/proposals/accept-to-build.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/check.py, plugins/discipline/src/discipline/proposals.py, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_check.py, plugins/discipline/tests/test_proposals.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [accept-to-build/01] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [§6]                   # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_check.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-16T20:04:38.804Z'
+base: c5e8af8a9616eca0aa1aade11cd6624ceea347ff
+built: '2026-12-16T20:14:45.619Z'
+built-tree: 2b043294af169d829ada447dabf0725fba5644ac
+units: [gate, records]
+blocked-by:
 ---
 
 ## Brief
@@ -42,3 +48,11 @@ commits are records (acceptance, return, tasks) is still sliced; one with a code
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- Logic in `proposals.py` (`slicing`, `why_not`, `work_commits`, `committed`, `warnings`), read by `build
+  plan` and `check`; one `git log --grep` pass over the trailer commits, then `git diff-tree` per matching
+  commit, only when an accepted proposal without tasks could be sliced.
+- Conventions: "has commits" carries the short SHAs (`has commits: <shas>`); the committed test also
+  counts an ignored or untracked file as not committed (`--ignored --untracked-files=all`); the
+  "no accepted-by" warning is only for accepted proposals without tasks (§5: none for proposals accepted
+  before, with tasks); a merge commit's own changes aren't counted. Listed as assumptions by the loop.

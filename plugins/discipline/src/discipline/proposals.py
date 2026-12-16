@@ -23,6 +23,13 @@ The answers line reads "Accepted by <people>, <date>.", followed by " Recommenda
 question numbered N in "Q." isn't mentioned in "Q-a." as `QN` (or within a range `Qa to Qb`, `Qa-Qb`),
 and Q-a doesn't already say "Recommendations accepted": accepting takes the recommended answer to every
 question not answered otherwise (§Q 4).
+
+What the build loop may slice (§3.2), read by `discipline build plan` (`toSlice`, `skipped`) and
+`discipline check` (warnings, §3.4, §3.5): an accepted proposal without task files is sliceable when
+`accepted-by` names someone, its file is committed (`git status --porcelain -- <file>` empty), its
+structure is complete, and no commit with a `Proposal: <name>` (or `docs/proposals/<name>.md`) trailer
+changed a path outside the records (docs/, .agents/, .claude/): its acceptance, return and task commits
+change records only. Otherwise it is skipped with the first reason that holds.
 """
 from __future__ import annotations
 
@@ -30,13 +37,15 @@ import argparse
 import datetime as dt
 import difflib
 import json
+import os
 import re
 import shlex
+import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import frontmatter, review
+from . import frontmatter, review, trace
 
 DIR = review.ROOT / "docs" / "proposals"
 TASKS = review.ROOT / "docs" / "tasks"
@@ -435,6 +444,109 @@ def accept(name: str, people: list[str], today: str | None = None, directory: Pa
     new = accept_text(raw.replace("\r\n", "\n"), path.stem, people, today or dt.date.today().isoformat())
     path.write_bytes(keep_line_endings(raw, new).encode("utf-8"))
     return path
+
+
+# ---- what the build loop may slice --------------------------------------------------------------------
+
+# The records: a commit that changed only these did no work on the proposal (§3.2).
+RECORDS = ("docs/", ".agents/", ".claude/")
+named = trace.named  # a `Proposal:` trailer value's proposal, read the same way `discipline trace` reads it
+NO_ACCEPTED_BY = "no accepted-by"
+UNCOMMITTED = "acceptance not committed"
+INCOMPLETE = "incomplete"
+HAS_COMMITS = "has commits"
+
+
+def _git(*args: str) -> subprocess.CompletedProcess:
+    """git under the repository root, every pathspec taken literally."""
+    return subprocess.run(["git", *args], cwd=review.ROOT, capture_output=True, text=True,
+                          env={**os.environ, "GIT_LITERAL_PATHSPECS": "1"})
+
+
+def committed(file: str) -> bool:
+    """Whether the file is committed as it is: tracked, unchanged, not ignored (False outside git)."""
+    r = _git("status", "--porcelain", "--ignored", "--untracked-files=all", "--", file)
+    return r.returncode == 0 and not r.stdout.strip()
+
+
+def work_commits(names: set[str]) -> dict[str, list[str]]:
+    """For each of `names`, the short SHAs (newest first) of the commits reachable from HEAD whose
+    `Proposal:` trailer names it (`trace.named`, read by `trace.commits`, the one reading of trailers) and
+    that changed a path outside the records: work committed for it. A merge commit changes nothing of its
+    own here (`diff-tree` without `-m`), so it never counts."""
+    if not names:
+        return {}
+    out: dict[str, list[str]] = {}
+    for c in trace.commits():
+        mine = {trace.named(v) for v in c["proposals"]} & names
+        if not mine:
+            continue
+        files = _git("diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--root", c["short"]).stdout.split("\0")
+        if any(f and not f.startswith(RECORDS) for f in files):
+            for n in sorted(mine):
+                out.setdefault(n, []).append(c["short"])
+    return out
+
+
+def why_not(p: Proposal, is_committed: bool, work: list[str]) -> str:
+    """The first reason an accepted proposal without tasks can't be sliced, "" when it can."""
+    if not p.accepted_by:
+        return NO_ACCEPTED_BY
+    if not is_committed:
+        return UNCOMMITTED
+    if not p.complete:
+        return f"{INCOMPLETE}: {', '.join(p.missing) or p.error}"
+    if work:
+        return f"{HAS_COMMITS}: {', '.join(work)}"
+    return ""
+
+
+def slicing(found: list[Proposal] | None = None) -> tuple[list[dict], list[dict]]:
+    """(toSlice, skipped) for `discipline build plan`: the accepted proposals without task files the build
+    loop may slice, as {proposal, file, acceptedBy}, and the others as {proposal, why}."""
+    found = all_proposals() if found is None else found
+    candidates = [p for p in found if p.status == "accepted" and not p.tasks]
+    work = work_commits({p.name for p in candidates if p.accepted_by and p.complete})
+    to_slice, skipped = [], []
+    for p in candidates:
+        why = why_not(p, bool(p.accepted_by) and committed(p.file), work.get(p.name, []))
+        if why:
+            skipped.append({"proposal": p.name, "why": why})
+        else:
+            to_slice.append({"proposal": p.name, "file": p.file, "acceptedBy": p.accepted_by})
+    return to_slice, skipped
+
+
+def returned_reason(text: str) -> str:
+    """The first line of a proposal's "## Returned" section (comments aside), "" without one."""
+    content = next((c for h, c in sections(frontmatter.strip(text)) if h.lower().startswith("returned")), "")
+    return next((l.strip() for l in _visible(content).splitlines() if l.strip()), "")
+
+
+def warnings(found: list[Proposal], to_slice: list[dict], root: Path | None = None) -> list[str]:
+    """`discipline check`'s warnings (never problems, §3.4, §3.5): an accepted proposal without tasks that
+    names no one in `accepted-by`, one waiting for its tasks (in `to_slice`), and a returned one with the
+    first line of its reasons. Proposals accepted before, with tasks, get none."""
+    root = root or review.ROOT
+    waiting = {s["proposal"] for s in to_slice}
+    out = []
+    for p in found:
+        if p.status == "accepted" and not p.tasks and not p.accepted_by:
+            out.append(f"{p.file} is accepted but names no one in `accepted-by`, so the build loop won't write its "
+                       "tasks: record who accepted it (`accepted-by`, and `accepted`, the date), or set "
+                       "`status: built` if it was built without tasks")
+        elif p.name in waiting:
+            by = people_text(p.accepted_by) + (f", {p.accepted}" if p.accepted else "")
+            out.append(f"{p.file} is accepted (by {by}) and waits for its tasks: the build loop writes them on its "
+                       "next run")
+        if p.returned:
+            try:
+                reason = returned_reason((root / p.file).read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                reason = ""
+            out.append(f"{p.file} was returned {p.returned}" + (f": {reason}" if reason else "")
+                       + " (answer the questions of its \"Returned\" section, then accept it again)")
+    return out
 
 
 # ---- the command --------------------------------------------------------------------------------------

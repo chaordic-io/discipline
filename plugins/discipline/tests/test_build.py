@@ -15,7 +15,8 @@ PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_tasks import TaskRepo  # noqa: E402
-from test_team import DISCIPLINE, clean_env  # noqa: E402
+from test_proposals import FILLED as PROPOSAL_TEXT  # noqa: E402
+from test_team import DISCIPLINE, Repo, clean_env  # noqa: E402
 
 
 class BuildTest(unittest.TestCase):
@@ -1398,6 +1399,146 @@ class HumanUnitTest(unittest.TestCase):
         r.write("src/billing/numbers.py", "seq = 3\n")
         r.ok("tasks", "built", "invoicing/01", "--no-tests", "fixture code")
         self.assertIn("(not approved;", r.run("build", "commit", "invoicing/01").stderr)
+
+
+class SliceTest(unittest.TestCase):
+    """docs/proposals/accept-to-build.md §3.2, §3.5, build step 2: `build plan` lists the accepted proposals
+    without tasks the loop may slice (`toSlice`), and the others with the first reason (`skipped`). Real git
+    repositories in temporary folders."""
+    FILE = "docs/proposals/invoicing.md"
+
+    def setUp(self):
+        self.repo = Repo()
+        self.repo.write(self.FILE, PROPOSAL_TEXT)
+        self.repo.commit("propose invoicing")
+
+    def tearDown(self):
+        self.repo.close()
+
+    def plan(self) -> dict:
+        r = self.repo.run("build", "plan")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def lists(self) -> tuple[list, list]:
+        p = self.plan()
+        return p["toSlice"], p["skipped"]
+
+    def commit_with(self, subject: str, trailer: str) -> str:
+        self.repo.git("add", "-A")
+        self.repo.git("commit", "-q", "-m", f"{subject}\n\n{trailer}")
+        return self.repo.git("rev-parse", "--short", "HEAD").strip()
+
+    def accept(self, commit: bool = True) -> None:
+        r = self.repo.run("proposals", "accept", "invoicing", "--by", "maintainer")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        if commit:
+            self.commit_with("Accept invoicing", "Proposal: invoicing\nAccepted-by: maintainer")
+
+    def test_an_accepted_committed_proposal_is_to_slice(self):
+        self.assertEqual(self.lists(), ([], []))  # a proposal, not accepted: in neither list
+        self.accept()
+        self.assertEqual(self.lists(), ([{"proposal": "invoicing", "file": self.FILE, "acceptedBy": ["maintainer"]}], []))
+
+    def test_an_uncommitted_acceptance_is_skipped(self):
+        self.accept(commit=False)
+        self.assertEqual(self.lists(), ([], [{"proposal": "invoicing", "why": "acceptance not committed"}]))
+        # A new, untracked proposal is not committed either.
+        self.repo.write("docs/proposals/billing.md", (self.repo.root / self.FILE).read_text())
+        self.assertIn({"proposal": "billing", "why": "acceptance not committed"}, self.lists()[1])
+
+    def test_accepted_without_accepted_by_is_skipped(self):
+        self.repo.write(self.FILE, PROPOSAL_TEXT.replace("status: proposal", "status: accepted", 1))
+        self.repo.commit("accepted by hand")
+        self.assertEqual(self.lists(), ([], [{"proposal": "invoicing", "why": "no accepted-by"}]))
+
+    def test_an_incomplete_proposal_is_skipped_naming_its_empty_sections(self):
+        self.accept()
+        text = (self.repo.root / self.FILE).read_text()
+        start = text.index("## 3. Design\n") + len("## 3. Design\n")
+        self.repo.write(self.FILE, text[:start] + "\n<!-- to fill in -->\n" + text[text.index("\n## ", start):])
+        self.repo.commit("emptied by hand")
+        self.assertEqual(self.lists(), ([], [{"proposal": "invoicing", "why": "incomplete: Design"}]))
+
+    def test_a_proposal_with_tasks_is_in_neither_list(self):
+        self.accept()
+        self.assertEqual(self.repo.run("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/").returncode, 0)
+        self.assertEqual(self.lists(), ([], []))
+
+    def test_built_and_dropped_proposals_are_in_neither_list(self):
+        for status in ("built", "dropped", "building"):
+            with self.subTest(status):
+                self.repo.write(self.FILE, PROPOSAL_TEXT.replace("status: proposal", f"status: {status}", 1)
+                                .replace("accepted-by:  ", "accepted-by: [maintainer]  ", 1))
+                self.repo.commit(status)
+                self.assertEqual(self.lists(), ([], []))
+
+    def test_record_commits_naming_the_proposal_dont_stop_it(self):
+        self.accept()
+        self.repo.write("docs/tasks/notes.md", "not a task file\n")
+        self.repo.write(".agents/STATUS.md", "status\n")
+        self.repo.write(".claude/review/notes.md", "notes\n")
+        self.commit_with("Return invoicing: 2 questions", "Proposal: invoicing")
+        self.repo.write(".agents/work/main.md", "work\n")
+        self.commit_with("Records", "proposal: docs/proposals/invoicing.md")
+        self.assertEqual([s["proposal"] for s in self.lists()[0]], ["invoicing"])
+
+    def test_a_code_commit_naming_the_proposal_skips_it(self):
+        self.accept()
+        self.repo.write("src/billing.py", "total = 0\n")
+        sha = self.commit_with("Invoices built by hand", "Proposal: docs/proposals/invoicing.md")
+        self.assertEqual(self.lists(), ([], [{"proposal": "invoicing", "why": f"has commits: {sha}"}]))
+
+    def test_trailer_keys_match_in_any_case_and_other_proposals_code_doesnt_count(self):
+        self.accept()
+        self.repo.write("src/other.py", "x = 1\n")
+        self.commit_with("Other work", "Proposal: invoicing-v2\nProposal: docs/proposals/sub/invoicing.md")
+        self.assertEqual([s["proposal"] for s in self.lists()[0]], ["invoicing"])
+        self.repo.write("src/billing.py", "total = 0\n")
+        sha = self.commit_with("Invoices", "PROPOSAL: invoicing")
+        self.assertEqual(self.lists()[1], [{"proposal": "invoicing", "why": f"has commits: {sha}"}])
+
+    def test_has_commits_lists_every_code_commit_newest_first(self):
+        """docs/assumptions/accept-to-build.md a7: the SHAs, newest first."""
+        self.accept()
+        self.repo.write("src/billing.py", "total = 0\n")
+        older = self.commit_with("Invoices", "Proposal: invoicing")
+        self.repo.write("src/billing.py", "total = 1\n")
+        newer = self.commit_with("More invoices", "Proposal: docs/proposals/invoicing.md")
+        self.assertEqual(self.lists(), ([], [{"proposal": "invoicing", "why": f"has commits: {newer}, {older}"}]))
+
+    def test_an_ignored_proposal_file_is_not_committed(self):
+        """a8: a proposal git ignores and doesn't track is not committed, though `git status` shows nothing."""
+        self.repo.write(".gitignore", "docs/proposals/billing.md\n")
+        self.repo.commit("ignore billing")
+        self.accept()
+        text = (self.repo.root / self.FILE).read_text()
+        self.repo.write("docs/proposals/billing.md", text)
+        self.assertEqual(self.repo.git("status", "--porcelain", "--", "docs/proposals/billing.md").strip(), "")
+        self.assertIn({"proposal": "billing", "why": "acceptance not committed"}, self.lists()[1])
+
+    def test_a_merge_naming_the_proposal_is_not_work(self):
+        """a10: a merge commit's own trailer doesn't make the code its side branch brought in work for the
+        proposal; only the commits that changed it count, and those don't name it here."""
+        self.accept()
+        main = self.repo.git("rev-parse", "--abbrev-ref", "HEAD").strip()
+        self.repo.git("checkout", "-q", "-b", "side")
+        self.repo.write("src/other.py", "x = 1\n")
+        self.commit_with("Other work", "Proposal: billing")
+        self.repo.git("checkout", "-q", main)
+        self.repo.write(".agents/STATUS.md", "status\n")
+        self.commit_with("Records", "Proposal: invoicing")
+        self.repo.git("merge", "-q", "--no-ff", "side", "-m", "Merge side\n\nProposal: invoicing")
+        self.assertEqual(len(self.repo.git("log", "-1", "--format=%P").split()), 2)
+        self.assertEqual([s["proposal"] for s in self.lists()[0]], ["invoicing"])
+
+    def test_the_first_failing_reason_is_given(self):
+        # Uncommitted and with a code commit: the commit test is the last one.
+        self.accept()
+        self.repo.write("src/billing.py", "total = 0\n")
+        self.commit_with("Invoices built by hand", "Proposal: invoicing")
+        self.repo.write(self.FILE, (self.repo.root / self.FILE).read_text() + "\nmore\n")
+        self.assertEqual(self.lists()[1], [{"proposal": "invoicing", "why": "acceptance not committed"}])
 
 
 if __name__ == "__main__":

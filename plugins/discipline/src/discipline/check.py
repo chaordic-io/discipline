@@ -23,6 +23,9 @@ don't. Each check reads only the project's own files:
 - tasks (docs/tasks/): readable front matter, a known status, an existing proposal and dependencies, no
   dependency cycle, no two building tasks owning the same paths; blocked tasks, tasks waiting for a
   person's approval and proposals whose status disagrees with their tasks are warnings;
+- proposals (docs/proposals/): an accepted one without tasks that names no one in `accepted-by`, one the
+  build loop will write tasks for (`toSlice` of `discipline build plan`), and a returned one, with the
+  first line of its "Returned" section (warnings);
 - commits: `commits.by` and `commits.push` in .claude/review/project.json agree with the policy
   `.agents/WORKING.md` "Git" states ("The user commits": user, user; "Agents commit as the user":
   agent, user; "Agents commit and push": agent, agent), and are one of their values; since
@@ -39,8 +42,8 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import (__version__, ai_evals, assumptions, build, decisions, gate, handover, lenses, overlays, review, spec_rules,
-               tasks, work)
+from . import (__version__, ai_evals, assumptions, build, decisions, gate, handover, lenses, overlays, proposals, review,
+               spec_rules, tasks, work)
 
 
 def _older(a: str, b: str) -> bool:
@@ -145,6 +148,8 @@ def run(root: Path | None = None) -> Result:
     except tasks.TaskError:
         pass  # an unreadable project.json is reported once, under commits (`build.settings`)
     res.section("tasks", *tasks.problems())
+    found = proposals.all_proposals(root / "docs" / "proposals", root / "docs" / "tasks")
+    res.section("proposals", warnings=proposals.warnings(found, proposals.slicing(found)[0], root))
     try:
         untraced = build.untraced_commits()
         unstamped = build.unstamped_commits()

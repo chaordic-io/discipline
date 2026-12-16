@@ -6,7 +6,11 @@
                           then the project's builder overlay (.agents/overlays/builder.md) if any;
                           `batch` gives the batch limits (`build.batch`) and, with --batch (the open
                           batch: built tasks not yet committed), its changed lines and why it closes
-                          now ("" while another task may join it: then at most one task is picked)
+                          now ("" while another task may join it: then at most one task is picked);
+                          `toSlice` the accepted proposals without tasks the loop writes tasks for
+                          ({proposal, file, acceptedBy}) and `skipped` the other accepted proposals
+                          without tasks with the first reason ({proposal, why}: "no accepted-by",
+                          "acceptance not committed", "incomplete: <sections>", "has commits: <shas>")
     discipline build prepare ID [--worktree | --resume] [--batch ID ...]
                           start the task and write .claude/build/task.json, which the builder's guard
                           reads; its JSON carries the same `brief` as `plan`; with --worktree, in a fresh detached worktree of the repository as it
@@ -103,7 +107,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from . import gate as gates, overlays, review, tasks, trace, work
+from . import gate as gates, overlays, proposals, review, tasks, trace, work
 
 STATE = review.ROOT / ".claude" / "build"
 WORKTREES = STATE / "worktrees"
@@ -252,7 +256,10 @@ def plan(max_tasks: int | None = None, stop_at: float | None = None, stop_at_5h:
         for item in queue["approval"]:
             t = by_id[item["id"]]
             item.update({"file": t.rel(), "proposal": t.proposal, "owns": t.owns, "brief": brief(t.rel())})
-    return {**queue, "settings": {**s, "gate": gates.gate_command(),
+    # Accepted proposals without tasks: the ones the loop writes tasks for, and the others with the reason
+    # (docs/proposals/accept-to-build.md §3.2).
+    to_slice, skipped = proposals.slicing()
+    return {**queue, "toSlice": to_slice, "skipped": skipped, "settings": {**s, "gate": gates.gate_command(),
                                   "affectedGate": affected,
                                   "smoke": tasks.smoke_command(),
                                   "fixGate": project.get("fixGate") or "",
@@ -359,12 +366,12 @@ def message(ts: list[tasks.Task], text: str = "", verified: str = "", approved_b
     each with its title; then every task's `Task:` and every proposal's `Proposal:` trailer, an
     `Approved-by:` trailer for each person who approved a task of it that needed one, and the `Verified:`
     line (`verified_value`) when given."""
-    proposals = sorted({Path(t.proposal).stem for t in ts if t.proposal})
+    names = sorted({Path(t.proposal).stem for t in ts if t.proposal})
     subject = text.strip() or (ts[0].title if len(ts) == 1 else f"{len(ts)} tasks: {', '.join(t.id for t in ts)}")
     lines = [subject, ""]
     if len(ts) > 1:
         lines += [f"- {t.id}: {t.title}" for t in ts] + [""]
-    lines += [f"Task: {t.id}" for t in ts] + [f"Proposal: {p}" for p in proposals]
+    lines += [f"Task: {t.id}" for t in ts] + [f"Proposal: {p}" for p in names]
     lines += [f"Approved-by: {' '.join(who.split())}" for who in dict.fromkeys(approved_by) if who.strip()]
     if verified:
         lines.append(f"Verified: {verified}")

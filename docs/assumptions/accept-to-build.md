@@ -48,4 +48,28 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] It is refused with no hint about what to do
   - [ ] Other:
 
+- [ ] **A7. Should the "has commits" reason in `skipped` name the commits?** — built (task accept-to-build/02 · plugins/discipline/src/discipline/proposals.py why_not; docs/SPEC.md §6.5 "What the build loop may slice")
+  The brief and §3.2 give just "has commits". Adding the SHAs lets the loop's report show which hand-built work blocked the proposal, the same way "incomplete: <sections>" names what is missing.
+  - [x] "has commits: <short SHAs>" (newest first) _(recommended, built)_
+  - [ ] "has commits" alone, as the brief writes it
+  - [ ] Other:
+
+- [ ] **A8. Is a proposal file that is ignored or untracked treated as not committed?** — built (task accept-to-build/02 · plugins/discipline/src/discipline/proposals.py committed)
+  Plain porcelain output shows nothing for a git-ignored file, so an acceptance that was never committed would look committed. The stricter test never slices more proposals than the plain one would.
+  - [x] Yes: `git status --porcelain --ignored --untracked-files=all -- <file>` must be empty _(recommended, built)_
+  - [ ] Only plain `git status --porcelain -- <file>`, as /discipline:answers uses
+  - [ ] Other:
+
+- [ ] **A9. Does the "accepted but no accepted-by" warning apply to accepted proposals that already have tasks?** — built (task accept-to-build/02 · plugins/discipline/src/discipline/proposals.py warnings)
+  §3.4 says to warn on an accepted proposal without accepted-by, but §5 says there should be no warnings for proposals accepted before that already have tasks, which build as before.
+  - [x] No: only accepted proposals without task files _(recommended, built)_
+  - [ ] Yes: every accepted proposal without accepted-by
+  - [ ] Other:
+
+- [ ] **A10. Do a merge commit's own changes count as work for a proposal its trailer names?** — built (task accept-to-build/02 · plugins/discipline/src/discipline/proposals.py work_commits)
+  The commits merged in carry their own trailers and are counted on their own; merges are also left out of the existing commit warnings.
+  - [x] No: `git diff-tree` without -m lists nothing for a merge, so only regular commits count _(recommended, built)_
+  - [ ] Yes: diff the merge against its first parent
+  - [ ] Other:
+
 ## Settled

@@ -513,5 +513,81 @@ class UntracedCommitsTest(unittest.TestCase):
             self.assertTrue(any("invalid .claude/review/project.json" in p for p in problems), problems)
 
 
+class ProposalWarningsTest(unittest.TestCase):
+    """docs/proposals/accept-to-build.md §3.4, §3.5, build step 2: `discipline check` warns, never fails, on
+    an accepted proposal without `accepted-by`, one waiting for its tasks, and a returned one. Real git
+    repositories in temporary folders."""
+    FILE = "docs/proposals/invoicing.md"
+
+    def setUp(self):
+        from test_proposals import FILLED  # noqa: PLC0415  (loaded only when this test runs)
+        from test_team import Repo as TeamRepo  # noqa: PLC0415
+        self.text = FILLED
+        self.repo = TeamRepo()
+
+    def tearDown(self):
+        self.repo.close()
+
+    def proposal_warnings(self) -> list[str]:
+        r = self.repo.run("check", "--json")
+        out = json.loads(r.stdout)
+        self.assertFalse([p for p in out["problems"] if p.startswith("proposals")])
+        return [w for w in out["warnings"] if w.startswith("proposals")]
+
+    def put(self, text: str) -> None:
+        self.repo.write(self.FILE, text)
+        self.repo.commit("the proposal\n\nProposal: invoicing")
+
+    def test_a_proposal_waiting_for_acceptance_gets_none(self):
+        self.put(self.text)
+        self.assertEqual(self.proposal_warnings(), [])
+
+    def test_accepted_without_accepted_by(self):
+        self.put(self.text.replace("status: proposal", "status: accepted", 1))
+        warns = self.proposal_warnings()
+        self.assertEqual(len(warns), 1)
+        self.assertIn(f"{self.FILE} is accepted but names no one in `accepted-by`", warns[0])
+
+    def test_accepted_and_waiting_for_its_tasks(self):
+        self.put(self.text)
+        self.assertEqual(self.repo.run("proposals", "accept", "invoicing", "--by", "maintainer").returncode, 0)
+        self.assertEqual(self.proposal_warnings(), [])  # not committed yet: not waiting for the loop
+        self.repo.commit("Accept invoicing\n\nProposal: invoicing")
+        warns = self.proposal_warnings()
+        self.assertEqual(len(warns), 1)
+        self.assertIn(f"{self.FILE} is accepted (by maintainer, ", warns[0])
+        self.assertIn("waits for its tasks", warns[0])
+        # Once it has tasks, it builds as before: no warning.
+        self.assertEqual(self.repo.run("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/").returncode, 0)
+        self.assertEqual(self.proposal_warnings(), [])
+
+    def test_accepted_before_with_tasks_gets_none(self):
+        self.put(self.text.replace("status: proposal", "status: accepted", 1))
+        self.assertEqual(self.repo.run("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/").returncode, 0)
+        self.assertEqual(self.proposal_warnings(), [])
+
+    def test_a_returned_proposal_shows_the_first_line_of_its_reasons(self):
+        text = self.text.replace("date: 2026-12-01\n", "date: 2026-12-01\nreturned: 2026-12-16\n", 1)
+        text += ("\n## Returned\n\n<!-- Why it is back. -->\n\nSubstance: build step 1 doesn't say what done looks like.\n"
+                 "\n1. What does done look like? Options: (a) a test *(recommended)*.\n")
+        self.put(text)
+        warns = self.proposal_warnings()
+        self.assertEqual(len(warns), 1)
+        self.assertIn(f"{self.FILE} was returned 2026-12-16: Substance: build step 1 doesn't say what done looks like.",
+                      warns[0])
+
+    def test_this_repositorys_proposals_load_without_errors_and_warn_only_about_proposals(self):
+        """Read only, on this repository's proposals: only what holds in every valid state. An accepted
+        proposal without tasks or a returned one gives warnings (§3.2, §3.5), so their absence isn't asserted;
+        each warning that is given names one of the proposals found, by its file."""
+        from discipline import proposals  # noqa: PLC0415
+        repo = PLUGIN.parents[1]
+        found = proposals.all_proposals(repo / "docs/proposals", repo / "docs/tasks")
+        self.assertEqual([p.name for p in found if p.error], [])
+        files = {p.file for p in found}
+        for w in proposals.warnings(found, [], repo):
+            self.assertTrue(w.startswith("docs/proposals/"), w)
+            self.assertIn(w.split(" ", 1)[0], files, w)
+
 if __name__ == "__main__":
     unittest.main()

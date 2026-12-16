@@ -129,6 +129,16 @@ class TraceTest(unittest.TestCase):
         self.assertEqual(other["verified"], "none (typo, in a comment)")
         self.assertIn("by hand (Verified: none (typo, in a comment))", r.ok("trace", "invoicing"))
 
+    def test_a_trailer_naming_the_proposal_by_path_is_listed(self):
+        """`discipline trace` reads a `Proposal:` value the way `build plan` does (`trace.named`): the
+        path form names the proposal too, and a path in a subfolder names none."""
+        r = self.repo
+        r.write("src/billing/numbers.py", "seq = 4\n")
+        r.commit("by path\n\nProposal: docs/proposals/invoicing.md")
+        r.write("src/billing/numbers.py", "seq = 5\n")
+        r.commit("not ours\n\nProposal: docs/proposals/sub/invoicing.md")
+        self.assertEqual([c["subject"] for c in self.trace("invoicing")["otherCommits"]], ["by path"])
+
     def test_an_unknown_reference_says_what_it_takes(self):
         out = self.repo.run("trace", "nothing-here")
         self.assertEqual(out.returncode, 2)

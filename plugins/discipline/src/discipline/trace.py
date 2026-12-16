@@ -101,6 +101,14 @@ def verified_value(raw: str) -> str:
     return verified_text(parse_verified(raw))
 
 
+def named(value: str) -> str:
+    """The proposal a `Proposal:` trailer value names: `<name>` or `docs/proposals/<name>.md`; "" else."""
+    v = value.strip()
+    if v.startswith("docs/proposals/") and v.endswith(".md"):
+        v = v[len("docs/proposals/"):-3]
+    return v if v and "/" not in v else ""
+
+
 def log(*args: str, pathspec: tuple[str, ...] | list[str] = (), raw: bool = False) -> list[dict]:
     """Commits from `git log <args> [-- pathspec]`, newest first, with their parents, commit time, full
     message, `Task:` and `Proposal:` trailers and `verified`, its `Verified:` line as `verified_value`
@@ -241,7 +249,7 @@ def proposal_view(name: str, only: str | None = None) -> dict:
             "tasks": [task_view(t, rows) for t in ts],
             "assumptions": items,
             "otherCommits": [{k: c[k] for k in COMMIT_KEYS} for c in commits()
-                             if name in c["proposals"] and not c["tasks"]] if not only else []}
+                             if name in {named(v) for v in c["proposals"]} and not c["tasks"]] if not only else []}
 
 
 def trace(ref: str) -> dict:
