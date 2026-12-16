@@ -3,8 +3,8 @@
 **A light-weight software factory for Claude Code: accepted proposals go in; tested, reviewed, traceable
 commits come out.**
 
-discipline runs the middle of the pipeline. You connect three things it can't know about your project:
-where requests come from (a tracker, or just you), how code reaches production (your CI and
+discipline runs the middle of the pipeline: plan, build, verify, commit. You connect three things it can't know about your project:
+where requests come from (a tracker, or just your files in repo as markdown), how code reaches production (your CI and
 deployment), and your stack's gate (the one command that lints, tests and scans).
 
 Once those are in place, agents work unattended for as long as there is work. For each step of an
