@@ -5,7 +5,7 @@ date: 2026-12-16
 accepted-by: [maintainer]
 accepted: 2026-12-16
 area: [build, method]
-decisions: []                # the docs/decisions/ files this proposal led to
+decisions: [2026-12-16-accept-to-build-a-recorded-committed-acceptance-the-build-lo.md]
 ---
 
 > Points marked *(convention)* are settled here without asking. The

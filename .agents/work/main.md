@@ -21,8 +21,9 @@ this file. Budget: 80 lines. -->
 0.7.1 released 2026-12-16; it fixes a user's report: a build-loop commit waited forever for a
 review of a unit whose only change was a generated (globalExclude'd) file; plus the same class found by
 a sweep (units_touched: lens context, overlapping units; a batch with no units starts no review). The
-rest of the sweep is in STATUS follow-ups. docs/proposals/commit-stops.md and accept-to-build.md (both 0.8.0)
-wait for the maintainer's answers to §Q. A pushed v* tag now drafts a GitHub release (.github/workflows/release.yml,
+rest of the sweep is in STATUS follow-ups. docs/proposals/accept-to-build.md (0.8.0) accepted 2026-12-16 with
+all recommendations; tasks accept-to-build/01-05 written, waiting for the maintainer's go-ahead to run
+the build loop. commit-stops.md (0.8.0) waits for answers to §Q. A pushed v* tag now drafts a GitHub release (.github/workflows/release.yml,
 checked by .github/release.py); first used for 0.7.1. 0.7.2 (tagged 2026-12-16, awaiting the maintainer's push): records quote the user only where the
 words add something (maintainer feedback). Open for the maintainer: the evals
 proposal (later); an affectedGate here. Untracked docs/.allmend, docs/AGENTS.md, docs/Inbox.md,
