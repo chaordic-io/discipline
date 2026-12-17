@@ -23,11 +23,11 @@ review of a unit whose only change was a generated (globalExclude'd) file; plus 
 a sweep (units_touched: lens context, overlapping units; a batch with no units starts no review). The
 rest of the sweep is in STATUS follow-ups. docs/proposals/accept-to-build.md (0.8.0) accepted 2026-12-16 with
 all recommendations; built by the build loop 2026-12-16 (all 5 tasks committed;
-0.8.0 unreleased, versions bumped); 24 assumptions open in docs/assumptions/accept-to-build.md. commit-stops.md (0.8.0) waits for answers to §Q. A pushed v* tag now drafts a GitHub release (.github/workflows/release.yml,
-checked by .github/release.py); first used for 0.7.1. 0.7.2 (tagged 2026-12-16, awaiting the maintainer's push): records quote the user only where the
+0.8.0 tagged 2026-12-17, awaiting the maintainer's push); 24 assumptions open in docs/assumptions/accept-to-build.md. commit-stops.md (next release) waits for answers to §Q. A pushed v* tag now drafts a GitHub release (.github/workflows/release.yml,
+checked by .github/release.py); first used for 0.7.1. 0.7.2 (released 2026-12-16): records quote the user only where the
 words add something (maintainer feedback). Open for the maintainer: the evals
-proposal (later); an affectedGate here. Untracked docs/.allmend, docs/AGENTS.md, docs/Inbox.md,
-docs/templates/, docs/views/ are not ours. Git identity set locally.
+proposal (later); an affectedGate here. docs/.allmend, docs/AGENTS.md, docs/Inbox.md,
+docs/templates/, docs/views/ are the maintainer's, git-ignored. Git identity set locally.
 
 ## In progress
 

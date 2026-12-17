@@ -5,7 +5,7 @@ version has to do (`/discipline:upgrade` walks through it). Versions follow sema
 before 1.0, a minor release may need migration steps, listed under **Migration**; from 1.0 on, a minor
 release adds without breaking and only a major one needs migration steps.
 
-## 0.8.0 (unreleased)
+## 0.8.0 (2026-12-17)
 
 Accepting a proposal is enough to start its build: the acceptance is recorded, and the build loop writes
 the accepted proposal's tasks itself, or returns a proposal too thin to build from
