@@ -1,37 +1,130 @@
 # discipline
 
-**A light-weight software factory for Claude Code: accepted proposals go in; tested, reviewed, traceable
-commits come out.**
+**A software factory for Claude Code. Accepted proposals go in; tested, reviewed, traceable commits
+come out, built by agents working unattended.**
 
-discipline runs the middle of the pipeline: plan, build, verify, commit. You connect three things it can't know about your project:
-where requests come from (a tracker, or just your files in repo as markdown), how code reaches production (your CI and
-deployment), and your stack's gate (the one command that lints, tests and scans).
+## What a software factory is
 
-Once those are in place, agents work unattended for as long as there is work. For each step of an
-accepted proposal (a product requirements document with its options and build plan), they build it,
-prove it, have it reviewed and commit it. When the proposal leaves a question open, they write it down
-and carry on instead of stopping to ask.
+A software factory turns accepted requirements into delivered software, with agents doing the routine
+work: writing the code, testing it, reviewing it and committing it. What makes it a factory rather
+than a fast agent is the line around the agents: a fixed process, checks that don't take an agent's
+word for its own work, and a record of every step. A *dark* factory runs with no people on the floor.
 
-Designed for:
+discipline is a *light* one. People decide what gets built and answer the questions that matter.
+Agents do everything in between, for as long as there is work, and never sit waiting for an answer
+they can build around. You plug in three things it can't know about your project: where requests come
+from, the gate (the one command that lints, tests and scans your stack), and how code reaches
+production.
 
-- **Nothing unverified.** Work is done only when it is tested, passes one gate, and survives an
-  independent review by agents who try to prove each other wrong.
-- **Engineering principles you write,** enforced by the gate and the reviewers.
-- **Agent autonomy within bounds.** Accepting a proposal is the approval to build all of it; each
-  builder stays inside the paths its task owns.
-- **Ambiguity surfaced, not guessed.** Where the spec is silent, agents build the option they recommend
-  and list the question; you correct it by ticking a box, whenever suits you, without stopping the work.
-- **Resumable from the repository.** A crashed session, or one on another machine, picks up where the
-  last one stopped.
-- **Traceable.** The what, why and how of every line: `discipline trace <file>` leads from the code to
-  its commit, its task, the decisions behind it, its review, and your original request.
-- **Neutral about your stack, and cheap to keep running.** Review is incremental: unchanged code is
-  never reviewed twice.
+```mermaid
+flowchart LR
+    RQ(["Requests<br/>your tracker, or markdown"]) --> P
+    subgraph F["discipline (unattended between your decisions)"]
+        direction LR
+        P["Proposal<br/>options, build steps,<br/>your questions"] -- "you accept<br/>(recorded)" --> T["Tasks<br/>one per build step"]
+        T --> B["Build<br/>a builder per task,<br/>inside its paths"]
+        B --> V{"Verify<br/>tests + your gate"}
+        V -- passes --> RV["Review<br/>reviewers, skeptics,<br/>one fixer"]
+        RV --> C["Commit<br/>Task: and Proposal:<br/>trailers"]
+    end
+    C --> CD(["Your CI and deployment"])
+    B -. "spec silent" .-> A["Assumptions<br/>recommendation built,<br/>question listed"]
+    RV -. "spec silent" .-> A
+    A -. "you tick an answer,<br/>whenever" .-> D["Decision; a change<br/>becomes a task"]
+    D -.-> T
+    C -. "signals" .-> RT["Retro<br/>changes to the method,<br/>for you to accept"]
+```
+
+Work waits for you in only two places: accepting a proposal, and the rare question whose wrong answer
+would change the direction of the product or destroy something that can't be recovered.
+
+## How a proposal becomes commits
+
+1. **You ask; a proposal comes back.** Your request in brief, the options with their trade-offs, the
+   build steps, and the questions only you can answer. Accepting it approves building all of it, and
+   the acceptance is recorded and committed on its own ([Accepting a proposal](#accepting-a-proposal)).
+2. **The build loop builds it.** It writes a task for each build step, or returns a proposal too thin
+   to build from, saying why. A builder builds each task inside the paths it owns, with tests in the
+   same change. `discipline tasks built` refuses the work unless its acceptance tests exist and
+   changed, no code changed without a test, and the gate passes. The review loop then reviews what
+   changed, skeptics try to refute every finding, one fixer fixes, and the task is committed.
+3. **Questions don't stop the work, and nothing is guessed silently.** Where the spec is silent, the
+   agent builds its recommendation and lists the question in `docs/assumptions/<proposal>.md`. You tick
+   an answer when it suits you; it becomes a decision, and a change becomes a task.
+4. **Everything is traceable.** `discipline trace src/billing/numbers.py` walks from the code to its
+   commits, tasks, decisions (with the alternatives turned down), review findings and your original
+   request.
+
+## Why trust what comes out
+
+- **One gate defines done.** The same deterministic check runs in every session, in the build loop and
+  in CI. Nothing that fails it is committed, and failures are fixed at their root, never re-run until
+  green.
+- **Review is a graph, not a swarm.** Read-only reviewers apply the lenses that fit your product
+  (security, behaviour, tests, architecture, duplication, simplicity, supply chain, performance,
+  contracts, AI, localisation). Skeptics try to refute every finding, one fixer fixes, and the fix is
+  reviewed again. The control flow lives in code, not in the agents.
+- **The spec is the contract.** Code is reviewed against the spec, the accepted proposals and the
+  recorded decisions; a decision that turned an approach down keeps it from coming back. Engineering
+  principles (E1–E10) and stack criteria (S1–S7) have stable numbers, so every finding says what it
+  rests on.
+- **Bounded autonomy.** Only accepted proposals are built, each builder stays inside its task's
+  paths, and pushing stays with a person unless you say otherwise.
+- **Incremental, so it can run all the time.** Unchanged code is never reviewed twice; changed code is
+  reviewed as a diff.
+- **Resumable from the repository.** Status, the continuation point, the queue and the review state are
+  small files handed to every new session, so a crash or a new machine picks up where things stopped.
+- **It adapts.** The records are read back as signals (a lens that keeps being refuted, a finding that
+  keeps coming back, what each run costs), and `/discipline:retro` turns them into a proposal of
+  changes to the project's own method ([The feedback loop](#the-feedback-loop)).
+
+[How discipline relates to published practice](PRACTICE.md) sets these choices beside what other teams
+and researchers have published, including dark factories, with sources.
 
 **Built with discipline.** This repository runs on its own method: its proposals, tasks, questions,
-decisions and review history are all here. Its review of this release found 28 issues: 23 fixed, 3
-rejected with written reasons, and 2 questions answered by ticking. `discipline trace build-workflow`
-shows how the build workflow was made, from the request to the commits.
+decisions and review history are all here. `discipline trace build-workflow` shows how the build
+workflow was made, from the request to the commits.
+
+## Where it fits
+
+Each step of the factory, and what your project brings to it:
+
+| Step | discipline provides | You plug in |
+|---|---|---|
+| **Intake** | Proposals; accepting one approves the work | **Where requests come from:** your tracker, if you use one (`tracker:` links a task to it) |
+| **Specification** | `docs/SPEC.md`, one file per decision, spec rules pinned to tests | Your product's rules |
+| **Planning** | Tasks with owned paths and dependencies; `discipline tasks plan` | How big tasks are; how many build at once |
+| **Building** | The build loop; builders confined to their task's paths | Your stack (`/discipline:stack` helps choose) |
+| **Verification** | `discipline tasks built`; one gate as the definition of done | **The gate:** lint, tests, scans for your stack, and CI to run it |
+| **Review** | The review loop, with reviewers chosen for your product | How the code splits into units; lenses of your own |
+| **Your judgement** | Assumption checklists, answered by ticking | Who answers which questions |
+| **Traceability** | `Task:`/`Proposal:` commit trailers; `discipline trace` | Commit per task or per proposal |
+| **Improvement** | Signals from the records (`discipline retro`, `discipline report`); `/discipline:retro` proposes changes to the method | Which changes to accept; overlays with your own checklist, brief and skill text |
+| **Delivery** | Nothing that fails the gate is committed | **How code reaches production:** your deployment pipeline |
+
+Not included: hosting or scheduling agents outside Claude Code, choosing your stack, replacing your
+tracker or deployment pipeline, or syncing with a tracker by itself.
+
+## What it costs
+
+discipline trades some speed for trust:
+
+- **Each feature takes longer, but is more likely to work first time.** Spec first, a proposal, tests
+  in the same change, and nothing done until the gate and the review pass. A bug caught in review costs
+  one fix; one found later costs the fix, the regression and the context rebuilt from scratch.
+- **Reviews cost tokens and time.** As an illustration (this repository, not a benchmark): reviewing a
+  release's changes across six units took 17 agent calls and about 18 minutes; a later run over one
+  changed unit took 7 calls and under three minutes. `discipline report` shows the agents and minutes
+  per run, per fixed finding and per built task.
+- **Tokens go into verified work, not volume.** Code is never reviewed twice unchanged, one reviewer
+  applies every lens to a unit, reviewers see one unit rather than the repository, and handover files
+  have line budgets. Much of an unattended run is tests and the gate, which cost no tokens.
+  `build.concurrency` and `maxUnits` trade tokens for speed; `stopAt` stops a run before your limits.
+- **You review assumptions after the fact.** Some of what is built rests on a recommendation you may
+  overturn, and then that part is rebuilt. The checklist keeps it visible and cheap to act on.
+
+It pays off on products that live and change. For a throwaway prototype, a spike or hackathon code,
+it's more process than the work needs.
 
 ## Install
 
@@ -58,148 +151,6 @@ user's by default). The build and review loops are Claude Code
 plan, with API access, and on Bedrock, Google Cloud and Foundry. On Pro, turn them on first: the
 Dynamic workflows row in `/config`. An admin can turn them off for an organisation (`disableWorkflows`),
 and then the loops can't run.
-
-## How it works
-
-```mermaid
-flowchart LR
-    R([Your request]) --> P["Proposal<br/>your words, options,<br/>your questions"]
-    P -- "you accept" --> T["Tasks<br/>one per build step"]
-    T --> BL
-    subgraph BL["/discipline:build-loop (unattended)"]
-        direction TB
-        B["Build<br/>a builder per task,<br/>inside its paths"] --> V{"Verify<br/>tests + gate"}
-        V -- passes --> RV["Review loop<br/>review · refute · fix"]
-        RV --> C["Commit<br/>with Task: trailers"]
-    end
-    B -. "spec silent" .-> A["Assumptions checklist<br/>recommendation built,<br/>question written down"]
-    RV -. "spec silent" .-> A
-    A -. "you tick an answer,<br/>whenever" .-> D["Decision; a change<br/>becomes a task"]
-    D -.-> T
-    C --> TR(["discipline trace:<br/>request → decision →<br/>task → commit → review"])
-```
-
-1. **You ask; a proposal comes back.** Your request in brief, the options with their trade-offs,
-   the build steps, and the questions only you can answer. Accepting it is your approval to build all
-   of it, and it is recorded: who accepted and when, committed on its own (see
-   [Accepting a proposal](#accepting-a-proposal)).
-2. **The build loop builds it, unattended.** It writes a task for each build step, or sends a proposal
-   too thin to build from back to you with its questions. A builder agent builds each task inside
-   the paths the task owns, with tests in the same change. `discipline tasks built` then refuses it
-   unless its acceptance tests exist and changed, code didn't change without a test, and the gate
-   passes. The review loop reviews what was built, independent skeptics try to refute every finding,
-   one fixer fixes, and the task is committed with trailers naming it. Then the next task, until nothing
-   is ready.
-3. **Questions don't stop the work, and nothing is guessed silently.** Where the spec is silent, the
-   agent builds what it recommends and lists the question in `docs/assumptions/<proposal>.md`, with
-   the built option ticked. You tick an answer whenever you like; it becomes a decision, and a change
-   becomes a task, approved by your answer. Only a question whose wrong answer would change the
-   direction of the product, or destroy something that can't be recovered, holds its task back.
-4. **Everything is traceable.** `discipline trace src/billing/numbers.py` walks from the code to the
-   commits, the tasks, the decisions and their alternatives, the review findings and their verdicts,
-   the answers you gave, and your original request.
-
-The only points where work waits for you are accepting a proposal and the rare blocking question.
-
-## Why discipline
-
-An agent can write a feature in minutes. What it doesn't bring is the discipline around the code:
-remembering yesterday's decisions, knowing what "done" means, checking its work with fresh eyes, being
-honest about what it guessed, and leaving the repository so the next session can pick it up. Without
-that, speed turns into drift, and you can't leave the agent alone for long.
-
-discipline packages that discipline, so you install it once and apply it to any repository:
-
-- **A spec-driven harness.** The spec, the accepted proposals and the recorded decisions are the
-  contract. Code is reviewed against them, business rules can be pinned to tests by ID, and a decision
-  that turned an approach down keeps it from coming back.
-- **One gate defines done.** A single deterministic check runs the same in every session, in the build
-  loop and in CI. Nothing that fails it is committed; failures are investigated to their root cause,
-  never re-run until green.
-- **A deterministic multi-agent review graph.** Read-only reviewers fan out in parallel through the
-  lenses that fit your product (security, behaviour, tests, architecture, duplication, simplicity,
-  supply chain, performance, contracts, AI, localisation). Skeptics try to refute every finding, one
-  fixer fixes, and the fix is reviewed again. The control flow lives in code, not in the agents: a
-  graph, not a swarm. The build loop is built the same way.
-- **Incremental, so it can run all the time.** Unchanged code is never reviewed twice; changed code is
-  reviewed as a diff. A task is only done once the review has seen what it changed.
-- **Assumptions out in the open.** What the agents had to decide without you is a checklist next to the
-  proposal, not a sentence buried in a chat log. Answer it in your own time.
-- **Evidence and traceability.** Proposals, decisions (with the alternatives turned down and who
-  decided), tasks, assumptions and answers, review findings with their scenario and verdict, and commits
-  with their trailers live in the repository and point at each other. `discipline trace` and
-  `discipline review evidence` turn them into a report for a pull request or an audit.
-- **A method that adapts to the project.** The same records are read back as signals: a lens that
-  keeps being refuted, a kind of finding that keeps coming back, a spec area whose assumptions keep
-  being changed, what each run costs. `discipline report` draws them; `/discipline:retro` turns them
-  into a proposal of changes to the project's own review context, lenses, gate and
-  [overlays](#project-overlays), which you accept or not.
-- **Sessions resume without a briefing.** Status, the continuation point, the queue and the review state
-  are small files the plugin's hooks hand to every new session. A crash, a new machine or a new
-  teammate picks up where things stopped.
-- **Principles you can cite.** Engineering principles E1–E10 and stack criteria S1–S7 have stable
-  numbers, so every decision and finding says what it rests on.
-
-The result: agents you can leave working, whose output you can trust and trace back to a reason.
-[How discipline relates to published practice](PRACTICE.md) sets these choices beside what other
-teams and researchers have published, with sources.
-
-## Where it fits: a light software factory
-
-An AI software factory turns requests into shipped software, with agents doing the building and checks
-that don't take their word for it. discipline is the middle of that factory. It is *light* on purpose:
-people still approve what gets built and answer the questions that matter, just without the agents
-waiting for them. Each step, and what your project brings to it:
-
-| Step | discipline provides | You plug in |
-|---|---|---|
-| **Intake** | Proposals; accepting one approves the work | **Where requests come from:** your tracker, if you use one (`tracker:` links a task to it) |
-| **Specification** | `docs/SPEC.md`, one file per decision, spec rules pinned to tests | Your product's rules |
-| **Planning** | Tasks with owned paths and dependencies; `discipline tasks plan` | How big tasks are; how many build at once |
-| **Building** | The build loop; builders confined to their task's paths | Your stack (`/discipline:stack` helps choose) |
-| **Verification** | `discipline tasks built`; one gate as the definition of done | **The gate:** lint, tests, scans for your stack, and CI to run it |
-| **Review** | The review loop, with reviewers chosen for your product | How the code splits into units; lenses of your own |
-| **Your judgement** | Assumption checklists, answered by ticking | Who answers which questions |
-| **Traceability** | `Task:`/`Proposal:` commit trailers; `discipline trace` | Commit per task or per proposal |
-| **Improvement** | Signals from the records (`discipline retro`, `discipline report`); `/discipline:retro` proposes changes to the method | Which changes to accept; overlays with your own checklist, brief and skill text |
-| **Delivery** | Nothing that fails the gate is committed | **How code reaches production:** your deployment pipeline |
-
-Not included: hosting or scheduling agents outside Claude Code, choosing your stack, replacing your
-tracker or deployment pipeline, or syncing with a tracker by itself.
-
-## What it costs
-
-discipline trades some speed for trust, and it's worth being plain about the trade:
-
-- **Each feature takes longer to deliver, but is more likely to work first time.** The spec is updated
-  first, features start as a proposal, tests come in the same change, and nothing is done until the
-  gate and the review have passed. An agent left to itself would declare it finished sooner, and you
-  would find out later what it missed.
-- **Reviews cost tokens and time.** A review run spawns a reviewer per unit, skeptics, a fixer and
-  re-reviewers; the build loop adds a builder per task and runs the review after each round. As an
-  illustration (this repository, not a benchmark): reviewing a release's changes across six units took
-  17 agent calls and about 18 minutes; a later run over one changed unit took 7 calls and under three
-  minutes. Incremental review keeps this down, but it isn't free. Each run of either loop logs the
-  agents it spawned and its minutes, and `discipline report` shows them per run, per fixed finding and
-  per built task. It is likely cheaper over the life of a
-  feature: a bug caught in review costs one fix, while one found later costs a fix, the regression it
-  causes, and the fix after that, each with the context rebuilt from scratch.
-- **Tokens go into verified work, not volume.** Usage follows the context agents read and the text
-  they write, not how long they run, and discipline keeps both small. Code is never reviewed twice
-  unchanged; changed code is reviewed as a diff. One reviewer applies every lens to a unit, instead of
-  one agent per lens. Reviewers see one unit, not the repository. Handover files have line budgets, and
-  decisions are found by search, not loaded whole. Agents left running around the clock spend much of
-  that time on tests and the gate, which cost no tokens. More tokens per hour is only worth it if it
-  means more verified work per hour. When there is more to build, `build.concurrency` and `maxUnits`
-  trade tokens for speed, and `stopAt` stops a run before it reaches your limits.
-- **You review assumptions after the fact.** Because work doesn't wait, some of what is built rests on a
-  recommendation you may overturn, and then that part is rebuilt. The checklist keeps this visible and
-  cheap to act on; a question that would be expensive to get wrong waits for you instead.
-
-What the time buys back: less rework, fewer regressions (and fewer of the expensive kind: other tenants'
-data, money, permissions), and no hours spent reconstructing why something is the way it is. It pays
-off on products that live and change; for a throwaway prototype, a spike or hackathon code, it's more
-process than the work needs.
 
 ---
 
