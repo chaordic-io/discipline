@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""This repository's affected gate (`affectedGate` in .claude/review/project.json): the checks the
+changed files affect, for the build loop's tasks inside a batch. The batch's commit still passes the
+full gate (`make check`); this only catches a breakage early and cheaply.
+
+Usage: python3 .github/affected.py <file>...   (paths relative to the repository root, as
+`discipline gate --affected` gives them). It always runs `make lint` and `discipline check` (under a
+second), then the unit tests chosen by `select`:
+
+- a module of the CLI: the tests that import it, or any module that imports it (transitively), and
+  `tests/test_<module>.py`; the CLI's entry points (`cli`, `__main__`, `__init__`, `bin/`) are run by
+  nearly every test through the command line, so they get every test;
+- a test module: itself;
+- any other file (hooks, workflows, skills, templates, README, CHANGELOG, manifests): the tests whose
+  source names it (its file name, or the skill's folder for a skill), else `test_plugin` (the claims);
+- the gate's own definition (Makefile, this script, CI, pyproject): the full gate.
+
+Exit status: that of the first check that fails, else 0; 2 on usage.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+PLUGIN = "plugins/discipline"
+SRC = f"{PLUGIN}/src/discipline/"
+TESTS = f"{PLUGIN}/tests/"
+ENTRY = {"cli", "__main__", "__init__"}
+FULL = ("Makefile", ".github/affected.py", ".github/workflows/", f"{PLUGIN}/pyproject.toml")
+IMPORT = re.compile(r"^\s*from (?:discipline|\.) import ([\w, ]+)|^\s*from (?:discipline)?\.(\w+) import", re.M)
+
+
+def imports(text: str) -> set[str]:
+    """The discipline modules a source file imports (`from discipline import a, b`, `from . import a`,
+    `from .a import x`, `from discipline.a import x`)."""
+    found: set[str] = set()
+    for names, module in IMPORT.findall(text):
+        if names:
+            found.update(n.strip() for n in names.split(",") if n.strip())
+        else:
+            found.add(module)
+    return found
+
+
+def importers(module: str, root: Path) -> set[str]:
+    """`module` and every CLI module that imports it, directly or through others."""
+    graph = {p.stem: imports(p.read_text()) for p in (root / SRC).glob("*.py")}
+    reached, todo = {module}, [module]
+    while todo:
+        m = todo.pop()
+        for other, deps in graph.items():
+            if m in deps and other not in reached:
+                reached.add(other)
+                todo.append(other)
+    return reached
+
+
+def select(files: list[str], root: Path) -> list[str] | None:
+    """The test modules (`tests.test_x`) for the changed files, or None for the full gate."""
+    tests = {p.stem: p.read_text() for p in (root / TESTS).glob("test_*.py")}
+    chosen: set[str] = set()
+    for f in files:
+        if f.startswith(FULL) or f.startswith(f"{PLUGIN}/bin/"):
+            return None
+        if f.startswith(SRC) and f.endswith(".py"):
+            module = Path(f).stem
+            if module in ENTRY:
+                return None
+            mods = importers(module, root)
+            chosen |= {t for t, text in tests.items() if imports(text) & mods or t[5:] in mods}
+        elif f.startswith(TESTS) and Path(f).stem in tests:
+            chosen.add(Path(f).stem)
+        else:
+            parts = Path(f).parts
+            names = {Path(f).name}
+            if "skills" in parts and parts.index("skills") + 1 < len(parts) - 1:
+                names.add(f"skills/{parts[parts.index('skills') + 1]}")
+            named = {t for t, text in tests.items() if any(n in text for n in names)}
+            chosen |= named or {"test_plugin"}
+    return sorted(f"tests.{t}" for t in chosen)
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 2
+    root = Path(__file__).resolve().parent.parent
+    chosen = select(argv, root)
+    if chosen is None:
+        print("affected: the gate's own definition or the CLI's entry point changed: the full gate", flush=True)
+        return subprocess.run(["make", "check"], cwd=root).returncode
+    steps = [["make", "lint"], [f"{PLUGIN}/bin/discipline", "check"]]
+    for step in steps:
+        if (rc := subprocess.run(step, cwd=root).returncode) != 0:
+            return rc
+    if not chosen:
+        print("affected: no tests for these files")
+        return 0
+    print("affected:", " ".join(chosen), flush=True)
+    return subprocess.run([sys.executable, "-m", "unittest", *chosen], cwd=root / PLUGIN).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

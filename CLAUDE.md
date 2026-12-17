@@ -111,7 +111,8 @@ builder confined to its paths, verify (`discipline tasks built --strict`), list 
 assumptions, review, and commit (`commits.by` is `agent` here). Answered assumptions are processed before
 each round (`/discipline:answers`). Agents commit, the maintainer pushes (`commits.push` is `user`).
 - **Batches:** `build.batch` is 3 tasks here, to try batching before recommending it (docs/proposals/gate-speed.md
-  §Q-a 3); it takes effect only once this repository has an `affectedGate` (none yet: `.agents/STATUS.md`).
+  §Q-a 3); in effect since 2026-12-17 with this repository's `affectedGate`, `.github/affected.py` (tests chosen from
+  the import graph; the gate's own definition and the CLI's entry points run the full gate).
 - **Standing permission:** agents start the build loop on their own, without asking, whenever tasks
   of accepted proposals are ready (given by the maintainer on 2026-12-16, towards bounded autonomy).
   The bounds stay: only accepted proposals are built, agents commit and the maintainer pushes, and the

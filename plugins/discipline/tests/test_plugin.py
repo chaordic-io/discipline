@@ -1236,6 +1236,62 @@ class ReleaseScriptTest(unittest.TestCase):
         self.assertNotIn("--latest", workflow)
 
 
+class AffectedGateScriptTest(unittest.TestCase):
+    """.github/affected.py, this repository's affectedGate: which test modules a change runs, over a small
+    tree in a temporary folder (the full gate still runs on every commit)."""
+
+    def setUp(self) -> None:
+        import runpy  # noqa: PLC0415
+        self.affected = runpy.run_path(str(REPO / ".github/affected.py"))
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        src, tests = self.root / "plugins/discipline/src/discipline", self.root / "plugins/discipline/tests"
+        src.mkdir(parents=True)
+        tests.mkdir(parents=True)
+        (src / "base.py").write_text("X = 1\n")
+        (src / "middle.py").write_text("from . import base\n")
+        (src / "top.py").write_text("from .middle import thing\n")
+        (src / "alone.py").write_text("Y = 2\n")
+        (src / "cli.py").write_text("from discipline import top, alone\n")
+        (tests / "test_top.py").write_text("from discipline import top  # noqa: E402\n")
+        (tests / "test_alone.py").write_text("X = 1\n")
+        (tests / "test_plugin.py").write_text("README = 'README.md'; SKILL = 'skills/working'\n")
+        (tests / "test_hooks.py").write_text("GUARD = 'readonly_guard.py'\n")
+
+    def select(self, *files: str) -> list[str] | None:
+        return self.affected["select"](list(files), self.root)
+
+    def test_a_module_runs_the_tests_of_everything_that_imports_it(self) -> None:
+        self.assertEqual(self.select("plugins/discipline/src/discipline/base.py"), ["tests.test_top"])
+        self.assertEqual(self.select("plugins/discipline/src/discipline/alone.py"), ["tests.test_alone"])
+
+    def test_a_test_module_runs_itself(self) -> None:
+        self.assertEqual(self.select("plugins/discipline/tests/test_hooks.py"), ["tests.test_hooks"])
+
+    def test_other_files_run_the_tests_naming_them_else_the_claims(self) -> None:
+        self.assertEqual(self.select("plugins/discipline/hooks/readonly_guard.py"), ["tests.test_hooks"])
+        self.assertEqual(self.select("README.md"), ["tests.test_plugin"])
+        self.assertEqual(self.select("plugins/discipline/skills/working/SKILL.md"), ["tests.test_plugin"])
+        self.assertEqual(self.select("PRACTICE.md"), ["tests.test_plugin"])
+        self.assertEqual(self.select("README.md", "plugins/discipline/hooks/readonly_guard.py"),
+                         ["tests.test_hooks", "tests.test_plugin"])
+
+    def test_the_gates_definition_and_the_entry_points_run_the_full_gate(self) -> None:
+        for f in ("Makefile", ".github/affected.py", ".github/workflows/check.yml",
+                  "plugins/discipline/pyproject.toml", "plugins/discipline/bin/discipline",
+                  "plugins/discipline/src/discipline/cli.py", "plugins/discipline/src/discipline/__init__.py"):
+            self.assertIsNone(self.select("README.md", f), f)
+
+    def test_imports_reads_every_form(self) -> None:
+        text = ("from discipline import a, b  # noqa\nfrom . import c\nfrom .d import x\n"
+                "from discipline.e import y\n    from discipline import f  # noqa: PLC0415\nimport json\n")
+        self.assertEqual(self.affected["imports"](text), {"a", "b", "c", "d", "e", "f"})
+
+    def test_this_repository_uses_it_as_its_affected_gate(self) -> None:
+        settings = json.loads((REPO / ".claude/review/project.json").read_text())
+        self.assertEqual(settings["affectedGate"], "python3 .github/affected.py {files}")
+
+
 class RecordsQuoteLessTest(unittest.TestCase):
     """Records say what was decided, who decided and when; a plain acceptance is recorded as accepted,
     never quoted (decision 2026-12-16, records quote the user only where the words add something)."""

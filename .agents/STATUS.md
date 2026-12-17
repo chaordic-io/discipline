@@ -38,8 +38,8 @@ proposal and decisions, and who ordered it, with the date. -->
    `docs/tasks/gate-speed/` (01 review context first: "Reviewers should know why something changes.
    This is fundamental."; 07-09 who pushes and the build-loop follow-ups; 10-13 from published
    practice; 06 the docs, last). Its assumptions were all confirmed 2026-12-14. This
-   repository has `build.batch` 3 (§Q-a 3) but no `affectedGate` yet (follow-up below), so batches are
-   still one task. 0.7.1 (2026-12-16) fixed build-loop commit stalls a user reported; a pushed v* tag now drafts the GitHub release.
+   repository has `build.batch` 3 (§Q-a 3) and, since 2026-12-17, an `affectedGate`
+   (`.github/affected.py`: tests chosen from the import graph), so batches of 3 are in effect. 0.7.1 (2026-12-16) fixed build-loop commit stalls a user reported; a pushed v* tag now drafts the GitHub release.
 
 ## Branches in flight
 
@@ -71,11 +71,6 @@ review questions`). Answers become decisions in docs/decisions/. -->
   signal table, in `tests/test_plugin.py`) unless they own those files, so the docs task fixes them
   later. A task that adds a command or a signal could own the line it needs, or the pins could move to
   the docs task's acceptance.
-- This repository has no `affectedGate`, so `build.batch` 3 has no effect yet (gate-speed §Q-a 3). The
-  stack (standard-library Python, `unittest`) has no tool that knows which tests a change affects, and a
-  hand-kept map from modules to test modules is what the proposal turned down (§4: it can pass broken
-  code). Options: a dev-only `pytest --testmon` (a third-party tool, outside the plugin itself), or a
-  faster full gate (parallel test modules). The maintainer's call.
 - From the gate-speed build: the guard doesn't refuse `discipline build approve` to the read-only
   reviewers or the review loop's fixer (only the working skill's rule stops them); an invalid
   `units.json` crashes every command on import (review.py loads it at module level); the `quality`
