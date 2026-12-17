@@ -5,6 +5,21 @@ version has to do (`/discipline:upgrade` walks through it). Versions follow sema
 before 1.0, a minor release may need migration steps, listed under **Migration**; from 1.0 on, a minor
 release adds without breaking and only a major one needs migration steps.
 
+## 0.8.1 (2026-12-17)
+
+Documentation only; no change to the plugin's behaviour.
+
+- **How often the gate runs.** The gate section shows, step by step, when the full gate runs, when a
+  pass is reused and when the affected gate runs instead, and why markdown outside the records counts as
+  code.
+- **An affected gate for a stack without a tool for it.** A worked example: this repository's
+  `.github/affected.py` chooses the tests from the import graph, read afresh on every run, so batches of
+  tasks check a one-module change in seconds while every commit still passes the full gate.
+
+### Migration
+
+Nothing to do.
+
 ## 0.8.0 (2026-12-17)
 
 Accepting a proposal is enough to start its build: the acceptance is recorded, and the build loop writes

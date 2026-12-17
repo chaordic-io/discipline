@@ -919,7 +919,7 @@ duplication, vulnerability and licence scans, and `discipline check`, pinned so 
 agree:
 
 ```sh
-uvx --from "git+https://github.com/chaordic-io/discipline@v0.8.0#subdirectory=plugins/discipline" discipline check
+uvx --from "git+https://github.com/chaordic-io/discipline@v0.8.1#subdirectory=plugins/discipline" discipline check
 ```
 
 `discipline tasks built` and `discipline build commit` run the same gate (`gate` in
@@ -945,6 +945,34 @@ does when the files are too many for one `{files}` command line, and when nothin
 it instead of the project's prose. `discipline tasks built --affected` uses it in place of the full gate.
 Without an `affectedGate`, `--affected` runs the full gate and says so. Every commit still passes the
 full gate.
+
+**How often the gate runs.** Every commit passes the full gate on exactly what it commits; what runs
+before that depends on where the work is:
+
+| Where | What runs |
+|---|---|
+| A change only to the records (`docs/`, `.agents/`, `.claude/review/`, `.claude/build/`) | Nothing new: the last pass on the same code is reused |
+| Any other file, markdown included | The full gate, unless that exact code passed already |
+| A task in an open batch (`build.batch` above 1, with an `affectedGate`) | The affected gate over the task's files |
+| A batch closing, or any commit | The full gate (cached when the code is unchanged), then one commit |
+| A session committing by hand | The full gate, cached the same way |
+
+Without an `affectedGate` a batch is one task, so every task gets the full gate. Markdown outside the
+records counts as code because a gate can read it (this repository's tests check the README's claims
+against the code). Checks sized to the change, a task size under which only the affected gate runs,
+and paths that never or always count are proposed in `docs/proposals/batch-checks.md`.
+
+**An affected gate when the stack has no tool for it.** A small script can choose the tests from the
+import graph, read afresh on every run so it can't go stale. This repository's is
+[`.github/affected.py`](.github/affected.py) (standard-library Python and `unittest`): it always runs lint
+and `discipline check`, then the test modules that import a changed module or anything importing it;
+for other files, the tests that name them. The gate's own definition and the entry points every test
+runs through run the full gate. A change to one module checks in seconds instead of four minutes; what
+the map misses is caught by the full gate at the batch's commit:
+
+```json
+"affectedGate": "python3 .github/affected.py {files}"
+```
 
 A product with something to run (a web app, a service, a mobile or desktop app) can add a smoke
 command: `smoke` in `.claude/review/project.json`, a command that starts the product and checks it from

@@ -23,7 +23,7 @@ review of a unit whose only change was a generated (globalExclude'd) file; plus 
 a sweep (units_touched: lens context, overlapping units; a batch with no units starts no review). The
 rest of the sweep is in STATUS follow-ups. docs/proposals/accept-to-build.md (0.8.0) accepted 2026-12-16 with
 all recommendations; built by the build loop 2026-12-16 (all 5 tasks committed;
-0.8.0 tagged 2026-12-17, awaiting the maintainer's push); 24 assumptions open in docs/assumptions/accept-to-build.md. commit-stops.md and batch-checks.md (checks sized to the change inside a batch; 2026-12-17) wait for answers to §Q. This repo's affectedGate is .github/affected.py (2026-12-17), so build.batch 3 is in effect. A pushed v* tag now drafts a GitHub release (.github/workflows/release.yml,
+0.8.0 tagged 2026-12-17; 0.8.1 (docs: how often the gate runs, the affected-gate example) tagged the same day, both awaiting the maintainer's push); 24 assumptions open in docs/assumptions/accept-to-build.md. commit-stops.md and batch-checks.md (checks sized to the change inside a batch; 2026-12-17) wait for answers to §Q. This repo's affectedGate is .github/affected.py (2026-12-17), so build.batch 3 is in effect. A pushed v* tag now drafts a GitHub release (.github/workflows/release.yml,
 checked by .github/release.py); first used for 0.7.1. 0.7.2 (released 2026-12-16): records quote the user only where the
 words add something (maintainer feedback). Open for the maintainer: the evals
 proposal (later). docs/.allmend, docs/AGENTS.md, docs/Inbox.md,
