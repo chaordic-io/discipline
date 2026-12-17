@@ -15,3 +15,10 @@ build/
 .agents/USER.local.md
 .claude/build/
 .claude/report.html
+
+# a maintainer's local notes tool, not part of the repository
+/docs/.allmend/
+/docs/AGENTS.md
+/docs/Inbox.md
+/docs/templates/
+/docs/views/
