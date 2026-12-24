@@ -127,9 +127,11 @@
       "include": [
         "plugins/discipline/src/discipline/signals.py",
         "plugins/discipline/src/discipline/report.py",
+        "plugins/discipline/src/discipline/board.py",
         "plugins/discipline/src/discipline/overlays.py",
         "plugins/discipline/tests/test_signals.py",
         "plugins/discipline/tests/test_report.py",
+        "plugins/discipline/tests/test_board.py",
         "plugins/discipline/tests/test_overlays.py"
       ],
       "lenses": [

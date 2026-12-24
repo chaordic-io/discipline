@@ -1014,6 +1014,7 @@ trailers or without a `Verified:` line, over-budget handover files.
 | `discipline review evidence [--since DATE]` | The review's evidence as Markdown: coverage with dates, and every finding with its scenario, fix and verifier's reasoning. |
 | `discipline retro [--since DATE] [--json]` | The method's signals from the records: findings per lens, kinds, assumptions, failing tasks, flakes, rework, flow, coverage, cost, gate time, first-time quality per batch size, commits verified. |
 | `discipline report [--since DATE] [--out PATH]` | The same signals as one self-contained HTML file with charts (default `.claude/report.html`); no scripts, nothing fetched. |
+| `discipline board [--out PATH] [--json]` | Live Kanban flow board of proposals, queued tasks, WIP, open assumptions, review state, and completed tasks as one self-contained HTML file (default `.claude/board.html`) or JSON; no scripts, nothing fetched. |
 | `discipline overlays [--json]` | The project's overlays and what each adds to. |
 | `discipline lenses show · apply · check` | The lenses the profile selects, and why. |
 | `discipline lenses new NAME --why R` | Add a lens of the project's own: its checklist, profile entry and review-context section. |
