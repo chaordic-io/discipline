@@ -79,6 +79,52 @@ class BoardUnitTests(unittest.TestCase):
         self.assertEqual(parser.stack, [])
         self.assertGreaterEqual(page_html.count("None."), 6)
 
+    def test_systems_thinking_signals_cycle_time_ageing_wip_and_hubs(self) -> None:
+        done_tasks = [
+            tasks.Task(id="p/01", path=Path("docs/tasks/p/01.md"), title="T1", proposal="p",
+                       status="built", started="2026-12-24T10:00:00Z", built="2026-12-24T10:10:00Z"),
+            tasks.Task(id="p/02", path=Path("docs/tasks/p/02.md"), title="T2", proposal="p",
+                       status="built", started="2026-12-24T10:00:00Z", built="2026-12-24T10:20:00Z",
+                       depends_on=["p/01"]),
+            tasks.Task(id="p/03", path=Path("docs/tasks/p/03.md"), title="T3", proposal="p",
+                       status="built", started="2026-12-24T10:00:00Z", built="2026-12-24T10:30:00Z",
+                       depends_on=["p/01"]),
+            tasks.Task(id="p/04", path=Path("docs/tasks/p/04.md"), title="Slow WIP", proposal="p",
+                       status="building", started="2026-12-24T11:00:00Z", depends_on=["p/01"]),
+            tasks.Task(id="p/05", path=Path("docs/tasks/p/05.md"), title="Extra WIP", proposal="p",
+                       status="building", started="2026-12-24T11:55:00Z"),
+        ]
+
+        data = board.snapshot([], done_tasks, rows=[], found_assumptions=[], now=NOW, wip_limit=1)
+        sys_info = data["systems"]
+        self.assertEqual(sys_info["cycleTimeSampleSize"], 3)
+        self.assertEqual(sys_info["cycleTimeMinutes"]["p50"], 20.0)
+        self.assertEqual(sys_info["cycleTimeMinutes"]["p85"], 30.0)
+        self.assertEqual(sys_info["ageingWip"], ["p/04"])
+        self.assertTrue(sys_info["wipOverLimit"])
+        self.assertEqual(sys_info["dependencyHubs"][0], {"id": "p/01", "dependents": 3})
+        self.assertIn("ageing WIP", sys_info["leverage"]["text"])
+
+        page_html = board.render(data)
+        self.assertIn("ageing &gt; p85", page_html)
+        self.assertIn("p/01", page_html)
+        parser = Page()
+        parser.feed(page_html)
+        self.assertEqual(parser.errors, [])
+        self.assertEqual(parser.stack, [])
+        for tag, _ in parser.tags:
+            self.assertNotIn(tag, FORBIDDEN)
+
+    def test_wait_input_constraint_detected_when_assumptions_pile_up(self) -> None:
+        items = [
+            assumptions.Item(file="a", n=i, question=f"Q{i}?", ticked=False, note="built")
+            for i in range(1, 7)
+        ]
+        data = board.snapshot([], [], rows=[], found_assumptions=items, now=NOW)
+        self.assertEqual(data["systems"]["constraint"]["stage"], "wait")
+        self.assertEqual(data["systems"]["constraint"]["sharePct"], 100)
+        self.assertIn("Wait: Input", data["systems"]["leverage"]["text"])
+
 
 class BoardCliTests(unittest.TestCase):
     def test_cli_writes_html_and_prints_json_in_temp_repo(self) -> None:

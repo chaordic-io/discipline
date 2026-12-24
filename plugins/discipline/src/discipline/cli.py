@@ -50,10 +50,10 @@
     discipline report [--since D] [--out PATH]
                                       the same signals as one self-contained HTML file with charts
                                       (default .claude/report.html); no scripts, nothing fetched
-    discipline board [--out PATH] [--json]
-                                      a live Kanban flow board of proposals, tasks, WIP, open
-                                      assumptions and review state as HTML (default
-                                      .claude/board.html) or JSON; no scripts, nothing fetched
+    discipline board [--out PATH] [--wip-limit N] [--json]
+                                      a live Kanban flow board with systems-thinking signals (cycle
+                                      time p50/p85, ageing WIP, bottleneck share, dependency hubs)
+                                      as HTML (default .claude/board.html) or JSON; no scripts, nothing fetched
     discipline --version
 
 All commands act on the git repository around the current directory.

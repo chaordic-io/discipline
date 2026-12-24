@@ -1,10 +1,16 @@
-"""Live Kanban flow board as one self-contained HTML file (or JSON): `discipline board`.
+"""Live Kanban flow board with systems-thinking signals: `discipline board`.
 
-    discipline board [--out PATH] [--json]
+    discipline board [--out PATH] [--wip-limit N] [--json]
 
 Complement to `discipline report`: where `report` shows historical retro signals over weeks,
-`board` shows where every proposal, task, and open assumption sits right now across six columns:
-Proposals, Queued, Building (WIP), Wait: Input, Review / Approval, and Done.
+`board` shows where every proposal, task, and open assumption sits right now across six columns
+(Proposals, Queued, Building (WIP), Wait: Input, Review / Approval, Done), paired with
+deterministic flow-health signals:
+
+- Cycle time p50 / p85 / max from completed tasks' `started` -> `built` timestamps
+- Ageing WIP vs. p85 and WIP cap alerts (`--wip-limit`, default 3)
+- Theory-of-Constraints bottleneck share bar and single next leverage point
+- Top dependency hubs (tasks the most other tasks depend on)
 
 No JavaScript, no external URL, nothing fetched: pure HTML and CSS readable offline, legible in
 light and dark (`prefers-color-scheme`), printable, and safe to attach to a pull request.
@@ -17,25 +23,28 @@ import argparse
 import datetime as dt
 import html
 import json
+import math
 import sys
 from pathlib import Path
 
 from . import assumptions, proposals, review, tasks
 
 DONE_SHOWN = 20
+DEFAULT_WIP_LIMIT = 3
+HIGH_WAIT_THRESHOLD = 5
 
 CSS = """
 :root { color-scheme: light dark; --bg: #ffffff; --surface: #f7f8fa; --fg: #1d2330;
   --muted: #5b6474; --line: #d5dae3; --accent: #3a6fb0; --ok: #2f7d4f; --warn: #c8642b;
-  --bad: #c0392b; --wip: #8a4fa8; }
+  --bad: #c0392b; --wip: #8a4fa8; --prop: #6f8fb3; }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #15181e; --surface: #1d212b; --fg: #e4e7ec; --muted: #9aa3b2;
     --line: #39404c; --accent: #6fa3e6; --ok: #5cc28a; --warn: #f0915a;
-    --bad: #ec6b5d; --wip: #c38be0; }
+    --bad: #ec6b5d; --wip: #c38be0; --prop: #8ab0db; }
 }
 @media print {
   :root { --bg: #ffffff; --surface: #ffffff; --fg: #000000; --muted: #444444; --line: #bbbbbb; }
-  .card { break-inside: avoid; }
+  .card, .systems { break-inside: avoid; }
 }
 * { box-sizing: border-box; }
 body { background: var(--bg); color: var(--fg); font: 14px/1.4 system-ui, sans-serif;
@@ -47,6 +56,39 @@ h1 { font-size: 1.45rem; margin: 0 0 .25rem; }
   list-style: none; font-size: 13px; }
 .summary strong { font-size: 1rem; }
 .summary .flag { color: var(--bad); }
+.systems { background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
+  padding: .8rem 1rem; margin-bottom: 1rem; }
+.systems-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: .85rem 1.25rem; align-items: start; }
+.systems h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .04em;
+  color: var(--muted); margin: 0 0 .35rem; }
+.leverage { margin: 0 0 .7rem; padding: .5rem .7rem; background: var(--bg);
+  border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 4px;
+  font-size: 13px; }
+.leverage.warn { border-left-color: var(--warn); }
+.leverage.bad { border-left-color: var(--bad); }
+.leverage.ok { border-left-color: var(--ok); }
+.kpis { display: flex; flex-wrap: wrap; gap: .5rem 1rem; margin: 0; padding: 0; list-style: none; }
+.kpis li { font-size: 12px; color: var(--muted); }
+.kpis strong { display: block; font-size: 1rem; color: var(--fg); font-variant-numeric: tabular-nums; }
+.kpis strong.bad { color: var(--bad); }
+.kpis strong.warn { color: var(--warn); }
+.bar { display: flex; height: 12px; border-radius: 4px; overflow: hidden; border: 1px solid var(--line);
+  background: var(--bg); margin: .25rem 0 .4rem; }
+.seg-proposals { background: var(--prop); }
+.seg-queued { background: var(--muted); }
+.seg-building { background: var(--wip); }
+.seg-wait { background: var(--warn); }
+.seg-review { background: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: .25rem .75rem; list-style: none; margin: 0; padding: 0;
+  font-size: 11px; color: var(--muted); }
+.sw { display: inline-block; width: .7em; height: .7em; border-radius: 2px; margin-right: .25rem;
+  vertical-align: -1px; }
+.hubs { list-style: none; margin: 0; padding: 0; font-size: 12px; }
+.hubs li { display: flex; justify-content: space-between; gap: .5rem; padding: .1rem 0;
+  border-bottom: 1px dashed var(--line); }
+.hubs li:last-child { border-bottom: none; }
+.hubs code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
 .board { display: grid; grid-template-columns: repeat(6, minmax(220px, 1fr)); gap: .75rem;
   align-items: start; overflow-x: auto; padding-bottom: .5rem; }
 .col { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: .6rem;
@@ -83,20 +125,182 @@ def _esc(value: object) -> str:
     return html.escape("" if value is None else str(value), quote=True)
 
 
-def _age_days(stamp: str, now: dt.datetime) -> int | None:
+def _parse_stamp(stamp: str) -> dt.datetime | None:
     if not stamp:
         return None
     text = stamp.strip()
     try:
         if len(text) == 10:
             day = dt.date.fromisoformat(text)
-            return max(0, (now.date() - day).days)
+            return dt.datetime(day.year, day.month, day.day, tzinfo=dt.timezone.utc)
         parsed = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=dt.timezone.utc)
-        return max(0, (now - parsed).days)
+        return parsed
     except ValueError:
         return None
+
+
+def _age_minutes(stamp: str, now: dt.datetime) -> float | None:
+    parsed = _parse_stamp(stamp)
+    if parsed is None:
+        return None
+    return max(0.0, (now - parsed).total_seconds() / 60.0)
+
+
+def _age_days(stamp: str, now: dt.datetime) -> int | None:
+    mins = _age_minutes(stamp, now)
+    return None if mins is None else int(mins // 1440)
+
+
+def _fmt_duration(minutes: float | None) -> str:
+    if minutes is None:
+        return "n/a"
+    if minutes < 120:
+        return f"{round(minutes, 1):g}m"
+    if minutes < 48 * 60:
+        return f"{round(minutes / 60.0, 1):g}h"
+    return f"{round(minutes / 1440.0, 1):g}d"
+
+
+def _percentile(values: list[float], pct: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = max(1, math.ceil(pct * len(ordered)))
+    return round(ordered[min(rank, len(ordered)) - 1], 1)
+
+
+def _compute_systems(cols: dict[str, list[dict]], wip_limit: int) -> dict:
+    cycle_times: list[float] = []
+    for t in cols["done"]:
+        sd = _parse_stamp(t.get("started", ""))
+        bd = _parse_stamp(t.get("built", ""))
+        if sd is not None and bd is not None and bd >= sd:
+            cycle_times.append((bd - sd).total_seconds() / 60.0)
+
+    p50 = _percentile(cycle_times, 0.50)
+    p85 = _percentile(cycle_times, 0.85)
+    max_ct = round(max(cycle_times), 1) if cycle_times else None
+
+    ageing_wip: list[str] = []
+    for t in cols["building"]:
+        age_m = t.get("ageMinutes")
+        is_ageing = p85 is not None and age_m is not None and age_m > p85
+        t["ageingOverP85"] = is_ageing
+        if is_ageing:
+            ageing_wip.append(t["id"])
+
+    wip_count = len(cols["building"])
+    wip_over = wip_count > wip_limit
+
+    blocking_count = sum(1 for c in cols["wait"] if c["blocking"])
+    blocked_tasks = [t["id"] for t in cols["queued"] if t["state"] == "blocked"]
+    returned_props = [p["id"] for p in cols["proposals"] if p.get("returned")]
+
+    fan_in: dict[str, int] = {}
+    for col_name in ("queued", "building", "review", "done"):
+        for t in cols[col_name]:
+            for dep in t.get("dependsOn", []):
+                fan_in[dep] = fan_in.get(dep, 0) + 1
+    dep_hubs = [
+        {"id": tid, "dependents": n}
+        for tid, n in sorted(fan_in.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+    ]
+
+    active_stages = [
+        ("proposals", "Proposals", len(cols["proposals"])),
+        ("queued", "Queued", len(cols["queued"])),
+        ("building", "Building (WIP)", wip_count),
+        ("wait", "Wait: Input", len(cols["wait"])),
+        ("review", "Review / Approval", len(cols["review"])),
+    ]
+    total_active = sum(n for _, _, n in active_stages)
+    if total_active > 0:
+        top_key, top_label, top_count = max(active_stages, key=lambda row: row[2])
+        constraint = {
+            "stage": top_key,
+            "label": top_label,
+            "count": top_count,
+            "sharePct": round(top_count * 100.0 / total_active),
+        }
+    else:
+        constraint = None
+
+    if blocking_count:
+        leverage_tone = "bad"
+        leverage_text = (
+            f"Resolve {blocking_count} blocking assumption{'s' if blocking_count != 1 else ''} first "
+            "before pulling new work."
+        )
+    elif blocked_tasks:
+        leverage_tone = "bad"
+        leverage_text = (
+            f"Unblock {len(blocked_tasks)} stuck task{'s' if len(blocked_tasks) != 1 else ''} "
+            f"({', '.join(blocked_tasks[:3])}) before starting new WIP."
+        )
+    elif ageing_wip:
+        leverage_tone = "bad"
+        leverage_text = (
+            f"Finish or split {len(ageing_wip)} ageing WIP item{'s' if len(ageing_wip) != 1 else ''} "
+            f"exceeding p85 cycle time ({_fmt_duration(p85)}): {', '.join(ageing_wip[:3])}."
+        )
+    elif wip_over:
+        leverage_tone = "warn"
+        leverage_text = (
+            f"WIP is {wip_count}/{wip_limit}. Stop starting new tasks and finish or unblock current work."
+        )
+    elif cols["review"]:
+        leverage_tone = "warn"
+        leverage_text = (
+            f"Clear {len(cols['review'])} item{'s' if len(cols['review']) != 1 else ''} in "
+            "Review / Approval so finished work exits the system."
+        )
+    elif len(cols["wait"]) >= HIGH_WAIT_THRESHOLD:
+        leverage_tone = "warn"
+        leverage_text = (
+            f"Constraint is Wait: Input ({len(cols['wait'])} open assumptions). "
+            "Settling these closes feedback loops before accepting more proposals."
+        )
+    elif returned_props:
+        leverage_tone = "warn"
+        leverage_text = (
+            f"Revisit {len(returned_props)} returned proposal{'s' if len(returned_props) != 1 else ''} "
+            f"({', '.join(returned_props[:3])})."
+        )
+    elif cols["queued"]:
+        leverage_tone = "ok"
+        leverage_text = f"Pull the next task from Queued ({len(cols['queued'])} waiting)."
+    elif cols["proposals"]:
+        leverage_tone = "ok"
+        leverage_text = f"Review {len(cols['proposals'])} waiting proposal{'s' if len(cols['proposals']) != 1 else ''}."
+    else:
+        leverage_tone = "ok"
+        leverage_text = "Flow is clear: no open WIP, queues, or waiting assumptions."
+
+    return {
+        "wipLimit": wip_limit,
+        "wipCount": wip_count,
+        "wipOverLimit": wip_over,
+        "cycleTimeSampleSize": len(cycle_times),
+        "cycleTimeMinutes": {"p50": p50, "p85": p85, "max": max_ct},
+        "ageingWip": ageing_wip,
+        "blockedTasks": blocked_tasks,
+        "returnedProposals": returned_props,
+        "totalActive": total_active,
+        "stageShare": [
+            {
+                "key": k,
+                "label": lbl,
+                "count": n,
+                "pct": round(n * 100.0 / total_active) if total_active else 0,
+            }
+            for k, lbl, n in active_stages
+        ],
+        "constraint": constraint,
+        "leverage": {"tone": leverage_tone, "text": leverage_text},
+        "dependencyHubs": dep_hubs,
+    }
 
 
 def snapshot(
@@ -105,8 +309,9 @@ def snapshot(
     rows: list[dict] | None = None,
     found_assumptions: list[assumptions.Item] | None = None,
     now: dt.datetime | None = None,
+    wip_limit: int = DEFAULT_WIP_LIMIT,
 ) -> dict:
-    """Builds the Kanban column snapshot from the repository's records."""
+    """Builds the Kanban column snapshot and systems-thinking signals from repository records."""
     now = now or dt.datetime.now(dt.timezone.utc)
     if found_proposals is None:
         found_proposals = proposals.all_proposals()
@@ -149,6 +354,7 @@ def snapshot(
         st = tasks.state(t, rows)
         if st == "dropped":
             continue
+        anchor = t.started if st == "building" else t.built
         base = {
             "id": t.id,
             "title": t.title or t.id,
@@ -159,7 +365,9 @@ def snapshot(
             "blockedBy": t.blocked_by,
             "started": t.started,
             "built": t.built,
-            "ageDays": _age_days(t.started if st == "building" else t.built, now),
+            "ageDays": _age_days(anchor, now),
+            "ageMinutes": _age_minutes(anchor, now),
+            "ageingOverP85": False,
             "error": t.error,
         }
         if st in ("draft", "ready", "blocked"):
@@ -189,9 +397,12 @@ def snapshot(
     cols["queued"].sort(key=lambda c: ({"blocked": 0, "ready": 1, "draft": 2}.get(c["state"], 3), c["id"]))
 
     blocking_count = sum(1 for c in cols["wait"] if c["blocking"])
+    systems = _compute_systems(cols, max(1, wip_limit))
+
     return {
         "generatedAt": now.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "counts": {k: len(v) for k, v in cols.items()} | {"blocking": blocking_count},
+        "systems": systems,
         "columns": cols,
     }
 
@@ -200,6 +411,61 @@ def _badges(items: list[tuple[str, str]]) -> str:
     return "".join(
         f'<span class="badge {_esc(cls)}">{_esc(label)}</span>' if cls else f'<span class="badge">{_esc(label)}</span>'
         for label, cls in items
+    )
+
+
+def _render_systems(systems: dict) -> str:
+    ct = systems["cycleTimeMinutes"]
+    wip_cls = "bad" if systems["wipOverLimit"] else ""
+    age_cls = "bad" if systems["ageingWip"] else ""
+    kpis = (
+        f'<li><strong class="{wip_cls}">{systems["wipCount"]} / {systems["wipLimit"]}</strong>WIP vs. cap</li>'
+        f'<li><strong>{_fmt_duration(ct["p50"])}</strong>Cycle p50</li>'
+        f'<li><strong>{_fmt_duration(ct["p85"])}</strong>Cycle p85</li>'
+        f'<li><strong>{_fmt_duration(ct["max"])}</strong>Cycle max ({systems["cycleTimeSampleSize"]})</li>'
+        f'<li><strong class="{age_cls}">{len(systems["ageingWip"])}</strong>Ageing &gt; p85</li>'
+    )
+
+    segs = []
+    legend = []
+    for s in systems["stageShare"]:
+        if s["count"] > 0:
+            segs.append(
+                f'<span class="seg-{_esc(s["key"])}" style="flex-grow:{s["count"]}" '
+                f'title="{_esc(s["label"])}: {s["count"]} ({s["pct"]}%)"></span>'
+            )
+            legend.append(
+                f'<li><span class="sw seg-{_esc(s["key"])}"></span>'
+                f'{_esc(s["label"])}: {s["count"]} ({s["pct"]}%)</li>'
+            )
+    bar_html = (
+        f'<div class="bar">{"".join(segs)}</div><ul class="legend">{"".join(legend)}</ul>'
+        if segs
+        else '<p class="empty">No active work pooled in upstream or in-flight stages.</p>'
+    )
+
+    hubs = systems["dependencyHubs"]
+    hubs_html = (
+        '<ul class="hubs">'
+        + "".join(
+            f'<li><code>{_esc(h["id"])}</code><span>{h["dependents"]} dep{"s" if h["dependents"] != 1 else ""}</span></li>'
+            for h in hubs
+        )
+        + "</ul>"
+        if hubs
+        else '<p class="empty">No task dependencies recorded.</p>'
+    )
+
+    lev = systems["leverage"]
+    return (
+        '<section class="systems">'
+        f'<p class="leverage {_esc(lev["tone"])}"><strong>Next leverage point:</strong> {_esc(lev["text"])}</p>'
+        '<div class="systems-grid">'
+        f'<div><h2>Flow Health</h2><ul class="kpis">{kpis}</ul></div>'
+        f'<div><h2>Constraint Distribution ({systems["totalActive"]} active)</h2>{bar_html}</div>'
+        f'<div><h2>Dependency Hubs (fan-in)</h2>{hubs_html}</div>'
+        "</div>"
+        "</section>"
     )
 
 
@@ -217,12 +483,12 @@ def _render_proposal(c: dict) -> str:
     elif c["acceptedBy"]:
         sub = f'<p class="sub">accepted by {_esc(", ".join(c["acceptedBy"]))}</p>'
     return (
-        f'<article class="card">'
+        '<article class="card">'
         f'<p class="id">{_esc(c["id"])}</p>'
         f'<p class="title">{_esc(c["title"])}</p>'
         f'{sub}'
         f'<div>{_badges(badges)}</div>'
-        f'</article>'
+        "</article>"
     )
 
 
@@ -237,7 +503,10 @@ def _render_task(c: dict, card_cls: str) -> str:
         badges.append(("review pending", ""))
     elif c["state"] == "building":
         badges.append(("WIP", "wip"))
-        if c["ageDays"] is not None:
+        if c.get("ageingOverP85"):
+            badges.append(("ageing > p85", "blocked"))
+            card_cls = "blocked"
+        elif c["ageDays"] is not None:
             badges.append((f"{c['ageDays']}d", "warn" if c["ageDays"] >= 3 else ""))
     elif c["state"] == "done":
         badges.append(("done", "ok"))
@@ -258,7 +527,7 @@ def _render_task(c: dict, card_cls: str) -> str:
         f'<p class="title">{_esc(c["title"])}</p>'
         f'{sub}'
         f'<div>{_badges(badges)}</div>'
-        f'</article>'
+        "</article>"
     )
 
 
@@ -272,7 +541,7 @@ def _render_assumption(c: dict) -> str:
         f'<p class="id">{_esc(c["id"])}</p>'
         f'<p class="title">{_esc(c["title"])}</p>'
         f'<div>{_badges(badges)}</div>'
-        f'</article>'
+        "</article>"
     )
 
 
@@ -283,15 +552,15 @@ def _column(heading: str, cards: list[str], total: int, limit: int | None = None
     if limit is not None and total > limit:
         more = f'<p class="more">{total - limit} older not shown.</p>'
     return (
-        f'<section class="col">'
+        '<section class="col">'
         f'<h2><span>{_esc(heading)}</span><span class="count">{total}</span></h2>'
         f'{body}{more}'
-        f'</section>'
+        "</section>"
     )
 
 
 def render(data: dict) -> str:
-    """Renders the board snapshot as one self-contained HTML page (no scripts, nothing fetched)."""
+    """Renders the board snapshot and systems-thinking panel as one self-contained HTML page."""
     cols = data["columns"]
     counts = data["counts"]
     blocking_cls = ' class="flag"' if counts["blocking"] else ""
@@ -314,6 +583,8 @@ def render(data: dict) -> str:
         _column("Done", [_render_task(c, "done") for c in cols["done"]], counts["done"], limit=DONE_SHOWN),
     ]
 
+    systems_html = _render_systems(data["systems"]) if "systems" in data else ""
+
     return "\n".join([
         "<!doctype html>",
         '<html lang="en">',
@@ -331,6 +602,7 @@ def render(data: dict) -> str:
         "and the review ledger. No scripts, nothing fetched.</p>",
         f'<ul class="summary">{summary}</ul>',
         "</header>",
+        systems_html,
         f'<main class="board">{"".join(sections)}</main>',
         "</body>",
         "</html>",
@@ -344,10 +616,20 @@ def main(argv: list[str] | None = None) -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("--out", help="where to write the HTML file (default .claude/board.html in the repository)")
+    p.add_argument(
+        "--wip-limit",
+        type=int,
+        default=DEFAULT_WIP_LIMIT,
+        help=f"maximum healthy Building (WIP) tasks before warning (default {DEFAULT_WIP_LIMIT})",
+    )
     p.add_argument("--json", action="store_true", help="print the board snapshot as JSON instead of writing HTML")
     a = p.parse_args(argv)
 
-    data = snapshot()
+    if a.wip_limit < 1:
+        print("discipline board: --wip-limit must be at least 1", file=sys.stderr)
+        return 2
+
+    data = snapshot(wip_limit=a.wip_limit)
     if a.json:
         print(json.dumps(data, indent=2))
         return 0
