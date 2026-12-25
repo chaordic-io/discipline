@@ -50,9 +50,11 @@
     discipline report [--since D] [--out PATH]
                                       the same signals as one self-contained HTML file with charts
                                       (default .claude/report.html); no scripts, nothing fetched
-    discipline board [--out PATH] [--wip-limit N] [--json]
-                                      a live Kanban flow board with systems-thinking signals (cycle
-                                      time p50/p85, ageing WIP, bottleneck share, dependency hubs)
+    discipline board [--out PATH] [--wip-limit N] [--record] [--history PATH] [--json]
+                                      a live Kanban flow board with systems-thinking signals (flow
+                                      efficiency, lead/cycle time p50/p85, Little's Law throughput,
+                                      feedback-loop diagnosis, ageing WIP, dependency hubs) and
+                                      longitudinal history (`--record` -> .claude/review/flow.jsonl)
                                       as HTML (default .claude/board.html) or JSON; no scripts, nothing fetched
     discipline --version
 
