@@ -212,6 +212,21 @@ prompts, and the evidence.
     the project's to set and document in `ENVIRONMENT.md`: credentials that push or publish (pushing
     stays with whoever `commits.push` names), secrets beyond the model's own key, and network egress
     the work doesn't need.
+  - *Bypass is not complete:* harnesses keep some prompts even in their bypass mode (the maintainer
+    has seen Claude Code ask before its first workflow run and before certain deletions under
+    `--dangerously-skip-permissions`). Headless, such a prompt can't be answered and the agent stops
+    or works around it. So:
+    - agents don't do what the runner can: orchestration (no workflow or sub-agent tools inside a
+      step: the graph is the runner's), git operations, worktree and branch removal and other
+      deletions outside the work are command nodes the runner runs itself, where only the sandbox
+      applies;
+    - each adapter pre-approves what its roles need through the harness's own settings, on top of the
+      bypass mode **(verify per harness)**;
+    - a permission refusal is an ending of its own: the adapter reads it from the runner's output
+      where the harness reports it **(verify)**, fails the node with the tool and input named (no
+      nudge: repeating it won't help), and the retro counts refusals by role and runner;
+    - `discipline run doctor` probes each runner headless, in a throwaway worktree, with the actions
+      its roles need, and lists what it refuses before a real run meets it.
 
 ### 3.4 Interactive sessions
 
