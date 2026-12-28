@@ -1,9 +1,9 @@
 ---
 title: Harness independence - a DAG runner in the CLI, any agent CLI as a runner, evidence and cost at every step
-status: proposal             # proposal | accepted | building | built | dropped
+status: accepted             # proposal | accepted | building | built | dropped
 date: 2026-12-28
-accepted-by:                 # who accepted it (names or roles); set by `discipline proposals accept`
-accepted:                    # the date it was accepted
+accepted-by: [maintainer]    # who accepted it (names or roles); set by `discipline proposals accept`
+accepted: 2026-12-28         # the date it was accepted
 area: [build, review]
 decisions: [docs/decisions/2026-12-28-discipline-orchestrates-any-agent-cli-and-builds-no-harness.md] # the docs/decisions/ files this proposal led to
 ---
@@ -513,5 +513,6 @@ The maintainer, 2026-12-28, in the conversation this proposal came from:
 10. **§Q 1-3:** recommendations accepted: phase 1 is built from this proposal and each later phase gets
     a proposal of its own; the phases in the order of §7; the runner refuses full permissions without a
     declared sandbox. Pi joins the harnesses to support, with Codex and Copilot in phase 4.
+- Accepted by maintainer, 2026-12-28.
 
 ## Built
