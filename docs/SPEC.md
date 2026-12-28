@@ -17,8 +17,9 @@ the change in `docs/decisions/`.
 - **Success looks like:** agents work unattended for days on accepted proposals without drift; every
   change is reviewed and leaves evidence; a new session resumes without being briefed; moving to a new
   version is a documented migration `/discipline:upgrade` can apply.
-- **Non-goals:** hosting or orchestrating agents outside Claude Code (Claude Code's workflows and
-  sessions do that); choosing a stack for the user (it gives criteria, the user chooses); replacing the
+- **Non-goals:** building an agent harness: discipline calls no model API and runs no agent's tool
+  loop; it orchestrates harnesses (Claude Code, Codex, Copilot, ...) through their command lines
+  (docs/decisions/2026-12-28-discipline-orchestrates-any-agent-cli-and-builds-no-harness.md); choosing a stack for the user (it gives criteria, the user chooses); replacing the
   team's tracker (it links to one); throwaway prototypes (more process than they need).
 
 The method itself (the request loop, the gate, the review loop, tasks, assumptions, handover) is

@@ -41,6 +41,13 @@ proposal and decisions, and who ordered it, with the date. -->
    repository has `build.batch` 3 (§Q-a 3) and, since 2026-12-17, an `affectedGate`
    (`.github/affected.py`: tests chosen from the import graph), so batches of 3 are in effect. 0.7.1 (2026-12-16) fixed build-loop commit stalls a user reported; a pushed v* tag now drafts the GitHub release.
 
+10. **Harness independence: a DAG runner in the CLI, any agent CLI as a runner** — proposal written
+   2026-12-28 (`docs/proposals/harness-independence.md`; maintainer: work must also run with Codex
+   and/or Copilot), §Q 1-2 waiting for answers; SPEC §0 changed (decision
+   2026-12-28-discipline-orchestrates-any-agent-cli-and-builds-no-harness). Phase 1 is in it; phases
+   2-8 (runner, benchmark, adapters, worktrees and delivery, renames, retro autonomy, starting on
+   acceptance) each get a proposal of their own.
+
 ## Branches in flight
 
 Not kept here: each branch's work file says who works on it, its roadmap item and what it owns, and

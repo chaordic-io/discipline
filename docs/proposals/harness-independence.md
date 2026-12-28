@@ -1,0 +1,454 @@
+---
+title: Harness independence - a DAG runner in the CLI, any agent CLI as a runner, evidence and cost at every step
+status: proposal             # proposal | accepted | building | built | dropped
+date: 2026-12-28
+accepted-by:                 # who accepted it (names or roles); set by `discipline proposals accept`
+accepted:                    # the date it was accepted
+area: [build, review]
+decisions: [docs/decisions/2026-12-28-discipline-orchestrates-any-agent-cli-and-builds-no-harness.md] # the docs/decisions/ files this proposal led to
+---
+
+> Points marked *(convention)* are settled here without asking. The
+> questions in §Q are the user's call. Statements about laws, standards or third-party behaviour cite a
+> source; those marked **(verify)** must be checked against the primary source before the step that
+> implements them. The spec and `docs/decisions/` are updated in the build steps, not here, except
+> SPEC §0, which the maintainer changed while this was written (§Purpose fit).
+
+## Request
+
+The maintainer (2026-12-28): discipline depends on Claude Code, and coming work must also run with
+Copilot and/or Codex. They want accepted proposals to start build and verification automatically, with
+verification possibly done by a different tool or model than the build; review lenses fully
+configurable; recurring kinds of issue turned into learnings that adapt the loop; and evidence collected
+at every step. Their reading: the method should live outside the harness, not depend on one or be ported
+to each. In the discussion that followed they set the direction: harness agnostic without building a
+harness of our own, a DAG runner rather than a step runner, main never broken. Their answers to the
+questions raised are in §Q-a.
+
+## Summary
+
+- **The boundary:** discipline calls no model API and runs no agent's tool loop. It decides what runs
+  when and checks the results; Claude Code, Codex or Copilot run each agent step through their own
+  command line (SPEC §0, changed 2026-12-28).
+- **A DAG runner in the CLI** (`discipline run build|review`) replaces the control flow of
+  `workflows/build-loop.js` and `review-loop.js`. The graph grows while it runs (slicing adds tasks, a
+  review adds fixes); repairs and delta passes are bounded expansions, so it never has cycles. Its state
+  is in the repository, so a run resumes after a crash and any session can attach to it.
+- **Runners:** each agent step is "role, brief, output schema, directory" given to an adapter around a
+  harness's headless mode. Roles map to runners and models in the project's settings; the default uses
+  one runner for all roles, and verification by another model is one line of configuration.
+- **Interactive sessions are clients:** any harness starts a run with `discipline run build --detach`,
+  watches it with `discipline run status`, and answers its questions where they are today (assumptions,
+  stops). The run outlives the session.
+- **Pipelines as files from day one:** the build and review pipelines are generated JSON
+  (`init` writes the defaults; `upgrade` writes what a project uses today), composed from a fixed set
+  of node types. The fixed rules (the gate before every commit, read-only roles, only accepted proposals
+  built) are the runner's, not the file's.
+- **Worktrees for everything that runs at once, branches for what is shared:** every node that writes
+  gets a worktree, a run gets its own worktree and branch, and the run delivers to its target by merge
+  (default), rebase (every rebased commit gated) or squash (the default for a proposal's branch).
+- **Visibility:** an event log per run; `discipline run status [--watch]` with the graph's state, the
+  last activity of running steps, stalls, and an ETA range from earlier runs over the critical path.
+- **Evidence and cost at every step:** each node records its role, runner, model, prompt hash, inputs,
+  result, duration, tokens and cost where the harness reports them, under API billing or a subscription
+  (shown as API-equivalent).
+- **A retro that runs itself and earns autonomy:** triggered by the size of the work since the last one,
+  which each retro sets for the next; escaped defects, recurring findings and loop time as signals; a
+  shift-left ladder (gate check, then brief or principle, then checklist); per kind of change, `suggest`
+  or `auto` set by an operator, with every approval and revocation recorded.
+- **Order:** this proposal builds phase 1 (the groundwork that works with today's loops, 5 steps);
+  phases 2-8 (§7) each get a proposal of their own, built in that order. The Claude Code workflows are
+  deprecated once the runner matches them on a benchmark, and removed in a later release.
+
+## Assumptions
+
+- A harness's headless mode can take a prompt, run in a given directory, and return a final answer we
+  can parse as JSON. Whether each one also enforces an output schema, restricts tools or reports tokens
+  is checked per adapter (§2), and an adapter declares what it can do. *(convention)*
+- Subscription use is allowed only where the provider's terms permit it (the maintainer: "where T&C
+  permit it, such as for personal use"); discipline records which billing a step ran under and never
+  decides it. (§2, **(verify)** per provider)
+- All agents run inside a sandbox that lives outside the process (rig here); within it, trust is what
+  the sandbox permits, and the post-hoc checks stay as the second line. (§Q-a 4)
+
+## Purpose fit
+
+SPEC §0, success: "agents work unattended for days on accepted proposals without drift"; "every change
+is reviewed and leaves evidence". Today both hold only inside Claude Code, and evidence stops at the
+loop's records: what each agent step was given and cost is not kept.
+
+This touches a non-goal: "hosting or orchestrating agents outside Claude Code". The maintainer changed it
+on 2026-12-28 (decision 2026-12-28-discipline-orchestrates-any-agent-cli-and-builds-no-harness): the
+non-goal is now building an agent harness. Orchestrating harnesses through their command lines is in
+scope; calling a model API or running an agent's tool loop is not.
+
+## 1. Current state
+
+- **Already harness-neutral:** the CLI (`plugins/discipline/src/discipline/`, about 11,000 lines,
+  standard library only) and the records it keeps: decisions, proposals, tasks, assumptions, work files,
+  and the append-only state in `.claude/review/`. The method's guides are served outside Claude Code
+  by `discipline doc <name>` (`src/discipline/doc.py:12`).
+- **Tied to Claude Code by name only:** the `.claude/` paths (`review.py:111`, `build.py:129`),
+  `CLAUDE_PROJECT_DIR` (`review.py:107`), `CLAUDE.md` (`init.py:36`), the usage snapshot from the Claude
+  Code status line (`review.py:958`, `cmd_quota` at `review.py:983`).
+- **Tied to Claude Code in substance:**
+  - the control flow and every prompt of both loops, in `workflows/build-loop.js` (747 lines) and
+    `workflows/review-loop.js` (761 lines), which run on Claude Code's workflow runtime (`agent`,
+    `pipeline`, `workflow`, `phase`) with Claude agent types;
+  - the hooks (`hooks/readonly_guard.py`, `hooks/session_hooks.py`): the read-only reviewer, the
+    builder's confinement, session resume;
+  - the packaging of the skills and agent definitions (21 files), whose text is neutral.
+- **Second line of defence, already built:** `discipline review touched` (nothing changed during the
+  read-only phases), `discipline build integrate` (a worktree's work refused when the repository changed
+  outside the records and other tasks' paths), `discipline tasks built --strict` (changes outside the
+  task's paths refused).
+- **Worktrees:** used only for parallel tasks (`build prepare --worktree`, `build.concurrency` > 1); a
+  batch builds in place, in the checkout people work in.
+- **Lenses:** the profile's rules for the built-in lenses are code (`lenses.py:256` `decide`); a
+  project adds its own (`customLenses`), changes the checklists (overlays) and turns lenses on or off
+  (`overrides`).
+- **Retro:** run by hand (`/discipline:retro`); it proposes changes for a person to accept; rework is
+  measured by blame (`signals.py:707`). Nothing records escaped defects, loop time as a trend, or
+  autonomy.
+- **Evidence:** the review history, `runs.jsonl` (loop and gate runs), the `Verified:` trailer. Agent
+  steps leave no record of what they were given, which runner and model ran them, or what they cost.
+
+## 2. Requirements and sources
+
+- **Headless modes (verify each before its adapter is built):**
+  - Claude Code: `claude -p` with `--output-format json`, which reports the result and, as far as we
+    know, usage and cost (https://code.claude.com/docs/en/cli-reference) **(verify)**.
+  - Codex: `codex exec`, its sandbox modes and its event output (https://developers.openai.com/codex/cli)
+    **(verify)**.
+  - GitHub Copilot CLI: its non-interactive mode and model selection
+    (https://docs.github.com/en/copilot/how-tos/use-copilot-agents/use-copilot-cli) **(verify)**.
+- **Instruction files:** `AGENTS.md` is read by Codex and by Copilot's coding agent; Claude Code reads
+  `CLAUDE.md`, which can import another file with `@AGENTS.md` (https://agents.md,
+  https://code.claude.com/docs/en/memory) **(verify)**.
+- **git:** a branch can be checked out in only one worktree at a time (`git worktree` documentation,
+  https://git-scm.com/docs/git-worktree); `git rebase` reports old and new commit IDs to the
+  `post-rewrite` hook (https://git-scm.com/docs/githooks#_post_rewrite); `git bisect --first-parent`
+  follows only the first parent of merges (https://git-scm.com/docs/git-bisect).
+- **Merge queues:** GitHub's merge queue gates each merge on the result of merging it after those ahead
+  of it (https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
+  **(verify)**.
+- **Subscription terms:** each provider's terms on automated use of a subscription **(verify)** before
+  its adapter offers subscription billing.
+
+## 3. Design
+
+### 3.1 The boundary
+
+discipline orchestrates and verifies; harnesses act. A harness is the agent's loop with its tools,
+context and permissions: discipline never implements one, never calls a model API, and never depends
+on one harness's runtime for its control flow. What it owns: the graph, the records, the checks, the
+prompts, and the evidence.
+
+### 3.2 The DAG runner
+
+- `discipline run build|review [--detach] [--max N] [--budget …]`, and `discipline run status|stop|resume
+  [RUN]`. One run at a time per worktree; several runs per repository, each in its own worktree.
+- **Nodes:** `command` (a `discipline` command or the gate), `agent` (a role, a brief, a schema),
+  `review`, `commit`, `approval` (waits for a person), `retro`. Each node has inputs, outputs, a time
+  limit and a retry policy.
+- **Edges:** data and dependency; task `depends-on` becomes edges between task sub-graphs.
+- **Growth:** a node may add nodes: slicing adds a task's sub-graph; a review adds a fix node and a delta
+  review; a failing gate adds the repair. Every expansion has a bound (one repair, `maxDelta` delta
+  passes), so the graph is always acyclic and finite.
+- **Locks:** owned paths, and the working tree of a batch, are resources; nodes whose paths overlap never
+  run at once. Concurrency is a setting per node kind.
+- **State in the repository:** the graph and its events under `.discipline/runs/<run>/` (git-ignored,
+  local) and the records that outlive the run where they are today (runs log, history, ledger, tasks).
+  A crashed run resumes from its events; a node whose inputs hash to a finished node's is not run again
+  *(convention: as the gate cache does)*.
+- **Stops** are today's: a failing gate after its repair, an incomplete review, the usage or cost
+  budget, a question that blocks. A stopped run says why and what a person does next.
+
+### 3.3 Runners, roles and models
+
+- **The adapter contract:** `run(role, prompt, schema, cwd, model, limits) → {result, usage, events}`.
+  An adapter wraps one harness's headless mode, parses its final answer against the schema (one retry
+  with the parse error), streams its output into the run's events, and declares its capabilities:
+  read-only mode, tool restriction, schema enforcement, token and cost reporting.
+- **Roles:** builder, slicer, repairer, reviewer, skeptic, second verifier, fixer, delta reviewer,
+  retro. A role the runner can't meet (a reviewer on a runner with no read-only mode, where the project
+  requires one) is refused at plan time, not discovered mid-run.
+- **Mapping:** `runners` in the project's settings, per role: runner, model, effort. The default is one
+  runner and its default model for every role (§Q-a 6: no change of model for its own sake); verifying
+  with another model or tool is one line.
+- **Prompts are the CLI's:** `discipline prompt <role> …` builds the prompt every runner gets, from the
+  same parts the workflows use today (briefs, review context, checklists from before the change,
+  overlays), so there is one prompt per role whatever runs it (E2, E10).
+
+- **When a step is finished** is decided by the checks after it, never by the agent's word or the
+  process's exit code: a headless agent that stops at a question exits as if it had finished.
+  - *The contract leaves no room to ask:* the prompt says no one is there to answer; a question the
+    spec doesn't settle is built on the recommendation and reported as an assumption, and only a
+    blocking one (the usual very high bar) is returned under `blocking`, which makes the node `blocked`,
+    recorded for people, while the run goes on with the rest.
+  - *The adapter classifies every ending:* a schema-valid result; a limit (turns, time); an error; or
+    an ending with no valid result, often a question in prose. For the last it continues the same
+    session where the harness can resume one **(verify)**, once or twice, with "no one can answer:
+    build your recommendation and report it as an assumption", or with the parse error; then the node
+    fails as a flake. It never starts the step over silently.
+  - *The repository decides done:* a builder's node is finished only when `tasks built --strict`
+    passes; a reviewer's only when every pending lens has its coverage, nothing it had to read is
+    skipped and `review touched` is clean (today's partial-review rule). A step that stopped early
+    leaves a failed or partial node, never a false "done".
+  - *Liveness:* a time limit per node, heartbeats from the runner's output, and a stall (silence past
+    the node's expected time) ends the process and counts as a failure.
+  - *Counted:* nudges, limits and flakes per runner and model go into the evidence, so the retro and
+    the benchmark show which runner stops early, and how often.
+  - *Permissions:* a headless agent refused a tool it needs also stops early; adapters run with the
+    permissions the role needs set explicitly, inside the sandbox **(verify per harness)**.
+
+### 3.4 Interactive sessions
+
+- Any harness starts and follows a run through the CLI: `discipline run build --detach`, then `discipline
+  run status`. The skills become thin: `/discipline:build-loop` runs those two commands.
+- The run outlives the session; a new session, another tool or CI attaches with `discipline run status`.
+- Questions reach people where they do today: the assumption checklists and the run's stops.
+- `AGENTS.md` is the shared instruction file (§3.11); a harness needs only to run shell commands and read
+  it.
+- The Claude Code hooks stay as a Claude Code extra: a faster first stop, never what the method relies
+  on.
+
+### 3.5 Enforcement
+
+Agents run inside a sandbox outside their process (rig here); trust is what it permits. The checks that
+don't depend on a harness become the first line everywhere: a worktree per writing node, `integrate`,
+`tasks built --strict`, `review touched`, and read-only nodes on a worktree pinned to the tree they
+judge. An adapter uses its harness's own read-only or sandbox mode where it has one.
+
+### 3.6 Worktrees, branches and delivery
+
+- **Three levels:**
+
+  | Level | Where | Holds |
+  |---|---|---|
+  | the target | the person's branch, or `main` | gated commits only |
+  | the run | its own worktree and run branch from the target | gated batch commits only |
+  | a node | a worktree and task branch; read-only nodes on a pinned tree | work in progress; crash checkpoints as tree snapshots under `refs/discipline/…`, never commits |
+
+- **Main is never broken:** every commit on the target's first-parent line passed the full gate on
+  exactly its tree. A failing batch is repaired on the run branch or left there.
+- **Delivery,** `delivery: {target, unit: run | proposal, via: merge | pr, integrate: merge | rebase |
+  squash, queue: local | merge-queue}`:
+  - **merge** (default when a run delivers): fast-forward when the target hasn't moved, else a merge
+    commit gated on its own; the run's commits keep their IDs;
+  - **rebase:** every rebased commit is gated on its new tree before the target moves (cached where a
+    code tree repeats), the time shown in the report; the run records the map from old to new IDs so
+    the ledger trees, task `base` fields and evidence resolve; rebasing without gating each commit is
+    refused;
+  - **squash** (default when a proposal's branch delivers, as `commits.granularity: proposal` does
+    today): one gated commit carrying every `Task:` and `Proposal:` trailer, the tasks' trees kept
+    pinned so each task's diff can be recovered.
+  - Concurrent runs deliver one at a time (a local lock, or the merge queue), each gated on the result.
+- **Detect, then ask:** whether work that is green but unfinished may reach the target decides `unit`
+  and `via`. Bootstrap and `upgrade` detect it from CI (a deploy on every push to the target: each
+  commit ships; a release on `v*` tags: it doesn't), show what they found and why, ask "Does every
+  commit on <target> reach users?" when they can't tell, and default to the safe side (`unit:
+  proposal`, `via: pr`) without an answer. For this repository: tag releases, so `unit: run`, `via:
+  merge`, agents commit, the maintainer pushes.
+- **Projects pay for worktrees in setup:** `worktreeSetup`, a command run in each new worktree
+  (dependencies, environments), with the project's caches shared *(convention)*; the gate cache moves to
+  git's common directory, so a pass counts in every worktree.
+
+### 3.7 Pipelines as configuration
+
+- `.discipline/pipelines/build.json` and `review.json`: nodes from the fixed set (§3.2), their order,
+  dependencies, roles, concurrency and bounds. JSON, keeping the standard library rule (E11).
+- **Generated:** `init` writes the defaults; `upgrade` writes what the project runs today, from
+  `project.json` (gate, affected gate, smoke, batch, concurrency, commits, delivery). The file shows
+  exactly what runs.
+- **Following the plugin's improvements:** the file is a full copy; `discipline pipelines diff
+  --default` shows how it differs from the current default, and `/discipline:upgrade` offers each
+  change (§Q-a 8).
+- `discipline check` validates the files: known node types, no cycles, every role mapped, and nothing
+  that removes a fixed rule (a commit not preceded by the full gate, a writing role marked read-only,
+  building an unaccepted proposal).
+
+### 3.8 Progress and ETA
+
+- **Events:** every run appends to `.discipline/runs/<run>/events.jsonl`: node added, started,
+  heartbeat (the last activity from the runner's output), finished with result, duration and cost.
+  The same events are the evidence of §3.9.
+- **`discipline run status [RUN] [--watch] [--json]`:** the graph's nodes as done, running, waiting,
+  blocked or stopped, elapsed times, the last activity of running steps, and stalls (a step silent past
+  its expected time).
+- **ETA:** a duration range (median to 90th percentile) per node kind from earlier runs, by role,
+  runner and size (a task's changed lines, a unit's files); the critical path through the remaining
+  graph at the configured concurrency; nodes not yet added (fixes after a review, a repair) estimated
+  from how often they appeared before. Early in a run it is wide and labelled a lower bound; with too
+  little history it says so, as `retro` signals do.
+- **Elsewhere:** the status feeds `discipline report`, a status line where a harness has one, and a
+  notification when a run stops for a person.
+
+### 3.9 Evidence and cost
+
+- Each agent node records: run, node, role, runner, model, prompt hash (the prompt kept under the run),
+  input refs (the tree, the task, the findings), the result, duration, tokens and cost where the
+  runner reports them, and billing (`api`, `subscription`, `unknown`). Under a subscription the cost is
+  shown as API-equivalent and labelled so; a runner that reports nothing records "cost unknown".
+- What outlives the run goes to `runs.jsonl` (one line per node: role, runner, model, seconds, tokens,
+  cost, outcome), so `retro` and `report` show the cost per step, per task, per fixed finding and per
+  run.
+- `--budget` stops a run before a limit in agent steps, minutes or money, as the usage guard does today.
+
+### 3.10 Lenses fully configurable
+
+The built-in lenses' rules move from `lenses.py` `decide` into data (a lens registry: name, checklist,
+when the profile turns it on, second opinion), which a project can extend or override. The built-in
+registry ships with the plugin; `discipline lenses show` explains each lens's state as today.
+
+### 3.11 Names and paths
+
+`AGENTS.md` becomes the instruction file `init` writes, with a `CLAUDE.md` that imports it; `.claude/review/`
+and `.claude/build/` move to `.discipline/`. `/discipline:upgrade` moves the files with a migration note
+(E13); for one release the CLI reads the old paths when the new ones are missing and `discipline check`
+warns.
+
+### 3.12 Retro: triggers, signals, autonomy
+
+- **When it runs:** as the last node of a run when the work since the last retro passes a size (changed
+  lines or tasks). Each retro sets the next threshold from how much of its data was thin (signals with
+  status `little` or `none`) and how many of its recent changes were accepted. Below the threshold no
+  retro runs, and the run logs that it skipped one.
+- **New signals:**
+  - **escaped defects:** a fix whose blame points at lines committed as reviewed, and a finding in code
+    the same lens passed before. Fixes are recognised by a `Fixes: <commit | task>` trailer that the
+    build loop and the working skill write, and by fix tasks;
+  - **loop time:** each node kind's duration as a trend, and the run's total against a time budget.
+- **The shift-left ladder:** for a recurring kind of finding or an escaped defect, the retro proposes
+  the cheapest rung that would stop it: a gate check (deterministic), then the builder's brief or a
+  principle of the project's own (`ENGINEERING.md`, E14 on), then a checklist overlay. A lesson that
+  would hold in any project is flagged for the plugin's maintainer, never written into the plugin by a
+  project's retro.
+- **Optimising time as well as correctness:** the retro proposes speed-ups (the affected gate, batch
+  size and concurrency, a lens that never finds anything, a slow unit split, caching), each with the
+  time saved and what it risks; one that checks less must show from the escaped-defect signal that it
+  lets nothing more through.
+- **Autonomy, earned and set by an operator:** per kind of change (overlays and checklists, settings,
+  gate checks, principles, pipelines) a level, `suggest` (waits for a person) or `auto` (applied until
+  revoked). Every change is a record: proposed, approved (by whom, when), applied automatically, revoked
+  (by whom, when, why). `discipline retro revoke <kind> --by <person> --reason …` drops that kind back to
+  `suggest` and lists the changes already made, which one command undoes. After N accepted changes of a
+  kind with none reverted, the retro suggests promoting it; a person decides. `auto` may add checks and
+  tune speed settings; removing or loosening a check (a lens, a gate step, a checklist item) always waits
+  for a person, and the fixed rules are never in reach.
+
+### 3.13 Starting automatically
+
+An acceptance is a committed record, so it is the trigger. `discipline run build --watch-acceptances`
+(local, detached) starts a run when a new acceptance is committed; a CI job on the acceptance commit
+runs the same command. Local and detached is the default (§Q-a 2); the standing permission and its
+bounds stay as they are.
+
+### 3.14 Deprecating the Claude Code workflows
+
+Once the runner matches them on the benchmark (§5), `/discipline:build-loop` and `/discipline:review-loop`
+start `discipline run`, and the JS workflows are deprecated with a migration note; a later release
+removes them.
+
+## 4. Options considered
+
+- **Porting the method to each harness:** three copies of the control flow drifting apart (E2).
+  Turned down.
+- **Building our own harness** (calling model APIs, running the tool loop): turned down by the
+  maintainer; harnesses do that better and keep improving.
+- **A step runner rather than a DAG:** can't express task dependencies, parallel nodes or growth while
+  running without special cases. Turned down.
+- **Keeping Claude Code as the orchestrator, delegating steps to other CLIs from its agents:** a quick
+  route to cross-model verification, but still needs Claude Code to run. Turned down as the end state.
+- **Allowing broken commits on the target for release-train projects:** turned down; branches and tree
+  snapshots give the same room without breaking bisect or hotfixes (§Q-a 4).
+- **Extending the default pipeline with overrides instead of a full copy:** gets improvements without
+  migration but hides what runs. Turned down for the copy plus `pipelines diff`.
+- **Asking every project whether main is production:** replaced by detect, then ask, then the safe
+  default.
+- **A retro that changes the method unattended from the start:** turned down; autonomy is earned per
+  kind of change and never reaches the checks' removal.
+
+## 5. Tests and verification
+
+- **Runner:** graph construction, growth and bounds, locks, resume from events, and the fixed rules,
+  with fake runners (scripted results) against real temporary git repositories (`tests/test_team.py`
+  `Repo`); property tests over random graphs: acyclic, every node finished or explained.
+- **Adapters:** recorded real outputs of each harness (results, malformed JSON, timeouts, usage
+  reports) replayed in tests (E5, E10); a slower suite runs each harness live, outside the gate.
+- **Delivery:** merge, rebase and squash against real repositories with a target that moved, including
+  a semantic conflict the gate catches and the old-to-new ID map after a rebase.
+- **ETA:** estimates over seeded histories, and its behaviour with too little data.
+- **Benchmark (phase 3):** replay of this repository's finished proposals from the commit each task
+  started from, through the JS workflows and the runner, several runs each: gate passed, acceptance
+  tests, diff size, findings raised, fixed and refuted, cost and time; "roughly the same" means within
+  the spread between runs of the same loop. Reviews also on seeded defects: fixed findings from the
+  history with the code as it was before the fix (shared with docs/proposals/evals.md's harvest).
+- README, SPEC, CHANGELOG and skill claims pinned to the code, as today.
+
+## 6. Build steps
+
+Phase 1: the groundwork that works with today's loops and is needed by every later phase.
+
+| # | Step | Estimate |
+|---|---|---|
+| 1 | `discipline prompt <role>`: the prompts of both workflows built by the CLI, the workflows calling it; tests that pin each role's prompt parts | 1.5 h |
+| 2 | Evidence per agent step: the workflows record role, model, prompt hash, inputs, result and duration per step in `runs.jsonl`; `retro` and `report` show cost and time per step (the baseline the benchmark and the ETA need) | 1 h |
+| 3 | The lens registry: the built-in lenses' rules as data, extendable by the project; `lenses show` unchanged | 1 h |
+| 4 | The `Fixes:` trailer and the escaped-defect signal in `retro` and `report` | 1 h |
+| 5 | Docs: SPEC §6 (the boundary, evidence, lens registry, escaped defects), README, CHANGELOG with migration, the follow-up proposals of §7 listed in STATUS | 30 min |
+
+## 7. Phases after this proposal
+
+Each gets a proposal of its own, built in this order, citing this one for its direction.
+
+| Phase | What | Depends on |
+|---|---|---|
+| 2 | The DAG runner, pipeline files, `run status` with ETA, the Claude Code adapter (parity with the workflows) | 1 |
+| 3 | The benchmark of the workflows against the runner; then the workflows deprecated | 2 |
+| 4 | The Codex and Copilot adapters, roles mapped to runners, cost and billing per step | 2 |
+| 5 | Worktrees for every node and the run, run branches, delivery (merge, rebase, squash), detect then ask | 2 |
+| 6 | `AGENTS.md` and `.discipline/`, with the migration | 2 |
+| 7 | The retro's triggers and self-sizing, loop-time signals, the shift-left ladder, autonomy levels | 1, 2 |
+| 8 | Starting on acceptance (local watcher, CI job); later, removing the workflows | 3, 5 |
+
+## Q. Questions for the user
+
+1. **How to build this.** Options: (a) accept this proposal as the direction and build phase 1 from it;
+   each later phase gets its own proposal *(recommended: phases 2-8 each need design detail and
+   questions of their own)*, (b) one proposal holding every phase's build steps.
+2. **Phase order.** Options: (a) as in §7 *(recommended: the runner and the benchmark first, so every
+   later phase builds on code that has shown it matches today's loops)*, (b) the Codex or Copilot
+   adapter earlier (phase 4 straight after 2), if the work that needs them is close.
+
+## Q-a. Answers
+
+The maintainer, 2026-12-28, in the conversation this proposal came from:
+
+1. **The goal shifts:** harness agnostic, without building a harness. The non-goal's wording confirmed:
+   "building an agent harness: discipline calls no model API and runs no agent's tool loop; it
+   orchestrates harnesses through their command lines." A DAG runner, not a step runner.
+2. **Where runs happen:** any of local, CI or a dedicated runner; local and detached is the default, as
+   today. Total and per-step costs collected where possible, under API billing and subscriptions where
+   the terms permit.
+3. **The Claude Code workflows:** deprecated, then removed in a later release, after a benchmark of the
+   old and new flows shows outcomes and quality roughly the same.
+4. **Trust:** all agents run sandboxed inside rig, outside the process; trust is what the sandbox
+   permits. Main is never broken. Worktrees for parallel building and verification, branches for what is
+   shared (§3.6, as recommended).
+5. **Retro:** runs automatically after large builds, or builds that add up to large, and sets its own
+   size and frequency; escaped defects and recurring findings, shifted left into principles where they
+   fit; loop time optimised with correctness. Autonomy earned and configurable by operators: "suggest
+   and human approves" or "suggest and implement automatically, until told otherwise", with both the
+   approvals and the "told otherwise" recorded. `auto` never weakens a check; a revoke lists the changes
+   made rather than undoing them (as recommended).
+6. **Cross-model verification:** a default and configurable; "no need to change models just because".
+7. **Names:** move from `CLAUDE.md` and `.claude/`.
+8. **Pipelines:** configurable for build and verification from day one, the sensible defaults generated
+   (or, for migrating projects, what they use so far). A full copy with `pipelines diff` (as
+   recommended).
+9. **Delivery:** agents commit automatically under a branching strategy; merge, rebase and squash all
+   allowed, merge the default for runs and squash for proposal branches; whether unfinished work may
+   reach the target is detected from CI, then asked, then the safe default.
+
+## Built
