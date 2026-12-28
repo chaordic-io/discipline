@@ -146,8 +146,20 @@ prompts, and the evidence.
 
 ### 3.2 The DAG runner
 
-- `discipline run build|review [--detach] [--max N] [--budget …]`, and `discipline run status|stop|resume
-  [RUN]`. One run at a time per worktree; several runs per repository, each in its own worktree.
+- `discipline run build|review [--detach] [--proposal P ...] [--max N] [--budget …]`, and `discipline run
+  status|stop|resume [RUN]`. One run at a time per worktree; several runs per repository, each in its own
+  worktree, started detached and followed with `run status`.
+- **Several runs at once,** coordinated through the repository, not through each other:
+  - *claims:* a run claims a task when it starts it, and the units it reviews (as `review plan` claims
+    units today), under git's common directory, so every worktree sees them; another run's plan skips
+    claimed tasks and units, and the path locks of §3.2 hold across runs. A claim names its run and
+    lapses when that run's process is gone, so a crashed run frees its work *(convention)*;
+  - *scope:* `--proposal` limits a run to some proposals; without it, runs share the ready queue and
+    the claims decide who takes what;
+  - *delivery* is one run at a time (§3.6), each merged and gated on the result of the one before;
+  - *limits shared by all runs:* the usage and cost budgets count every run, and `run.maxParallel`
+    bounds the agents running at once across runs, so two runs don't double the load on the machine
+    or the quota *(convention: a default of `build.concurrency` × 2)*.
 - **Nodes:** `command` (a `discipline` command or the gate), `agent` (a role, a brief, a schema),
   `review`, `commit`, `approval` (waits for a person), `retro`. Each node has inputs, outputs, a time
   limit and a retry policy.
@@ -311,6 +323,8 @@ judge. An adapter uses its harness's own read-only or sandbox mode where it has 
 - **Events:** every run appends to `.discipline/runs/<run>/events.jsonl`: node added, started,
   heartbeat (the last activity from the runner's output), finished with result, duration and cost.
   The same events are the evidence of §3.9.
+- **`discipline run status` without a run** lists every run of the repository (running, stopped,
+  finished today): its scope, progress, ETA, cost so far and why it stopped; with a run, its graph.
 - **`discipline run status [RUN] [--watch] [--json]`:** the graph's nodes as done, running, waiting,
   blocked or stopped, elapsed times, the last activity of running steps, and stalls (a step silent past
   its expected time).
