@@ -195,12 +195,23 @@ prompts, and the evidence.
     passes; a reviewer's only when every pending lens has its coverage, nothing it had to read is
     skipped and `review touched` is clean (today's partial-review rule). A step that stopped early
     leaves a failed or partial node, never a false "done".
-  - *Liveness:* a time limit per node, heartbeats from the runner's output, and a stall (silence past
-    the node's expected time) ends the process and counts as a failure.
+  - *Liveness is time since the last sign of life, not a deadline:* a node is stalled when nothing has
+    happened for its idle limit: no output from the runner and no activity in its process tree (a
+    silent tool call, such as a four-minute gate run, is activity). A stalled node is ended and counts
+    as a failure. A ceiling, a multiple of the node kind's 90th-percentile duration from earlier runs,
+    catches an agent that stays busy without converging (re-running failing tests forever); the run's
+    budget bounds the whole. *(convention: idle limit and multiple are settings with defaults)*
   - *Counted:* nudges, limits and flakes per runner and model go into the evidence, so the retro and
     the benchmark show which runner stops early, and how often.
-  - *Permissions:* a headless agent refused a tool it needs also stops early; adapters run with the
-    permissions the role needs set explicitly, inside the sandbox **(verify per harness)**.
+  - *Permissions:* a headless agent refused a tool it needs also stops early. Every agent runs with
+    full permissions in its harness (the harness's bypass mode **(verify per harness)**), and the
+    sandbox sets the limits. The exceptions are stated per role: read-only roles also use the
+    harness's read-only mode where it has one, on top of their pinned worktree and `review touched`.
+    The runner gives full permissions only inside a sandbox the project declares (`sandbox` in its
+    settings, e.g. `rig`); without one it refuses to start (§Q 3). What the sandbox must withhold is
+    the project's to set and document in `ENVIRONMENT.md`: credentials that push or publish (pushing
+    stays with whoever `commits.push` names), secrets beyond the model's own key, and network egress
+    the work doesn't need.
 
 ### 3.4 Interactive sessions
 
@@ -420,6 +431,11 @@ Each gets a proposal of its own, built in this order, citing this one for its di
 2. **Phase order.** Options: (a) as in §7 *(recommended: the runner and the benchmark first, so every
    later phase builds on code that has shown it matches today's loops)*, (b) the Codex or Copilot
    adapter earlier (phase 4 straight after 2), if the work that needs them is close.
+
+3. **Full permissions outside a declared sandbox.** Options: (a) the runner refuses to start agents
+   with full permissions unless the project declares a sandbox *(recommended: a bypass mode on a bare
+   machine gives agents everything the user has)*, (b) it warns and runs, (c) it falls back to each
+   harness's own permission prompts, which stop headless agents early.
 
 ## Q-a. Answers
 
