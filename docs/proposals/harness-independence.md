@@ -270,6 +270,18 @@ judge. An adapter uses its harness's own read-only or sandbox mode where it has 
     today): one gated commit carrying every `Task:` and `Proposal:` trailer, the tasks' trees kept
     pinned so each task's diff can be recovered.
   - Concurrent runs deliver one at a time (a local lock, or the merge queue), each gated on the result.
+- **Commits are command nodes, as today** (`discipline build commit`; builders have never committed):
+  - *when:* the commit node depends on every task of the batch verified (`tasks built --strict`), the
+    review of their units complete, and each task that needs a person approved; the batch closes by
+    `build.batch` as today. The node itself runs the full gate and refuses on any of these, so its
+    place in the graph is a plan, not the guarantee;
+  - *the message:* the subject and trailers come from the records, as today (the task's title, or the
+    batch's tasks; `Task:`, `Proposal:`, `Approved-by:`, `Verified:`). New: a body saying what changed
+    and why, from the builder's reported summary and the review's outcome (findings fixed, assumptions
+    built), checked by the command (length, no trailer lines of its own) before it is used, so an agent
+    writes the prose and never the trailers;
+  - *then:* delivery to the target and pushing are nodes of their own, by `delivery` and
+    `commits.push`.
 - **Detect, then ask:** whether work that is green but unfinished may reach the target decides `unit`
   and `via`. Bootstrap and `upgrade` detect it from CI (a deploy on every push to the target: each
   commit ships; a release on `v*` tags: it doesn't), show what they found and why, ask "Does every
