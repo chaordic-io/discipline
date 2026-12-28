@@ -28,7 +28,7 @@ questions raised are in §Q-a.
 ## Summary
 
 - **The boundary:** discipline calls no model API and runs no agent's tool loop. It decides what runs
-  when and checks the results; Claude Code, Codex or Copilot run each agent step through their own
+  when and checks the results; Claude Code, Codex, Copilot or Pi run each agent step through their own
   command line (SPEC §0, changed 2026-12-28).
 - **A DAG runner in the CLI** (`discipline run build|review`) replaces the control flow of
   `workflows/build-loop.js` and `review-loop.js`. The graph grows while it runs (slicing adds tasks, a
@@ -122,6 +122,9 @@ scope; calling a model API or running an agent's tool loop is not.
     **(verify)**.
   - GitHub Copilot CLI: its non-interactive mode and model selection
     (https://docs.github.com/en/copilot/how-tos/use-copilot-agents/use-copilot-cli) **(verify)**.
+  - Pi (the `pi` coding agent): its print and JSON or RPC modes, its providers and models, and whether
+    it asks for permissions at all (as far as we know it has no permission prompts, which suits a
+    sandbox that sets the limits) (https://github.com/badlogic/pi-mono) **(verify)**.
 - **Instruction files:** `AGENTS.md` is read by Codex and by Copilot's coding agent; Claude Code reads
   `CLAUDE.md`, which can import another file with `@AGENTS.md` (https://agents.md,
   https://code.claude.com/docs/en/memory) **(verify)**.
@@ -458,7 +461,7 @@ Each gets a proposal of its own, built in this order, citing this one for its di
 |---|---|---|
 | 2 | The DAG runner, pipeline files, `run status` with ETA, the Claude Code adapter (parity with the workflows) | 1 |
 | 3 | The benchmark of the workflows against the runner; then the workflows deprecated | 2 |
-| 4 | The Codex and Copilot adapters, roles mapped to runners, cost and billing per step | 2 |
+| 4 | The Codex, Copilot and Pi adapters, roles mapped to runners, cost and billing per step | 2 |
 | 5 | Worktrees for every node and the run, run branches, delivery (merge, rebase, squash), detect then ask | 2 |
 | 6 | `AGENTS.md` and `.discipline/`, with the migration | 2 |
 | 7 | The retro's triggers and self-sizing, loop-time signals, the shift-left ladder, autonomy levels | 1, 2 |
@@ -470,7 +473,7 @@ Each gets a proposal of its own, built in this order, citing this one for its di
    each later phase gets its own proposal *(recommended: phases 2-8 each need design detail and
    questions of their own)*, (b) one proposal holding every phase's build steps.
 2. **Phase order.** Options: (a) as in §7 *(recommended: the runner and the benchmark first, so every
-   later phase builds on code that has shown it matches today's loops)*, (b) the Codex or Copilot
+   later phase builds on code that has shown it matches today's loops)*, (b) the Codex, Copilot or Pi
    adapter earlier (phase 4 straight after 2), if the work that needs them is close.
 
 3. **Full permissions outside a declared sandbox.** Options: (a) the runner refuses to start agents
@@ -507,5 +510,8 @@ The maintainer, 2026-12-28, in the conversation this proposal came from:
 9. **Delivery:** agents commit automatically under a branching strategy; merge, rebase and squash all
    allowed, merge the default for runs and squash for proposal branches; whether unfinished work may
    reach the target is detected from CI, then asked, then the safe default.
+10. **§Q 1-3:** recommendations accepted: phase 1 is built from this proposal and each later phase gets
+    a proposal of its own; the phases in the order of §7; the runner refuses full permissions without a
+    declared sandbox. Pi joins the harnesses to support, with Codex and Copilot in phase 4.
 
 ## Built

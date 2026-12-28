@@ -18,7 +18,7 @@ the change in `docs/decisions/`.
   change is reviewed and leaves evidence; a new session resumes without being briefed; moving to a new
   version is a documented migration `/discipline:upgrade` can apply.
 - **Non-goals:** building an agent harness: discipline calls no model API and runs no agent's tool
-  loop; it orchestrates harnesses (Claude Code, Codex, Copilot, ...) through their command lines
+  loop; it orchestrates harnesses (Claude Code, Codex, Copilot, Pi, ...) through their command lines
   (docs/decisions/2026-12-28-discipline-orchestrates-any-agent-cli-and-builds-no-harness.md); choosing a stack for the user (it gives criteria, the user chooses); replacing the
   team's tracker (it links to one); throwaway prototypes (more process than they need).
 

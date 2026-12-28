@@ -43,7 +43,7 @@ proposal and decisions, and who ordered it, with the date. -->
 
 10. **Harness independence: a DAG runner in the CLI, any agent CLI as a runner** — proposal written
    2026-12-28 (`docs/proposals/harness-independence.md`; maintainer: work must also run with Codex
-   and/or Copilot), §Q 1-3 waiting for answers; SPEC §0 changed (decision
+   and/or Copilot; Pi added later), §Q answered (recommendations), waiting for acceptance; SPEC §0 changed (decision
    2026-12-28-discipline-orchestrates-any-agent-cli-and-builds-no-harness). Phase 1 is in it; phases
    2-8 (runner, benchmark, adapters, worktrees and delivery, renames, retro autonomy, starting on
    acceptance) each get a proposal of their own.
