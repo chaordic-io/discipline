@@ -309,6 +309,25 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   one line, its parentheses made brackets; the retro counts commits from the first one carrying a line
   (history from before a project stamped says nothing), while `discipline check` warns from
   `commits.since` like the trailer warning.
+- **`Fixes:` on a fix** (docs/proposals/harness-independence.md §3.12, build step 4): a commit that
+  fixes earlier work names it in a `Fixes: <commit | task id>` trailer, one value or more, comma
+  separated like `Task:`, in the message's final paragraph. `trace.log` reads it beside `Task:`,
+  `Proposal:` and `Verified:` (the one reading of trailers): the key in any case, each value stripped
+  and its spaces collapsed, a commit name (4 to 64 hexadecimal characters) lower case and a task id in
+  its one spelling, duplicates dropped, several lines read as one. A value is a commit when it resolves
+  to a commit of the repository (abbreviated or full), a task id when it has the form
+  `<proposal>/<NN>`, whether or not the task file is still there
+  (assumed 2026-12-29, not confirmed; docs/assumptions/harness-independence.md#a17), and anything else is kept and
+  flagged as unresolved; `discipline trace` shows each commit's values, an unresolved one marked
+  "(unresolved)". `discipline build commit` writes it, after the `Proposal:` trailers and before
+  `Approved-by:` and `Verified:`, one line per fix task of the commit. A fix task names what it fixes in
+  its front matter (`fixes:`, optional, written only when given: `discipline tasks new --fixes <ref>
+  ...`), or builds an answered assumption or review question (`from:`) whose settled line says it was
+  "changed from what was built": it then fixes the task that built the guess, as the checklist names it
+  (no `Fixes:` line when it names none). A task building an answer where nothing was built (a blocking
+  question), and one whose answer kept the guess, fix nothing
+  (assumed 2026-12-29, not confirmed; docs/assumptions/harness-independence.md#a14). The working skill
+  and the `.agents/WORKING.md` template tell people and agents to add it to a fix they commit by hand.
 - **The smoke command** (docs/proposals/gate-speed.md §3.8, build step 12; decision
   docs/decisions/2026-12-14-the-smoke-command-runs-in-its-own-process-group-is-never-reu.md): `smoke` in
   `.claude/review/project.json` is an optional command that starts the product and checks it from
@@ -397,6 +416,39 @@ One signal reads the commits' `Verified:` lines (docs/proposals/gate-speed.md §
   the reasons given with `none`, and the counts per ISO week. The report draws the counts and the share
   as bars, the commits per line, and the weeks as lines. (The first stamped commit as the start and the
   5 commits: confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md, task gate-speed/11.)
+
+One signal counts the defects that got past review (docs/proposals/harness-independence.md §3.12,
+build step 4):
+- **`escaped`, escaped defects:** two kinds of event, each naming the fix, what it escaped from, the
+  lens where known and the days between, within the rework window, `retro.reworkDays`, 14 days by
+  default (assumed 2026-12-29, not confirmed; docs/assumptions/harness-independence.md#a15).
+  (a) A fix of reviewed lines: a commit (merges aside) carrying `Fixes:`, or whose `Task:` trailer names
+  a fix task (in a commit that also names tasks that are not fix tasks, only the files the fix tasks
+  own are blamed; a commit whose tasks are all fix tasks, or that has only a hand-written `Fixes:`, is
+  blamed whole (assumed 2026-12-29, not confirmed; docs/assumptions/harness-independence.md#a19)),
+  whose changed or deleted lines (records aside, as for rework) blame to a commit the
+  records show reviewed before the fix: its `Verified:` line names `review`, or a task its `Task:`
+  trailer names had every lens of its units reviewed after it was built (the ledger, as `discipline
+  tasks` judges it). One event per (fix, commit escaped from), with the lines, and the fix counted once
+  however many commits it escaped from; its lens is unknown (a commit's review names none). Only the lines a fix changes count: a fix that only adds lines blames
+  nothing (assumed 2026-12-29, not confirmed; docs/assumptions/harness-independence.md#a18).
+  (b) A finding in code the same lens passed before: a confirmed defect (fixed, or rejected by the
+  fixer; questions aside) whose first row records its file, its line and the tree it was raised on
+  (`run`; `discipline review record` pins it, as it does the bases, so `git gc` keeps it), within the
+  window after the latest real review of its (unit, lens) before it was raised (a baseline or requeue
+  is none), where the tree that review passed, the unit's trees.jsonl row written with it (the same
+  time), or, when it wrote none, that of the latest earlier pass of the lens that did, already held the
+  line (it is not among the lines changed from the passed tree to the raised one). The
+  event names the commit whose tree it is (none when the lens passed an uncommitted state) and the
+  tree. The line is judged by position, so a finding about new code that points at an unchanged line
+  counts (assumed 2026-12-29, not confirmed; docs/assumptions/harness-independence.md#a16). Where the
+  records can't tell, the finding is counted apart (`untold`, by why: no file and line, no raised tree
+  or it is gone, no tree known for any earlier pass) and never guessed. The pinned trees are local to
+  the clone (`refs/review/trees/` is never pushed), so another clone counts those findings apart too.
+  Its data points are the fixes looked at and the findings placed; `escaped` counts the fixes and the
+  findings that escaped, and `share` (escaped over the data points, at most 1) needs 5.
+  Per lens, the events, and ISO weeks of each kind. `discipline report` draws the counts and the share as
+  bars, escaped per lens, the events as a table and the weeks as lines.
 
 **The visual report: `discipline report [--since YYYY-MM-DD] [--out PATH]`** (docs/proposals/feedback-loop.md
 §3; `plugins/discipline/src/discipline/report.py`): the same data as `discipline retro --json`, written
@@ -723,8 +775,8 @@ and docs/decisions/2026-12-28-the-loops-agents-get-their-prompts-from-discipline
 - **What a reviewer skips:** a first review reads every file of the unit in full, and any file it did not
   is in `skipped`; a diff review reads every change in its diff and enough around it to judge it, and
   `skipped` lists only changed files whose changes it did not all read (the unchanged parts of a changed
-  file are not skips). A unit with a skip stays unmarked, to be reviewed again (assumed 2026-12-28, not
-  confirmed; docs/assumptions/harness-independence.md#a13).
+  file are not skips). A unit with a skip stays unmarked, to be reviewed again (confirmed by the maintainer 2026-12-29;
+  docs/decisions/2026-12-29-a-diff-review-s-skips-are-only-changed-files-whose-changes-w.md).
   The bookkeeping steps (plan, prepare, integrate, touched, record, commit, push, quota, listing
   assumptions) run their commands as before.
 

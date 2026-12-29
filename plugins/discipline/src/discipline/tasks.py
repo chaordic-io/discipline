@@ -1,7 +1,7 @@
 """Tasks: the build steps of accepted proposals, one file each, and what can be built next.
 
     discipline tasks new "<title>" --proposal P --owns PATH ... [--depends-on ID ...] [--exclusive]
-                         [--alone] [--spec S ...] [--acceptance A ...] [--draft]
+                         [--alone] [--spec S ...] [--acceptance A ...] [--draft] [--fixes REF ...]
                                       create docs/tasks/<proposal>/<NN>-<slug>.md
     discipline tasks list [--proposal P] [--json]
                                       every task with its state (done is worked out from the review ledger)
@@ -38,6 +38,8 @@ the proposal is the approval: only tasks of proposals that are `accepted` or `bu
     alone:       yes when it is committed in a batch of its own (a migration, a change to shared
                  configuration or to the gate itself); optional, no when absent
     spec, acceptance, tracker
+    fixes:       the commits or tasks this task fixes (optional; `tasks new --fixes`): its commit carries
+                 them in a `Fixes:` trailer, and `discipline retro` counts the fix (the `escaped` signal)
     started, base, built, built-tree, units, blocked-by, batch: written by the commands (built-tree: the
                  working tree `tasks built` verified, so `build commit` knows which new files are the task's;
                  batch: the other tasks of a batch `build reopen` put back to building, whose paths
@@ -102,6 +104,7 @@ COMMENTS = {
     "acceptance": "the tests or spec rules that show it works",
     "tracker": "the issue in the team's tracker, if any (e.g. LIN-412)",
     "from": "the answered assumption it builds (docs/assumptions/…#aN): the answer approves it",
+    "fixes": "the commits or tasks it fixes: its commit's `Fixes:` trailer",
 }
 
 BODY = """
@@ -154,6 +157,7 @@ class Task:
     approved: str = ""       # when a person approved its commit (`build approve`), for a unit that needs one
     approved_by: str = ""    # who approved it
     approved_tree: str = ""  # the working tree approved: once its code changes, it needs approving again
+    fixes: list[str] = field(default_factory=list)  # `fixes:` the commits or tasks it fixes (a `Fixes:` trailer)
     error: str = ""
 
     @property
@@ -188,7 +192,7 @@ def load(path: Path) -> Task:
                 _one(meta, "blocked-by"), _one(meta, "from"), built_tree=_one(meta, "built-tree"),
                 alone=_one(meta, "alone").lower() in ("yes", "true"), batch=lst("batch"),
                 approved=_one(meta, "approved"), approved_by=_one(meta, "approved-by"),
-                approved_tree=_one(meta, "approved-tree"))
+                approved_tree=_one(meta, "approved-tree"), fixes=lst("fixes"))
 
 
 def all_tasks(directory: Path | None = None) -> list[Task]:
@@ -225,7 +229,7 @@ def slug(title: str) -> str:
 
 def new(title: str, proposal: str, owns: list[str], depends_on: list[str] = (), exclusive: bool = False,
         spec: list[str] = (), acceptance: list[str] = (), draft: bool = False, directory: Path | None = None,
-        source: str = "", brief: str = "", alone: bool = False) -> Path:
+        source: str = "", brief: str = "", alone: bool = False, fixes: list[str] | tuple[str, ...] = ()) -> Path:
     directory = directory or DIR
     stem = Path(proposal).stem
     prop = PROPOSALS / f"{stem}.md"
@@ -246,6 +250,8 @@ def new(title: str, proposal: str, owns: list[str], depends_on: list[str] = (), 
         meta = {**meta, "alone": "yes", **rest}
     if source:
         meta["from"] = source
+    if fixes:  # optional: written only when given, so task files stay as they were without it
+        meta["fixes"] = list(fixes)
     body = BODY.replace("## Brief\n\n", f"## Brief\n\n{brief}\n\n", 1) if brief else BODY
     path.write_text(frontmatter.dump(meta, COMMENTS) + body, encoding="utf-8")
     return path
@@ -1326,6 +1332,8 @@ def main(argv: list[str] | None = None) -> int:
     n.add_argument("--spec", nargs="+", default=[])
     n.add_argument("--acceptance", nargs="+", default=[])
     n.add_argument("--draft", action="store_true", help="not ready to build yet")
+    n.add_argument("--fixes", nargs="+", default=[], metavar="REF",
+                   help="the commits or task ids this task fixes (its commit's `Fixes:` trailer)")
     ls = sub.add_parser("list")
     ls.add_argument("--proposal")
     ls.add_argument("--json", action="store_true")
@@ -1348,7 +1356,8 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     try:
         if a.cmd == "new":
-            path = new(a.title, a.proposal, a.owns, a.depends_on, a.exclusive, a.spec, a.acceptance, a.draft, alone=a.alone)
+            path = new(a.title, a.proposal, a.owns, a.depends_on, a.exclusive, a.spec, a.acceptance, a.draft, alone=a.alone,
+                       fixes=a.fixes)
             print(path.relative_to(review.ROOT))
         elif a.cmd == "list":
             tasks = [t for t in all_tasks() if not a.proposal or Path(t.proposal).stem == Path(a.proposal).stem]

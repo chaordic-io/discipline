@@ -107,6 +107,7 @@ def fixture() -> tuple[dict, list[dict]]:
         "quality": signals.quality(gates, task_rows + [{"id": "p/03", "built": T0 + 3 * DAY, "units": ["core"]}],
                                    history, events),
         "verified": signals.verified(VERIFIED_COMMITS),
+        "escaped": signals.escaped(ESCAPED_FIXES, 4, ESCAPED_FINDINGS, 3, {"noLine": 1, "noTree": 0, "noPassTree": 1}, 14),
     }}
     return data, pairs
 
@@ -116,6 +117,16 @@ VERIFIED_COMMITS = [stamped(T0 + i * DAY, v) for i, v in enumerate(
     ("gate, review", "gate (cached), review", "none (a typo)", None, "gate, review, affected", "gate, review"))]
 
 
+# Escaped defects (docs/proposals/harness-independence.md §3.12): a fix of reviewed lines, and a finding in
+# code the same lens passed before, on a tree no commit has.
+ESCAPED_FIXES = [{"kind": "fix", "fix": "abc1234567", "subject": "Fix the totals", "fixes": ["p/01"], "fixTask": "",
+                  "escapedFrom": "def4567890", "task": "p/01", "how": "verified", "lens": None, "lines": 2,
+                  "at": T0 + 3 * DAY, "afterDays": 2.0}]
+ESCAPED_FINDINGS = [{"kind": "finding", "fix": "No <b>bound</b> check", "unit": "core", "lens": "security", "file": "src/a.py",
+                     "line": 4, "status": "fixed", "escapedFrom": None, "passedTree": "0123456789", "passedAt": T0,
+                     "at": T0 + 9 * DAY, "afterDays": 9.0}]
+
+
 def empty() -> dict:
     """Every signal from no records at all."""
     return {"version": 1, "generated": NOW, "since": None, "reworkDays": 14, "signals": {
@@ -123,7 +134,8 @@ def empty() -> dict:
         "assumptions": signals.assumptions_signal([], NOW), "tasks": signals.tasks_signal([], {}),
         "flakes": signals.flakes([]), "rework": signals.rework([], 0, 14), "flow": signals.flow([], [], {}),
         "coverage": signals.coverage([], NOW), "cost": signals.cost([], [], []), "gates": signals.gate_time([]),
-        "quality": signals.quality([], [], [], []), "verified": signals.verified([])}}
+        "quality": signals.quality([], [], [], []), "verified": signals.verified([]),
+        "escaped": signals.escaped([], 0, [], 0, {"noLine": 0, "noTree": 0, "noPassTree": 0}, 14)}}
 
 
 def sections(text: str) -> dict[str, str]:
@@ -429,6 +441,33 @@ class SelfContainedTest(unittest.TestCase):
         self.assertIn('class="little"', few)
         self.assertNotIn("share 1</title>", few)  # no share drawn from one commit
 
+    def test_the_defects_that_escaped_review(self):
+        """docs/proposals/harness-independence.md §3.12: the report draws what was looked at and what escaped,
+        per lens, each event in a table (the fix, the commit or tree it escaped from, the lens, the days),
+        what the records can't place, and the weeks; record text is escaped; without data it says so."""
+        data, pairs = fixture()
+        out = sections(report.render(data, pairs))["escaped"]
+        self.assertIn("Fixes looked at: 4; confirmed findings placed: 3. Escaped: 2 (1 fixes of reviewed lines, 1 findings "
+                      "in code the same lens passed before). Share: 0.29.", out)
+        self.assertIn("<title>fixes: escaped 1</title>", out)
+        self.assertIn("<title>findings: not escaped 2</title>", out)
+        self.assertIn("<title>escaped: share 0.29</title>", out)
+        self.assertIn("<title>security: escaped 1</title>", out)
+        self.assertIn("The records can't place 2 findings: 1 without a file and line", out)
+        self.assertIn("<tr><td>fix</td><td>abc1234567 Fix the totals</td><td>def4567890</td><td>–</td><td>2</td></tr>", out)
+        self.assertIn("<td>No &lt;b&gt;bound&lt;/b&gt; check</td><td>tree 0123456789</td><td>security</td><td>9</td>", out)
+        self.assertNotIn("<b>", out)
+        self.assertIn("<tr><th>Week</th><th>fixes of reviewed lines</th><th>findings in code passed before</th></tr>", out)
+        none = report.section("escaped", signals.escaped([], 0, [], 0, {"noLine": 3, "noTree": 0, "noPassTree": 0}, 14),
+                              report.Ids())
+        self.assertIn('class="empty"', none)
+        self.assertIn("3 findings they can&#x27;t place", none)
+        self.assertNotIn("<svg", none)
+        few = report.section("escaped", signals.escaped(ESCAPED_FIXES, 1, [], 0, {"noLine": 0, "noTree": 0, "noPassTree": 0},
+                                                        14), report.Ids())
+        self.assertIn('class="little"', few)
+        self.assertNotIn("share", few.split("</svg>", 1)[1].split("<h3>", 1)[0])  # no share drawn from one fix
+
     def test_the_same_data_renders_the_same_file(self):
         data, pairs = fixture()
         self.assertEqual(report.render(data, pairs), report.render(json.loads(json.dumps(data)), pairs))
@@ -557,9 +596,11 @@ class CommandTest(unittest.TestCase):
         page = check_page(self, text)
         self.assertEqual(page.errors, [])
         found = sections(text)
-        # gates and quality were added by docs/proposals/gate-speed.md §3.1, verified by §3.8.
+        # gates and quality were added by docs/proposals/gate-speed.md §3.1, verified by §3.8, escaped by
+        # docs/proposals/harness-independence.md §3.12 (build step 4).
         self.assertEqual(list(found), ["findings", "kinds", "assumptions", "tasks", "flakes", "rework", "flow",
-                                       "coverage", "cost", "gates", "quality", "verified"])
+                                       "coverage", "cost", "gates", "quality", "verified", "escaped"])
+        self.assertIn('class="empty"', found["escaped"])
         self.assertIn('class="empty"', found["findings"])
         # The repository has a unit with lenses, never reviewed: the grid shows it.
         self.assertIn("<title>core × ", found["coverage"])

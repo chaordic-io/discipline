@@ -739,6 +739,7 @@ computed from and what it points at:
 | **Review coverage** | Which units and lenses are stale, and for how long? | Where the risk is now. |
 | **Cost** | Agents and minutes per run, per fixed finding, per built task. | What a change costs, and whether it is getting cheaper. |
 | **Gate time** | Is the gate getting slower as the code grows? | The median time of the passing full gates keeps growing (the later runs' median 1.25 times the earlier runs' or more, over at least 6 runs): run only the affected checks while building (`affectedGate`), make the gate faster. |
+| **Escaped defects** | What got past review? | Fixes (a `Fixes:` trailer, or a fix task's commit) whose changed lines blame to a reviewed commit within the rework window (`retro.reworkDays`), and confirmed findings in lines a review of the same lens had passed: add the cheapest check that would have stopped it (a gate check, the builder's brief or a principle, a checklist overlay for the lens that passed it). |
 | **First-time quality** | Does building in batches cost quality? | Per batch size: tasks passing their first verification, confirmed findings per task, batch gates passing first time, reworked lines. Worse than one task at a time: a smaller `build.batch`; 10 batches with nothing worse: a larger one. |
 | **Commits verified** | How was each commit checked (its `Verified:` line)? | Many commits with `none` or no line: the gate before every commit, and people stamping their own. |
 

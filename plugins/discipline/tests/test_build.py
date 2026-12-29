@@ -418,6 +418,121 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(build.message([], "Fix", "none (typo)").splitlines()[-1], "Verified: none (typo)")
         self.assertNotIn("Verified", build.message([], "Fix"))
 
+    def fix_task(self, changed: bool = True) -> str:
+        """invoicing/01 committed; then its guess answered (changed from what was built, or the guess kept
+        in the settled line when `changed` is off), and the answer's task (`from:`) built: its id."""
+        r = self.repo
+        self.build_numbers()
+        r.ok("build", "commit", "invoicing/01")
+        r.ok("assumptions", "add", "Gaps in numbers?", "--proposal", "invoicing", "--task", "invoicing/01",
+             "--option", "Allow", "--option", "No gaps")
+        text = (r.root / "docs/assumptions/invoicing.md").read_text()
+        r.write("docs/assumptions/invoicing.md", text.replace("- [ ] **A1.", "- [x] **A1.").replace(
+            "  - [x] Allow", "  - [ ] Allow").replace("  - [ ] No gaps", "  - [x] No gaps"))
+        dec = r.ok("decisions", "new", "No gaps", "--kind", "product", "--by", "people", "--people", "Ann").strip()
+        r.ok("assumptions", "settle", "invoicing#a1", "--decision", dec.splitlines()[-1], "--people", "Ann",
+             "--owns", "src/billing/gaps/", "tests/billing/")
+        settled = (r.root / "docs/assumptions/invoicing.md").read_text()
+        self.assertIn("(changed from what was built)", settled)
+        if not changed:  # a checklist whose settled line keeps the guess: its task builds, it fixes nothing
+            r.write("docs/assumptions/invoicing.md", settled.replace(" (changed from what was built)", ""))
+        tid = next(t["id"] for t in self.json("tasks", "list", "--json") if t["id"] not in ("invoicing/01", "invoicing/02"))
+        self.json("build", "prepare", tid)
+        r.write("src/billing/gaps/check.py", "gaps = False\n")
+        r.write("tests/billing/test_gaps.py", "def test(): pass\n")
+        self.json("build", "integrate", tid)
+        r.ok("tasks", "built", tid)
+        return tid
+
+    def fixes(self) -> str:
+        return self.repo.git("log", "-1", "--format=%(trailers:key=Fixes,valueonly,separator=%x2C)").strip()
+
+    def test_a_fix_task_is_committed_with_what_it_fixes(self):
+        """docs/proposals/harness-independence.md §3.12: the task building an answer that changed what was
+        built fixes the task that built the guess: `Fixes: invoicing/01`, before `Verified:`. A task
+        that is no fix (invoicing/01 itself) gets none."""
+        r = self.repo
+        tid = self.fix_task()
+        self.assertEqual(r.git("log", "-1", "--format=%(trailers:key=Fixes)").strip(), "")  # invoicing/01's commit
+        r.ok("build", "commit", tid)
+        self.assertEqual(self.fixes(), "invoicing/01")
+        body = r.git("log", "-1", "--format=%B").rstrip("\n").splitlines()
+        self.assertEqual(body[-4:], [f"Task: {tid}", "Proposal: invoicing", "Fixes: invoicing/01", "Verified: gate (cached)"])
+
+    def test_an_answer_that_kept_the_guess_fixes_nothing(self):
+        r = self.repo
+        tid = self.fix_task(changed=False)
+        r.ok("build", "commit", tid)
+        self.assertEqual(self.fixes(), "")
+
+    def fix_of(self, tid: str) -> list:
+        """`trace.fix_of` of a task, read in the temporary repository (its own process, so the module's
+        paths are the repository's): [is a fix, what it fixes]."""
+        code = ("import json, sys; from discipline import tasks, trace; "
+                "print(json.dumps(trace.fix_of(tasks.find(sys.argv[1]))))")
+        out = subprocess.run([sys.executable, "-c", code, tid], cwd=self.repo.root, capture_output=True, text=True,
+                             env={**clean_env(), "PYTHONPATH": str(PLUGIN / "src")}, check=True)
+        return json.loads(out.stdout)
+
+    def test_an_answer_that_changed_a_guess_no_task_built_is_a_fix_naming_nothing(self):
+        """SPEC §6.1 (assumption a14): a task building an answer that changed what was built is a fix task,
+        and its commit has no `Fixes:` line when the checklist names no task that built the guess."""
+        r = self.repo
+        self.build_numbers()
+        r.ok("build", "commit", "invoicing/01")
+        r.ok("assumptions", "add", "Gaps in numbers?", "--proposal", "invoicing", "--option", "Allow", "--option", "No gaps")
+        text = (r.root / "docs/assumptions/invoicing.md").read_text()
+        r.write("docs/assumptions/invoicing.md", text.replace("- [ ] **A1.", "- [x] **A1.").replace(
+            "  - [x] Allow", "  - [ ] Allow").replace("  - [ ] No gaps", "  - [x] No gaps"))
+        dec = r.ok("decisions", "new", "No gaps", "--kind", "product", "--by", "people", "--people", "Ann").strip()
+        r.ok("assumptions", "settle", "invoicing#a1", "--decision", dec.splitlines()[-1], "--people", "Ann",
+             "--owns", "src/billing/gaps/", "tests/billing/")
+        self.assertIn("(changed from what was built)", (r.root / "docs/assumptions/invoicing.md").read_text())
+        tid = next(t["id"] for t in self.json("tasks", "list", "--json") if t["id"] not in ("invoicing/01", "invoicing/02"))
+        self.json("build", "prepare", tid)
+        r.write("src/billing/gaps/check.py", "gaps = False\n")
+        r.write("tests/billing/test_gaps.py", "def test(): pass\n")
+        self.json("build", "integrate", tid)
+        r.ok("tasks", "built", tid)
+        self.assertEqual(self.fix_of(tid), [True, []])
+        r.ok("build", "commit", tid)
+        self.assertEqual(self.fixes(), "")
+
+    def test_fix_of_a_guess_built_by_the_fix_task_itself_or_an_unreadable_checklist(self):
+        """`trace.fix_of`'s other edges: the guess's task is the fix task itself (a fix naming nothing), and a
+        `from:` whose checklist can't be read (no fix: nothing says what was built)."""
+        from discipline import tasks, trace  # noqa: PLC0415
+        changed = "A1. Gaps? Settled: No gaps (changed from what was built) (task invoicing/05)"
+        t = tasks.Task("invoicing/05", Path("t.md"), source="docs/assumptions/invoicing.md#a1")
+        views = {"invoicing": [{"ref": "invoicing#a1", "state": "settled", "settled": changed, "task": "invoicing/05"}]}
+        self.assertEqual(trace.fix_of(t, views), (True, []))
+        other = tasks.Task("invoicing/06", Path("t.md"), source="docs/assumptions/invoicing.md#a1")
+        self.assertEqual(trace.fix_of(other, views), (True, ["invoicing/05"]))
+        for error in (OSError("unreadable"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad byte")):
+            with mock.patch.object(trace, "assumption_view", side_effect=error):
+                views = {}
+                self.assertEqual(trace.fix_of(t, views), (False, []))
+                self.assertEqual(views, {"invoicing": []})
+
+    def test_a_task_naming_what_it_fixes_carries_it(self):
+        """`fixes:` in a task's front matter (`tasks new --fixes`), written only when given, goes into its
+        commit's `Fixes:` trailer as `trace` reads it (case and spaces don't matter)."""
+        r = self.repo
+        self.build_numbers()
+        r.ok("build", "commit", "invoicing/01")
+        sha = r.git("rev-parse", "--short=9", "HEAD").strip()
+        out = r.ok("tasks", "new", "Numbers again", "--proposal", "invoicing", "--owns", "src/billing/", "tests/billing/",
+                   "--fixes", sha.upper(), "Invoicing/1").strip()
+        self.assertIn(f"fixes: [{sha.upper()}, Invoicing/1]", (r.root / out).read_text())
+        self.assertNotIn("fixes:", (r.root / "docs/tasks/invoicing/02-pages.md").read_text())
+        self.json("build", "prepare", "invoicing/03")
+        r.write("src/billing/numbers.py", "seq = 2\n")
+        r.write("tests/billing/test_numbers.py", "def test(): assert True\n")
+        self.json("build", "integrate", "invoicing/03")
+        r.ok("tasks", "built", "invoicing/03")
+        r.ok("build", "commit", "invoicing/03")
+        self.assertEqual(self.fixes(), f"{sha.lower()}, invoicing/01")
+
     def test_stamp_reports_what_the_records_show_ran_on_the_tree_running_nothing(self):
         """`discipline build stamp` for a person's own commit: nothing recorded is `none` (with --none, the
         reason); a full gate pass on this code is `gate`; every changed unit reviewed adds `review`; a

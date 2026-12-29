@@ -1374,5 +1374,29 @@ class BuilderSliceExceptionTest(unittest.TestCase):
         self.assertIn("slicing step", builder)
 
 
+class FixesTrailerDocsTest(unittest.TestCase):
+    """docs/proposals/harness-independence.md §3.12: the working skill and the WORKING.md template name the
+    `Fixes:` trailer; what they claim is pinned to the code (E10): the commands and flags exist, `build
+    commit`'s message writes it for a task naming what it fixes and not for another, and `trace` reads it."""
+
+    def test_the_claims_match_the_code(self) -> None:
+        from discipline import trace  # noqa: PLC0415
+        skill = " ".join((PLUGIN / "skills/working/SKILL.md").read_text().split())
+        part = skill.split("**A fix says what it fixes,**", 1)[1][:700]
+        for claim in ("`Fixes: <commit | task id>`", "`escaped`", "`fixes:`", "`discipline tasks new --fixes`",
+                      "`discipline build commit`", "`discipline trace`"):
+            self.assertIn(claim, part, claim)
+        for span in re.findall(r"`(discipline [^`]+)`", part):
+            self.assertIsNone(command_span_error(span), span)
+        template = " ".join((PLUGIN / "skills/bootstrap/templates/agents-folder/WORKING.md").read_text().split())
+        self.assertIn("`Fixes: <commit | task id>`", template)
+        fix = tasks.Task(path=Path("x.md"), id="p/02", title="T", proposal="docs/proposals/p.md", fixes=["ABC1234", "P/1"])
+        plain = tasks.Task(path=Path("y.md"), id="p/03", title="U", proposal="docs/proposals/p.md")
+        message = build.message([fix, plain], verified="gate")
+        self.assertEqual([line for line in message.splitlines() if line.startswith("Fixes:")], ["Fixes: abc1234, p/01"])
+        self.assertNotIn("Fixes:", build.message([plain], verified="gate"))
+        self.assertEqual(trace.parse_fixes("abc1234, p/01"), ["abc1234", "p/01"])
+
+
 if __name__ == "__main__":
     unittest.main()

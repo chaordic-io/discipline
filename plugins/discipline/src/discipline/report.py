@@ -7,9 +7,10 @@ the standard library: bar and line charts over weeks, the findings funnel, a uni
 grid (docs/proposals/feedback-loop.md §3), the full gate's time as a trend and first-time quality by
 batch size (docs/proposals/gate-speed.md §3.1), the share of commits verified by their `Verified:`
 line (§3.8), and, beside the cost, the time and cost per agent step by role
-(docs/proposals/harness-independence.md §3.9). No JavaScript, no external URL, nothing fetched: the file
-reads offline and can be attached to a pull request. Each section has a title, its charts, one line on
-what it is computed from and one on the action it points at, and says so when there is no data.
+(docs/proposals/harness-independence.md §3.9), and the defects that escaped review (§3.12). No
+JavaScript, no external URL, nothing fetched: the file reads offline and can be attached to a pull
+request. Each section has a title, its charts, one line on what it is computed from and one on the
+action it points at, and says so when there is no data.
 Printable, legible in light and dark (prefers-color-scheme), and every chart has an SVG title with the
 values written next to the bars or in a table of the weeks.
 
@@ -441,7 +442,42 @@ def body(name: str, sig: dict, ids: Ids, pairs: list[dict] | None, now: int) -> 
             out.append(_p("Why nothing ran: " + esc("; ".join(f"{r['reason']} ({r['count']})" for r in sig["reasons"][:10])) + "."))
         return out + ["<h3>Over weeks</h3>", lines(ids, "Commits verified, none and without a line per week", sig["weeks"],
                                                      series, ["verified", "none", "without a line"])]
+    if name == "escaped":
+        return escaped_part(sig, ids)
     return []
+
+
+def escaped_part(sig: dict, ids: Ids) -> list[str]:
+    """Escaped defects (`signals.escaped`): the counts as bars, per lens, the events in a table and over weeks."""
+    why = sig.get("untoldWhy") or {}
+    out = [_p(f"Window: {num(sig['days'])} days. Fixes looked at: {num(sig['fixes'])}; confirmed findings placed: "
+              f"{num(sig['findings'])}. Escaped: {num(sig['escaped'])} ({num(sig['fromFixes'])} fixes of reviewed lines, "
+              f"{num(sig['fromFindings'])} findings in code the same lens passed before). Share: {num(sig['share'])}."),
+           "<h3>What was looked at, and what escaped</h3>",
+           bars(ids, "Fixes and findings: escaped and not",
+                [("fixes", [sig["fromFixes"], sig["fixes"] - sig["fromFixes"]]),
+                 ("findings", [sig["fromFindings"], sig["findings"] - sig["fromFindings"]])], ["escaped", "not escaped"])]
+    if sig["share"] is not None:
+        out.append(bars(ids, "Share escaped", [("escaped", [sig["share"]])], ["share"], scale=1.0))
+    if sig["untold"]:
+        out.append(_p(f"The records can't place {num(sig['untold'])} findings: {num(why.get('noLine', 0))} without a "
+                      f"file and line, {num(why.get('noTree', 0))} without the tree they were raised on, "
+                      f"{num(why.get('noPassTree', 0))} with no tree known for the lens's earlier pass.", "meta"))
+    if sig["lenses"]:
+        out += ["<h3>Escaped per lens</h3>",
+                bars(ids, "Escaped defects per lens", [(r["lens"], [r["escaped"]]) for r in sig["lenses"]], ["escaped"])]
+    if sig["events"]:
+        head = "".join(f"<th>{esc(h)}</th>" for h in ("Kind", "Fix", "Escaped from", "Lens", "Days between"))
+        def fix(e: dict) -> str:
+            return e["fix"] if e["kind"] == "finding" else f"{e['fix']} {e.get('subject') or ''}".strip()
+        cells = "".join(f"<tr><td>{esc(e['kind'])}</td><td>{esc(fix(e))}</td>"
+                        f"<td>{esc(e['escapedFrom'] or 'tree ' + str(e.get('passedTree')))}</td><td>{esc(e.get('lens'))}</td>"
+                        f"<td>{num(e['afterDays'])}</td></tr>" for e in sig["events"][-ROWS_SHOWN:])
+        out.append(f'<table><caption class="meta">Escaped defects, the latest {num(min(len(sig["events"]), ROWS_SHOWN))} '
+                   f"of {num(len(sig['events']))}</caption><tr>{head}</tr>{cells}</table>")
+        out += ["<h3>Over weeks</h3>", lines(ids, "Escaped defects per week", sig["weeks"], ["fixes", "findings"],
+                                             ["fixes of reviewed lines", "findings in code passed before"])]
+    return out
 
 
 def section(name: str, sig: dict, ids: Ids, pairs: list[dict] | None = None, now: int = 0) -> str:

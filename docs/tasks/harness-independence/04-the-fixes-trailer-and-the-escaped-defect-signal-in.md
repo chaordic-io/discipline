@@ -1,13 +1,19 @@
 ---
 title: The Fixes trailer and the escaped-defect signal in retro and report
 proposal: docs/proposals/harness-independence.md
-status: ready                # draft | ready | building | built | blocked | dropped
-owns: [plugins/discipline/src/discipline/trace.py, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/signals.py, plugins/discipline/src/discipline/report.py, plugins/discipline/src/discipline/tasks.py, plugins/discipline/workflows/build-loop.js, plugins/discipline/skills/, plugins/discipline/tests/test_trace.py, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_signals.py, plugins/discipline/tests/test_report.py, plugins/discipline/tests/test_build_loop.py, plugins/discipline/tests/test_plugin.py] # the paths this task changes; nobody else edits them meanwhile
+status: built                # draft | ready | building | built | blocked | dropped
+owns: [plugins/discipline/src/discipline/trace.py, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/signals.py, plugins/discipline/src/discipline/report.py, plugins/discipline/src/discipline/tasks.py, plugins/discipline/workflows/build-loop.js, plugins/discipline/skills/, plugins/discipline/tests/test_trace.py, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_signals.py, plugins/discipline/tests/test_report.py, plugins/discipline/tests/test_build_loop.py, plugins/discipline/tests/test_plugin.py, README.md] # the paths this task changes; nobody else edits them meanwhile
 depends-on: []               # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [§6.1]                 # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_signals.py, plugins/discipline/tests/test_trace.py, plugins/discipline/tests/test_report.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-29T12:39:10.911Z'
+base: 57d8b07e80bc900e1b4837b31da5c213c0db10dc
+built: '2026-12-29T13:06:59.503Z'
+built-tree: dfd7e8a7d6afa41f0071cdecbc7ec270e460a14a
+units: [cli, feedback, method, records]
+blocked-by:
 ---
 
 ## Brief

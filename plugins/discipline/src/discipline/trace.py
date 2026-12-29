@@ -10,7 +10,8 @@ Everything comes from the records and git, nothing is stored for it: proposals, 
 `from:` and the proposal's `decisions:`), tasks, the assumption checklists, the review history, and the
 `Task:` / `Proposal:` trailers commits carry. A commit without trailers is listed for a file, but can't
 be tied to a task. Each commit shows its `Verified:` line (what ran on the committed tree: `gate`,
-`review`, `smoke`, `affected`, or `none (<reason>)`), or that it has none.
+`review`, `smoke`, `affected`, or `none (<reason>)`), or that it has none, and what its `Fixes:`
+trailer names (commits and task ids; a value that is neither is shown flagged as unresolved).
 """
 from __future__ import annotations
 
@@ -101,6 +102,87 @@ def verified_value(raw: str) -> str:
     return verified_text(parse_verified(raw))
 
 
+# ---------------------------------------------------------------- the `Fixes:` trailer
+
+# A value of a `Fixes:` trailer that names a commit: an abbreviated or full object name (SHA-1 or SHA-256).
+COMMIT_NAME = re.compile(r"[0-9a-fA-F]{4,64}")
+# How a `Fixes:` value resolved: a commit of the repository, a task id, or neither (kept, flagged).
+FIX_KINDS = ("commit", "task", "unresolved")
+
+
+def parse_fixes(value: str) -> list[str]:
+    """A `Fixes:` trailer's values (docs/proposals/harness-independence.md §3.12): comma separated, one or
+    more, several lines (joined by commas or \\x1d) reading as one. Each is stripped and its spaces
+    collapsed; a commit name is lower case and a task id in its one spelling (`tasks.norm_id`, lower
+    case), so case and spacing don't matter; duplicates are dropped. Anything else is kept as written:
+    `resolve_fix` flags it. The key's case is git's to match (`%(trailers:key=Fixes)` ignores it)."""
+    out: list[str] = []
+    for item in re.split(r"[,\x1d\n]", str(value or "")):
+        v = " ".join(item.split())
+        if not v:
+            continue
+        if COMMIT_NAME.fullmatch(v):
+            v = v.lower()
+        elif tasks.parse_id(v):
+            v = tasks.norm_id(v.lower())
+        if v not in out:
+            out.append(v)
+    return out
+
+
+@lru_cache(maxsize=4096)
+def _commit_of(root: str, name: str) -> str:
+    # `name` is a COMMIT_NAME (hexadecimal only: `resolve_fix` checks it), so it can't read as an option;
+    # no `--end-of-options`, which `git rev-parse` only accepts from git 2.30.
+    r = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}"],
+                       cwd=root, capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def resolve_fix(value: str, root: Path | None = None) -> dict:
+    """One `Fixes:` value as {ref, kind, commit}: `commit` when it is a commit name resolving in the
+    repository (`commit` its full name), `task` when it is a task id (`<proposal>/<NN>`, whether or not
+    its file is there: a task may be dropped or renamed later), else `unresolved` (kept, never dropped)."""
+    if COMMIT_NAME.fullmatch(value):
+        sha = _commit_of(str(root or review.ROOT), value.lower())
+        if sha:
+            return {"ref": value, "kind": "commit", "commit": sha}
+    if tasks.parse_id(value):
+        return {"ref": tasks.norm_id(value), "kind": "task", "commit": ""}
+    return {"ref": value, "kind": "unresolved", "commit": ""}
+
+
+def fixes_text(resolved: list[dict]) -> str:
+    """The values of a commit's `Fixes:` trailer as `discipline trace` shows them, unresolved ones flagged."""
+    return ", ".join(f["ref"] + (" (unresolved)" if f["kind"] == "unresolved" else "") for f in resolved)
+
+
+def fix_of(t: tasks.Task, views: dict[str, list[dict]] | None = None) -> tuple[bool, list[str]]:
+    """Whether a task is a fix task, and what its commit's `Fixes:` trailer names. A fix task names what it
+    fixes in its front matter (`fixes:`, those values), or builds an answered assumption or review
+    question whose answer changed what was built (`from:`, settled "(changed from what was built)"):
+    then it fixes the task that built the guessed option, when the checklist names one (none when it
+    doesn't). A task building an answer where nothing was built (a blocking question) fixes nothing.
+    `views`: the checklists read so far ({name: `assumption_view`}), when the caller reads many tasks."""
+    if t.fixes:
+        return True, parse_fixes(",".join(t.fixes))
+    parsed = assumptions.parse_ref(t.source) if t.source else None
+    if not parsed:
+        return False, []
+    views = {} if views is None else views
+    name, n = parsed
+    if name not in views:
+        try:
+            views[name] = assumption_view(name)
+        except (assumptions.AssumptionError, OSError, UnicodeDecodeError):
+            views[name] = []
+    item = next((i for i in views[name] if i["ref"] == f"{name}#a{n}"), None)
+    if not item or item["state"] != "settled" or "(changed from what was built)" not in item.get("settled", ""):
+        return False, []
+    raised = norm_ref(item.get("task") or "")
+    return True, [raised] if raised and raised != norm_ref(t.id) else []
+
+
 def named(value: str) -> str:
     """The proposal a `Proposal:` trailer value names: `<name>` or `docs/proposals/<name>.md`; "" else."""
     v = value.strip()
@@ -111,31 +193,33 @@ def named(value: str) -> str:
 
 def log(*args: str, pathspec: tuple[str, ...] | list[str] = (), raw: bool = False) -> list[dict]:
     """Commits from `git log <args> [-- pathspec]`, newest first, with their parents, commit time, full
-    message, `Task:` and `Proposal:` trailers and `verified`, its `Verified:` line as `verified_value`
-    writes it ("" without one): the one reading of trailers (`discipline trace`, the gate's untraced and
-    unstamped commits warnings and `discipline review context` all use it). With `raw`, each also
+    message, `Task:` and `Proposal:` trailers, `verified`, its `Verified:` line as `verified_value`
+    writes it ("" without one), and `fixes`, its `Fixes:` values (`parse_fixes`; [] without one): the
+    one reading of trailers (`discipline trace`, the gate's untraced and unstamped commits warnings and
+    `discipline review context` all use it). With `raw`, each also
     carries `files`, {path: the blob it left there ("0"*40 when deleted)}, for the paths in `pathspec` (a
     merge lists none); its `parents` are then rewritten to the commits listed (`--parents`)."""
     fmt = ("%x1e%H%x1f%h%x1f%an%x1f%ad%x1f%P%x1f%ct%x1f%s%x1f%(trailers:key=Task,valueonly,separator=%x2C)"
            "%x1f%(trailers:key=Proposal,valueonly,separator=%x2C)%x1f%(trailers:key=Verified,valueonly,separator=%x1d)"
-           "%x1f%B%x1f")
+           "%x1f%(trailers:key=Fixes,valueonly,separator=%x2C)%x1f%B%x1f")
     extra = ["--parents", "--raw", "--no-abbrev", "--no-renames", "-z"] if raw else []
     r = subprocess.run(["git", "log", *args, *extra, f"--format={fmt}", "--date=short",
                         *(["--", *pathspec] if pathspec else [])], cwd=review.ROOT, capture_output=True, text=True)
     out = []
     for rec in r.stdout.split("\x1e"):
         parts = rec.split("\x1f")
-        if len(parts) < 12:
+        if len(parts) < 13:
             continue
         files: dict[str, str] = {}
-        tokens = parts[11].split("\0")
+        tokens = parts[12].split("\0")
         for i, tok in enumerate(tokens[:-1]):
             meta = tok.strip("\n").split()
             if tok.strip("\n").startswith(":") and len(meta) >= 4:
                 files[tokens[i + 1]] = meta[3]
         out.append({"sha": parts[0], "short": parts[1], "author": parts[2], "date": parts[3], "parents": parts[4].split(),
                     "time": int(parts[5] or 0), "subject": parts[6], "tasks": _trailers(parts[7]),
-                    "proposals": _trailers(parts[8]), "verified": verified_value(parts[9]), "body": parts[10],
+                    "proposals": _trailers(parts[8]), "verified": verified_value(parts[9]),
+                    "fixes": parse_fixes(parts[10]), "body": parts[11],
                     **({"files": files} if raw else {})})
     return out
 
@@ -193,8 +277,14 @@ def norm_ref(ref: str) -> str:
 
 
 REVIEW_OUTCOMES = ("fixed", "rejected", "open", "question", "assumed")
-# What a trace shows of each commit: `verified` is its `Verified:` line ("" without one).
-COMMIT_KEYS = ("short", "date", "author", "subject", "verified")
+# What a trace shows of each commit: `verified` is its `Verified:` line ("" without one), `fixes` its
+# `Fixes:` values, each resolved ({ref, kind, commit}; [] without one).
+COMMIT_KEYS = ("short", "date", "author", "subject", "verified", "fixes")
+
+
+def commit_view(c: dict, keys: tuple[str, ...] = COMMIT_KEYS) -> dict:
+    """A commit as a trace shows it: `keys` of what `log` read, its `Fixes:` values resolved."""
+    return {k: [resolve_fix(f) for f in c["fixes"]] if k == "fixes" else c[k] for k in keys}
 
 
 def review_of(t: tasks.Task) -> list[dict]:
@@ -210,7 +300,7 @@ def review_of(t: tasks.Task) -> list[dict]:
 def task_view(t: tasks.Task, rows: list[dict]) -> dict:
     return {"id": t.id, "title": t.title, "state": tasks.state(t, rows), "owns": t.owns, "units": t.units,
             "built": t.built, "from": t.source,
-            "commits": [{k: c[k] for k in COMMIT_KEYS} for c in commits() if t.id in c["tasks"]],
+            "commits": [commit_view(c) for c in commits() if t.id in c["tasks"]],
             "review": review_of(t)}
 
 
@@ -248,7 +338,7 @@ def proposal_view(name: str, only: str | None = None) -> dict:
                            "from": e.source, "superseded": e.superseded} for e in decided],
             "tasks": [task_view(t, rows) for t in ts],
             "assumptions": items,
-            "otherCommits": [{k: c[k] for k in COMMIT_KEYS} for c in commits()
+            "otherCommits": [commit_view(c) for c in commits()
                              if name in {named(v) for v in c["proposals"]} and not c["tasks"]] if not only else []}
 
 
@@ -313,7 +403,7 @@ def file_view(path: str) -> dict:
         except TraceError:
             continue
     return {"kind": "file", "file": rel,
-            "commits": [{k: c[k] for k in (*COMMIT_KEYS, "tasks")} for c in touched],
+            "commits": [commit_view(c, (*COMMIT_KEYS, "tasks")) for c in touched],
             "untraced": [c["short"] for c in touched if not c["tasks"]],
             "traces": traced}
 
@@ -594,8 +684,10 @@ def ref_kind_hint(ref: str) -> str:
 # ---------------------------------------------------------------- Markdown
 
 def _stamp(c: dict) -> str:
-    """How a commit says it was verified: its `Verified:` line, or that it has none."""
-    return f"Verified: {c['verified']}" if c.get("verified") else "no `Verified:` line"
+    """How a commit says it was verified: its `Verified:` line, or that it has none; then what it fixes,
+    when it has a `Fixes:` trailer."""
+    stamp = f"Verified: {c['verified']}" if c.get("verified") else "no `Verified:` line"
+    return stamp + (f"; Fixes: {fixes_text(c['fixes'])}" if c.get("fixes") else "")
 
 
 def _task_md(t: dict) -> list[str]:

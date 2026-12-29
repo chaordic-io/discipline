@@ -598,9 +598,10 @@ class ReworkTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         data = json.loads(out.stdout)
         self.assertEqual((data["version"], data["since"], data["reworkDays"]), (1, None, 14))
-        # gates and quality were added by docs/proposals/gate-speed.md §3.1, verified by §3.8 (new keys, none renamed).
+        # gates and quality were added by docs/proposals/gate-speed.md §3.1, verified by §3.8, escaped by
+        # docs/proposals/harness-independence.md §3.12 (new keys, none renamed).
         self.assertEqual(list(data["signals"]), ["findings", "kinds", "assumptions", "tasks", "flakes", "rework", "flow",
-                                                 "coverage", "cost", "gates", "quality", "verified"])
+                                                 "coverage", "cost", "gates", "quality", "verified", "escaped"])
         for name, sig in data["signals"].items():
             self.assertTrue({"title", "from", "action", "status", "note", "n", "minimum"} <= set(sig), name)
             if name != "coverage":
@@ -948,6 +949,193 @@ class VerifiedTest(unittest.TestCase):
         self.assertEqual((v["commits"], v["verified"], v["none"], v["missing"]), (4, 2, 1, 1))  # from the first stamp
         self.assertEqual(v["reasons"], [{"reason": "docs only", "count": 1}])
         self.assertIn("## Commits verified", r.run("retro").stdout)
+
+
+class EscapedTest(unittest.TestCase):
+    """Escaped defects (docs/proposals/harness-independence.md §3.12) over real temporary repositories with
+    seeded history: fixes of reviewed lines, and findings in code the same lens passed before (E5)."""
+
+    def setUp(self):
+        self.repo = Repo()
+        self.addCleanup(self.repo.close)
+
+    def commit(self, files: dict, day: float, trailers: str = "") -> str:
+        for rel, text in files.items():
+            self.repo.write(rel, text)
+        self.repo.git("add", "-A")
+        msg = ["-m", f"change on day {day}"] + (["-m", trailers] if trailers else [])
+        self.repo.git("commit", "-q", f"--date=@{int(BASE + day * 86400)} +0000", *msg)
+        return self.repo.git("rev-parse", "HEAD").strip()
+
+    def tree(self) -> str:
+        return self.repo.git("rev-parse", "HEAD^{tree}").strip()
+
+    @staticmethod
+    def ms(day: float) -> int:
+        return int((BASE + day * 86400) * 1000)
+
+    @staticmethod
+    def lines(*values) -> str:
+        return "".join(f"{v}\n" for v in values)
+
+    def test_a_fix_of_reviewed_lines_escaped_and_one_of_unreviewed_lines_did_not(self):
+        old = self.commit({"src/old.py": self.lines(1, 2)}, -30, "Verified: gate, review")    # reviewed, long ago
+        reviewed = self.commit({"src/x.py": self.lines(1, 2, 3, 4, 5)}, 0, "Task: p/01\nVerified: gate, review")
+        self.commit({"src/y.py": self.lines("a", "b")}, 0.5, "Task: p/02\nVerified: gate")    # no review recorded
+        ledger = self.commit({"src/z.py": self.lines("q", "r")}, 1, "Task: p/03\nVerified: gate")  # reviewed per the ledger
+        later = self.commit({"src/w.py": self.lines("m")}, 1, "Task: p/04\nVerified: gate")      # reviewed after the fix
+        self.commit({"src/x.py": self.lines(1, "two", 3, 4, 5)}, 3, f"fixes : {reviewed[:8].upper()}")
+        self.commit({"src/y.py": self.lines("A", "b")}, 3, "Fixes: p/02")
+        self.commit({"src/z.py": self.lines("Q", "r"), "docs/z.md": "records\n"}, 4, "Task: p/09")  # a fix task's commit
+        self.commit({"src/w.py": self.lines("M")}, 4, "Task: p/09")
+        self.commit({"src/old.py": self.lines(1, "two")}, 5, "Fixes: an old bug")              # outside the window
+        self.commit({"src/x.py": self.lines(1, "two", "three", 4, 5)}, 5)                     # no fix: not looked at
+        reviewed_tasks = {"p/02": None, "p/03": self.ms(1.5), "p/04": self.ms(10)}
+        events, looked = signals.escaped_fixes(self.repo.root, 14, {"p/09"}, reviewed_tasks)
+        self.assertEqual(looked, 5)
+        self.assertEqual([(e["escapedFrom"], e["how"], e["lines"], e["afterDays"]) for e in events],
+                         [(reviewed[:10], "verified", 1, 3.0), (ledger[:10], "ledger", 1, 3.0)])
+        self.assertEqual((events[0]["fixes"], events[0]["task"], events[0]["lens"]), ([reviewed[:8].lower()], "p/01", None))
+        self.assertEqual(events[1]["fixTask"], "p/09")
+        self.assertNotIn(later[:10], [e["escapedFrom"] for e in events])
+        longer, _ = signals.escaped_fixes(self.repo.root, 40, {"p/09"}, reviewed_tasks)
+        self.assertIn(old[:10], [e["escapedFrom"] for e in longer])  # in a 40-day window it counts
+        since, looked = signals.escaped_fixes(self.repo.root, 14, {"p/09"}, reviewed_tasks, since=self.ms(3.5))
+        self.assertEqual(([e["escapedFrom"] for e in since], looked), ([ledger[:10]], 3))
+
+    def test_a_finding_in_code_the_same_lens_passed_before(self):
+        self.commit({"src/a.py": self.lines(1, 2, 3, 4, 5)}, 0)
+        passed_commit, passed = self.repo.git("rev-parse", "HEAD").strip(), self.tree()
+        self.commit({"src/a.py": self.lines(1, 2, 3, 4, "five", 6)}, 2)
+        raised = self.tree()
+        t_pass, t_raise = self.ms(1), self.ms(3)
+        ledger = [{"unit": "core", "lens": "tests", "hash": "h", "at": t_pass},
+                  {"unit": "core", "lens": "security", "hash": "h", "at": t_pass + 1, "baseline": True},  # not a review
+                  {"unit": "other", "lens": "tests", "hash": "h", "at": t_pass},                         # no tree known
+                  {"unit": "core2", "lens": "tests", "hash": "h", "at": t_pass - 30 * DAY},              # long ago
+                  {"unit": "core", "lens": "tests", "hash": "h", "at": t_raise + 5}]                      # after: not before
+        trees = [{"unit": "core", "tree": passed, "at": t_pass}, {"unit": "core", "tree": passed, "at": t_pass + 1},
+                 {"unit": "core2", "tree": passed, "at": t_pass - 30 * DAY}]
+
+        def finding(title, line, lens="tests", unit="core", run=raised, **kw):
+            return {"unit": unit, "lens": lens, "file": "src/a.py", "line": line, "title": title, "status": "fixed",
+                    "at": t_raise, "run": run, "type": "defect", **kw}
+        history = [finding("held before", 2), finding("new line", 6), finding("changed line", 5),
+                   finding("lens never passed", 2, lens="security"), finding("no line", None),
+                   finding("tree gone", 2, run="0" * 40), finding("no pass tree", 2, unit="other"),
+                   finding("long ago", 2, unit="core2"),
+                   finding("a question", 2, status="question", type="question"),
+                   finding("refuted", 2, status="rejected", reason="not a bug"),
+                   finding("rejected by the fixer", 3, status="rejected", reason="fixer: by design")]
+        events, placed, untold = signals.escaped_findings(self.repo.root, history, ledger, trees, 14)
+        self.assertEqual([e["fix"] for e in events], ["held before", "rejected by the fixer"])
+        self.assertEqual((placed, untold), (6, {"noLine": 1, "noTree": 1, "noPassTree": 1}))
+        e = events[0]
+        self.assertEqual((e["lens"], e["unit"], e["line"], e["escapedFrom"], e["passedTree"], e["afterDays"]),
+                         ("tests", "core", 2, passed_commit[:10], passed[:10], 2.0))
+        self.assertEqual(signals.escaped_findings(self.repo.root, history, ledger, trees, 14, since=t_raise + 1)[:2], ([], 0))
+        # The lens passed an uncommitted state (a tree no commit has): the event names no commit, only the tree.
+        self.repo.write("src/a.py", self.lines(1, 2, 3, 4, 5, "draft"))
+        self.repo.git("add", "-A")
+        draft = self.repo.git("write-tree").strip()
+        drafts = [{**t, "tree": draft} if t["unit"] == "core" else t for t in trees]
+        events, _, _ = signals.escaped_findings(self.repo.root, history, ledger, drafts, 14)
+        self.assertEqual([(e["fix"], e["escapedFrom"], e["passedTree"]) for e in events],
+                         [("held before", None, draft[:10]), ("rejected by the fixer", None, draft[:10])])
+
+    def test_a_fix_escaping_from_two_reviewed_commits_counts_once(self):
+        """One fix rewriting lines two reviewed commits wrote: two events (one per commit escaped from), one
+        escaped fix, a share of at most 1 and no negative 'not escaped' bar in the report."""
+        from discipline import report  # noqa: PLC0415
+        one = self.commit({"src/x.py": self.lines(1, 2)}, 0, "Verified: gate, review")
+        two = self.commit({"src/y.py": self.lines(3, 4)}, 1, "Verified: gate, review")
+        self.commit({"src/x.py": self.lines(1, "two"), "src/y.py": self.lines(3, "four")}, 2, f"Fixes: {one[:8]}")
+        events, looked = signals.escaped_fixes(self.repo.root, 14, set(), {})
+        self.assertEqual((sorted(e["escapedFrom"] for e in events), looked), (sorted([one[:10], two[:10]]), 1))
+        s = signals.escaped(events, looked, [], 4, {"noLine": 0, "noTree": 0, "noPassTree": 0}, 14)
+        self.assertEqual((s["escaped"], s["fromFixes"], s["share"], len(s["events"])), (1, 1, 0.2, 2))
+        self.assertEqual(s["lenses"], [{"lens": "(no lens: a fix)", "escaped": 1}])
+        self.assertEqual(sum(w["fixes"] for w in s["weeks"]), 1)
+        html = "".join(report.escaped_part(s, report.Ids()))
+        self.assertIn("fixes: escaped 1", html)
+        self.assertNotRegex(html, r"not escaped -\d")  # fixes looked at less those escaped: never negative
+
+    def test_a_batch_commit_is_a_fix_only_in_the_files_its_fix_tasks_own(self):
+        """A commit of a batch naming a fix task and a task that is none: only the fix task's files are blamed
+        (assumed 2026-12-29, not confirmed; docs/assumptions/harness-independence.md). A commit whose tasks
+        are all fix tasks is blamed whole."""
+        fixed = self.commit({"src/z.py": self.lines("q", "r")}, 0, "Task: p/01\nVerified: gate, review")
+        edited = self.commit({"src/x.py": self.lines(1, 2)}, 0, "Task: p/02\nVerified: gate, review")
+        self.commit({"src/z.py": self.lines("Q", "r"), "src/x.py": self.lines(1, "two")}, 2, "Task: p/09\nTask: p/10")
+        owns = {"p/09": ["src/z.py"], "p/11": ["src/"]}
+        events, looked = signals.escaped_fixes(self.repo.root, 14, {"p/09", "p/11"}, {}, fix_owns=owns)
+        self.assertEqual(([e["escapedFrom"] for e in events], looked), ([fixed[:10]], 1))
+        self.commit({"src/z.py": self.lines("Q", "R"), "src/x.py": self.lines("one", "two")}, 3, "Task: p/09\nTask: p/11")
+        events, looked = signals.escaped_fixes(self.repo.root, 14, {"p/09", "p/11"}, {}, fix_owns=owns)
+        self.assertEqual(looked, 2)
+        later = [e for e in events if e["at"] == self.ms(3) // 1000 * 1000]
+        self.assertEqual(sorted(e["escapedFrom"] for e in later), sorted([fixed[:10], edited[:10]]))
+
+    def test_a_finding_in_a_file_the_passed_tree_lacked_did_not_escape(self):
+        self.commit({"src/a.py": self.lines(1, 2)}, 0)
+        passed = self.tree()
+        self.commit({"src/b.py": self.lines(1, 2)}, 2)
+        raised, t_pass, t_raise = self.tree(), self.ms(1), self.ms(3)
+        ledger = [{"unit": "core", "lens": "tests", "hash": "h", "at": t_pass}]
+        trees = [{"unit": "core", "tree": passed, "at": t_pass}]
+        history = [{"unit": "core", "lens": "tests", "file": "src/b.py", "line": 1, "title": "new file", "status": "fixed",
+                    "at": t_raise, "run": raised, "type": "defect"}]
+        events, placed, _ = signals.escaped_findings(self.repo.root, history, ledger, trees, 14)
+        self.assertEqual((events, placed), ([], 1))
+
+    def test_the_window_runs_from_the_latest_pass_even_when_only_an_older_one_has_a_tree(self):
+        """The latest pass wrote no trees.jsonl row (another lens was pending, or the tree was the last one
+        recorded): the line is judged on the older pass's tree, the window and the days from the latest pass."""
+        self.commit({"src/a.py": self.lines(1, 2, 3)}, 0)
+        passed = self.tree()
+        self.commit({"src/a.py": self.lines(1, 2, "three")}, 12)
+        raised = self.tree()
+        ledger = [{"unit": "core", "lens": "tests", "hash": "h", "at": self.ms(0.5)},
+                  {"unit": "core", "lens": "tests", "hash": "h2", "at": self.ms(10)}]  # no tree row
+        trees = [{"unit": "core", "tree": passed, "at": self.ms(0.5)}]
+        history = [{"unit": "core", "lens": "tests", "file": "src/a.py", "line": line, "title": f"line {line}",
+                    "status": "fixed", "at": self.ms(16), "run": raised, "type": "defect"} for line in (1, 3)]
+        events, placed, untold = signals.escaped_findings(self.repo.root, history, ledger, trees, 14)
+        self.assertEqual(([e["fix"] for e in events], placed), (["line 1"], 2))
+        self.assertEqual((events[0]["passedAt"], events[0]["afterDays"], events[0]["passedTree"]),
+                         (self.ms(10), 6.0, passed[:10]))
+        self.assertEqual(untold, {"noLine": 0, "noTree": 0, "noPassTree": 0})
+
+    def test_the_signal_counts_and_too_little_history_says_so(self):
+        fix = {"kind": "fix", "fix": "abc", "escapedFrom": "def", "lens": None, "at": T0, "afterDays": 1.0}
+        found = {"kind": "finding", "fix": "x", "escapedFrom": None, "passedTree": "t", "lens": "tests", "at": T0 + DAY,
+                 "afterDays": 2.0}
+        s = signals.escaped([fix], 3, [found], 3, {"noLine": 1, "noTree": 0, "noPassTree": 0}, 14)
+        self.assertEqual((s["status"], s["n"], s["escaped"], s["share"], s["untold"]), ("ok", 6, 2, 0.33, 1))
+        self.assertEqual(s["lenses"], [{"lens": "(no lens: a fix)", "escaped": 1}, {"lens": "tests", "escaped": 1}])
+        self.assertEqual(s["weeks"], [{"week": "2026-W45", "fixes": 1, "findings": 1}])
+        md = signals.markdown({"since": None, "signals": {"escaped": s}})
+        self.assertIn("## Escaped defects", md)
+        self.assertIn("Escaped: 2 (1 fixes of reviewed lines, 1 findings in code the same lens passed before). Share: 0.33.", md)
+        self.assertIn("The records can't place 1 findings: 1 without a file and line", md)
+        self.assertIn("| finding | x | tree t | tests | 2.0 |", md)
+        little = signals.escaped([fix], 2, [], 0, {"noLine": 0, "noTree": 0, "noPassTree": 0}, 14)
+        self.assertEqual((little["status"], little["share"]), ("little", None))
+        self.assertIn("Too little data to read a trend (2 of at least 5)",
+                      signals.markdown({"since": None, "signals": {"escaped": little}}))
+        none = signals.escaped([], 0, [], 0, {"noLine": 2, "noTree": 0, "noPassTree": 0}, 14)
+        self.assertEqual(none["status"], "none")
+        self.assertIn("2 findings they can't place", none["note"])
+
+    def test_retro_finds_a_fix_tasks_and_a_trailers_fixes_in_the_repository(self):
+        r = self.repo
+        reviewed = self.commit({"src/x.py": self.lines(1, 2, 3)}, 0, "Verified: gate, review")
+        self.commit({"src/x.py": self.lines(1, "two", 3)}, 1, f"Fixes: {reviewed[:7]}")
+        data = json.loads(r.run("retro", "--json").stdout)
+        e = data["signals"]["escaped"]
+        self.assertEqual((e["status"], e["fixes"], e["fromFixes"], e["days"]), ("little", 1, 1, 14))
+        self.assertEqual(e["events"][0]["escapedFrom"], reviewed[:10])
+        self.assertIn("## Escaped defects", r.run("retro").stdout)
 
 
 if __name__ == "__main__":

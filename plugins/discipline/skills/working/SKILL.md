@@ -203,6 +203,12 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
 - **Commits name what they cover,** whoever commits: `Task: <id>` and `Proposal: <name>` trailers at the
   end of the message (`discipline build commit` writes them), per task or per proposal as
   `.agents/WORKING.md` says.
+- **A fix says what it fixes,** whoever commits: a `Fixes: <commit | task id>` trailer (several comma
+  separated) in the same final paragraph, naming the commit or the task whose work it corrects, so
+  `discipline retro` can count the defects that got past review (its `escaped` signal) and `discipline
+  trace` shows it. `discipline build commit` writes it for a fix task: one whose answered assumption
+  changed what was built, or that names what it fixes in its front matter (`fixes:`, `discipline tasks
+  new --fixes`); add it yourself to a fix you commit by hand.
 - **Commits say how they were verified,** whoever commits: a `Verified:` trailer naming what ran on the
   committed tree (`gate`, `gate (cached)`, `review`, `smoke`, `affected`), or `Verified: none (<reason>)` when
   nothing did. It goes at the end of the message, in the same final paragraph as `Task:`/`Proposal:`

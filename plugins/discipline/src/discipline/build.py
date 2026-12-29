@@ -53,10 +53,12 @@
                           same code, as after `tasks built` when the review changed no code, unless
                           --no-cache), then the smoke command when the project has one (`smoke`; run
                           every time, a failure refuses the commit as the gate's does), then commit
-                          with `Task:` and `Proposal:` trailers and a
-                          `Verified:` line (`gate`, or `gate (cached)` when its pass was reused;
-                          `review` with --reviewed; `smoke` when it ran; `affected` when the tasks
-                          were verified with the affected checks): changes to
+                          with `Task:` and `Proposal:` trailers, a `Fixes:` trailer for a
+                          fix task (its `fixes:`, or the task whose guess its answered
+                          assumption changed), and a `Verified:` line (`gate`, or `gate
+                          (cached)` when its pass was reused; `review` with --reviewed; `smoke`
+                          when it ran; `affected` when the tasks were verified with the
+                          affected checks): changes to
                           tracked files, and new files only under the tasks' paths, the records, or
                           seen by the tasks' verification; other new files are left out and named, and
                           a left-out code file refuses the commit (the gate would pass on a tree that
@@ -391,15 +393,19 @@ def strays(t: tasks.Task, started: str, now: str) -> list[str]:
 
 def message(ts: list[tasks.Task], text: str = "", verified: str = "", approved_by: list[str] | tuple[str, ...] = ()) -> str:
     """The commit message: one task's title, or for a batch a subject naming its tasks and a body listing
-    each with its title; then every task's `Task:` and every proposal's `Proposal:` trailer, an
-    `Approved-by:` trailer for each person who approved a task of it that needed one, and the `Verified:`
-    line (`verified_value`) when given."""
+    each with its title; then every task's `Task:` and every proposal's `Proposal:` trailer, a `Fixes:`
+    trailer for each fix task naming what it fixes (`trace.fix_of`: its `fixes:`, or the task that built
+    what its answered assumption changed), an `Approved-by:` trailer for each person who approved a task
+    of it that needed one, and the `Verified:` line (`verified_value`) when given."""
     names = sorted({Path(t.proposal).stem for t in ts if t.proposal})
     subject = text.strip() or (ts[0].title if len(ts) == 1 else f"{len(ts)} tasks: {', '.join(t.id for t in ts)}")
     lines = [subject, ""]
     if len(ts) > 1:
         lines += [f"- {t.id}: {t.title}" for t in ts] + [""]
     lines += [f"Task: {t.id}" for t in ts] + [f"Proposal: {p}" for p in names]
+    views: dict[str, list[dict]] = {}
+    fixed = [", ".join(refs) for t in ts if (refs := trace.fix_of(t, views)[1])]
+    lines += [f"Fixes: {f}" for f in dict.fromkeys(fixed)]
     lines += [f"Approved-by: {' '.join(who.split())}" for who in dict.fromkeys(approved_by) if who.strip()]
     if verified:
         lines.append(f"Verified: {verified}")

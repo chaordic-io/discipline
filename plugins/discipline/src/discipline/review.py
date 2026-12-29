@@ -1411,6 +1411,11 @@ def cmd_record(a) -> None:
     from . import assumptions  # noqa: PLC0415
     items = assumptions.from_review(out)
     append_jsonl(HISTORY, out)
+    # The trees findings were raised on stay readable, as the bases do: the escaped-defects signal places a
+    # finding on its `run` tree (`signals.escaped_findings`), which `git gc` would otherwise prune.
+    raised = {r["run"] for r in out if isinstance(r.get("run"), str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", r["run"])}
+    if raised:
+        pin_trees(raised)
     print(f"recorded {len(rows)}")
     if run and append_run(run, step_lines):
         print(f"logged run {run['run']} in {RUNS.name}" + (f" with {len(step_lines)} steps" if step_lines else ""))

@@ -129,6 +129,29 @@ class TraceTest(unittest.TestCase):
         self.assertEqual(other["verified"], "none (typo, in a comment)")
         self.assertIn("by hand (Verified: none (typo, in a comment))", r.ok("trace", "invoicing"))
 
+    def test_each_commit_shows_what_its_fixes_trailer_names(self):
+        """docs/proposals/harness-independence.md §3.12: `Fixes: <commit | task id>`, read by `trace.log`
+        beside the other trailers, in any case and spacing, several values and lines; a value that is
+        neither a commit of the repository nor a task id is kept and flagged as unresolved."""
+        r = self.repo
+        task_commit = r.git("log", "-1", "--format=%H", "--grep", "^Task: invoicing/01").strip()
+        self.assertEqual(self.trace("invoicing/01")["tasks"][0]["commits"][0]["fixes"], [])  # none: []
+        r.write("src/billing/numbers.py", "seq = 6\n")
+        r.commit(f"fix the numbers\n\nTask: invoicing/02\nfixes:  {task_commit[:9].upper()} ,  Invoicing/1\n"
+                 "FIXES: no such thing, deadbeef0, invoicing/01")
+        [c] = self.trace("invoicing/02")["tasks"][0]["commits"]
+        self.assertEqual(c["fixes"], [
+            {"ref": task_commit[:9].lower(), "kind": "commit", "commit": task_commit},
+            {"ref": "invoicing/01", "kind": "task", "commit": ""},
+            {"ref": "no such thing", "kind": "unresolved", "commit": ""},
+            {"ref": "deadbeef0", "kind": "unresolved", "commit": ""}])  # hexadecimal, but no commit of this repository
+        md = r.ok("trace", "invoicing/02")
+        self.assertIn(f"Fixes: {task_commit[:9].lower()}, invoicing/01, no such thing (unresolved), deadbeef0 (unresolved))", md)
+        f = self.trace("src/billing/numbers.py")
+        self.assertEqual([[x["ref"] for x in c["fixes"]] for c in f["commits"]][0][:2], [task_commit[:9].lower(), "invoicing/01"])
+        self.assertEqual([c["fixes"] for c in f["commits"]][1:], [[], []])
+        self.assertIn("; Fixes: ", r.ok("trace", "src/billing/numbers.py"))
+
     def test_a_trailer_naming_the_proposal_by_path_is_listed(self):
         """`discipline trace` reads a `Proposal:` value the way `build plan` does (`trace.named`): the
         path form names the proposal too, and a path in a subfolder names none."""
@@ -189,6 +212,36 @@ class VerifiedLineTest(unittest.TestCase):
             self.assertEqual(trace.verified_value(value), text)
             self.assertEqual(trace.verified_value(text), text)  # a fixed point
             self.assertEqual(trace.parse_verified(text), trace.parse_verified(value))
+
+
+class FixesTrailerTest(unittest.TestCase):
+    """Reading a `Fixes:` trailer's values (docs/proposals/harness-independence.md §3.12): case, spaces,
+    several values and lines, commits, task ids, anything else kept, and none."""
+
+    def test_the_tricky_values(self):
+        cases = {
+            "abc1234": ["abc1234"],
+            "  ABC1234 ": ["abc1234"],
+            "abc1234, invoicing/02": ["abc1234", "invoicing/02"],
+            "Invoicing/2,invoicing/002 , INVOICING/02": ["invoicing/02"],  # one task in three spellings
+            "abc1234\x1dinvoicing/3\nxyz": ["abc1234", "invoicing/03", "xyz"],  # several lines read as one
+            "the  login   bug": ["the login bug"],  # kept as written, spaces collapsed
+            "abc": ["abc"],  # too short for a commit name: kept, `resolve_fix` flags it
+            ",, ,": [],
+            "": [],
+            None: [],
+        }
+        for value, want in cases.items():
+            self.assertEqual(trace.parse_fixes(value), want, value)
+            self.assertEqual(trace.parse_fixes(", ".join(want)), want, value)  # a fixed point: written back, read the same
+
+    def test_what_is_neither_a_commit_nor_a_task_is_unresolved(self):
+        with tempfile.TemporaryDirectory() as d:  # no repository: no commit resolves
+            for value, kind in (("abc1234", "unresolved"), ("invoicing/02", "task"), ("the login bug", "unresolved"),
+                                ("abc", "unresolved")):
+                self.assertEqual(trace.resolve_fix(value, Path(d))["kind"], kind, value)
+        self.assertEqual(trace.fixes_text([{"ref": "x/01", "kind": "task"}, {"ref": "y", "kind": "unresolved"}]),
+                         "x/01, y (unresolved)")
 
 
 if __name__ == "__main__":

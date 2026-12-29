@@ -770,6 +770,26 @@ class GitBaseTest(GitRepoCase):
         review._git("gc", "-q", "--prune=now")
         self.assertTrue(review.tree_exists(t2))
 
+    def test_record_pins_the_tree_findings_were_raised_on(self):
+        # The escaped-defects signal places a finding on its `run` tree (SPEC §6.1): `record` keeps it from gc.
+        import json
+        import tempfile
+        raised = self.commit({"a/x.txt": b"1"})
+        self.commit({"a/x.txt": b"2"})
+        state = Path(tempfile.mkdtemp())
+        from discipline import assumptions  # noqa: PLC0415 -- record lists questions there; keep them in the temp folder
+        with mock.patch.multiple(review, STATE=state, RUN=state / "run.json", HISTORY=state / "history.jsonl",
+                                 RUNS=state / "runs.jsonl"), mock.patch.object(assumptions, "DIR", state / "assumptions"):
+            review.save(review.RUN, {"tree": raised, "hashes": {}, "selected": []})
+            src = state / "o.json"
+            src.write_text(json.dumps([{"unit": "u", "file": "a/x.txt", "line": 1, "title": "T", "status": "fixed"}]))
+            with redirect_stdout(io.StringIO()):
+                review.cmd_record(argparse.Namespace(file=str(src)))
+        review._git("update-ref", "-d", "HEAD")
+        review._git("reflog", "expire", "--expire=now", "--all")
+        review._git("gc", "-q", "--prune=now")
+        self.assertTrue(review.tree_exists(raised))
+
     def test_pin_does_not_sign_even_when_the_developer_signs_commits(self):
         t = self.commit({"a/x.txt": b"1"})
         # A signing setup that always fails: pinning must not try to sign the snapshot commit.

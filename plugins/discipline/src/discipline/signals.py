@@ -86,8 +86,21 @@ Times are milliseconds since the epoch (UTC), durations in days (one decimal); `
                needs `minimum` commits); stamps: {stamp, count} (each line as written the one way,
                `gate (cached)` apart from `gate`), checks: {check, count}, reasons: {reason, count} of
                the `none` lines; weeks: {week, verified, none, missing}.
+  escaped      defects that got past review (docs/proposals/harness-independence.md §3.12): days (the
+               window, `retro.reworkDays`), fixes (fix commits looked at: a `Fixes:` trailer, or a fix
+               task's `Task:` trailer; merges aside), findings (confirmed findings the records place),
+               untold, untoldWhy: {noLine, noTree, noPassTree} (findings they can't place), escaped,
+               fromFixes, fromFindings, share (escaped over fixes plus findings placed; needs
+               `minimum`); lenses: {lens, escaped}; events: {kind: "fix" | "finding", fix, escapedFrom,
+               lens, at, afterDays, ...}: a fix's changed lines blamed to a reviewed commit (`Verified:`
+               naming `review`, or a task commit whose units the ledger shows reviewed) within the
+               window, {fix (sha), subject, fixes, fixTask, task, how: "verified" | "ledger", lines};
+               a finding on a line the latest earlier pass of its lens already held, {fix (its title),
+               unit, file, line, status, passedTree, passedAt; escapedFrom the commit of that tree,
+               null when none}; weeks: {week, fixes, findings}.
 
-The rework window is `retro.reworkDays` in .claude/review/project.json (default 14).
+The rework window is `retro.reworkDays` in .claude/review/project.json (default 14); escaped defects
+use the same window.
 """
 from __future__ import annotations
 
@@ -99,6 +112,7 @@ import re
 import statistics
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 
 from . import frontmatter, review
@@ -110,7 +124,8 @@ RECORDS = ("docs/", ".agents/", ".claude/review/")  # rework counts code, not th
 
 # The data points a signal needs before its ratios mean anything.
 MINIMUM = {"findings": 10, "kinds": 5, "assumptions": 3, "tasks": 3, "flakes": 3, "rework": 1, "flow": 1,
-           "coverage": 1, "cost": 2, "steps": 5, "gates": 6, "quality": 3, "verified": 5}
+           "coverage": 1, "cost": 2, "steps": 5, "gates": 6, "quality": 3, "verified": 5,
+           "escaped": 5}
 # Gate time: the full gate is growing when the median of its later half of passing runs is this many
 # times the median of its earlier half.
 GATE_GROWTH = 1.25
@@ -149,6 +164,9 @@ ABOUT = {
     "verified": ("Commits verified", "git (`Verified:` lines)",
                  "Commits made with nothing run on them (`none`, or no line): the gate before every commit, and "
                  "people stamping their own (`discipline build stamp`)"),
+    "escaped": ("Escaped defects", "git (`Fixes:` trailers, fix tasks, blame, `Verified:`), review history, ledger, trees",
+                "What review let through: the cheapest check that would have stopped it (a gate check, the "
+                "builder's brief or a principle, a checklist overlay for the lens that passed it)"),
 }
 
 
@@ -686,18 +704,21 @@ def header_path(line: str, prefix: str) -> str | None:
 
 
 def log(root: Path) -> list[dict]:
-    """Every commit reachable from HEAD, oldest first: sha, parents, author time (ms), `Task:` trailers and
-    `verified`, its `Verified:` line parsed (`trace.parse_verified`; None without one)."""
-    from .trace import parse_verified  # noqa: PLC0415 -- as `stamp_ms`: imports between command modules are lazy
-    fmt = "%H%x1f%P%x1f%at%x1f%(trailers:key=Task,valueonly,separator=%x2C)%x1f%(trailers:key=Verified,valueonly,separator=%x1d)%x1e"
+    """Every commit reachable from HEAD, oldest first: sha, parents, author time (ms), `Task:` trailers,
+    `verified`, its `Verified:` line parsed (`trace.parse_verified`; None without one), `fixes`, its
+    `Fixes:` values (`trace.parse_fixes`; [] without one), its `tree` and its `subject`."""
+    from .trace import parse_fixes, parse_verified  # noqa: PLC0415 -- as `stamp_ms`: imports between command modules are lazy
+    fmt = ("%H%x1f%P%x1f%at%x1f%(trailers:key=Task,valueonly,separator=%x2C)%x1f"
+           "%(trailers:key=Verified,valueonly,separator=%x1d)%x1f%(trailers:key=Fixes,valueonly,separator=%x2C)%x1f%T%x1f%s%x1e")
     out = []
     for rec in _git(root, "log", "--reverse", f"--format={fmt}").split("\x1e"):
         parts = rec.strip("\n").split("\x1f")
-        if len(parts) < 5 or not parts[0]:
+        if len(parts) < 8 or not parts[0]:
             continue
         out.append({"sha": parts[0], "parents": parts[1].split(), "at": int(parts[2]) * 1000,
                     "tasks": [x.strip() for x in parts[3].split(",") if x.strip()],
-                    "verified": parse_verified(parts[4])})
+                    "verified": parse_verified(parts[4]), "fixes": parse_fixes(parts[5]), "tree": parts[6],
+                    "subject": parts[7]})
     return out
 
 
@@ -757,6 +778,19 @@ def blamed(root: Path, parent: str, path: str, ranges: list[tuple[int, int]]) ->
     return re.findall(r"^([0-9a-f]{40}) \d+ \d+", text, re.M)
 
 
+def blame_counts(root: Path, c: dict, keep=None) -> dict[str, int]:
+    """{sha: lines}: the commits that wrote the code lines commit `c` (one parent) changed or deleted, the
+    one reading rework and escaped defects share. The records (RECORDS) are not code; `keep(path)`, when
+    given, limits it to the files it accepts."""
+    counts: dict[str, int] = {}
+    for path, ranges in changed_old_lines(root, c["sha"], c["parents"][0]).items():
+        if path.startswith(RECORDS) or (keep is not None and not keep(path)):
+            continue
+        for sha in blamed(root, c["parents"][0], path, ranges):
+            counts[sha] = counts.get(sha, 0) + 1
+    return counts
+
+
 def rework_events(root: Path, window_days: int, since: int = 0, commits: list[dict] | None = None) -> list[dict]:
     """Commits without a `Task:` trailer that changed lines a task's commit wrote at most `window_days`
     before them: {sha, at, task, taskCommit, lines, afterDays}, one per (commit, task commit). `commits`
@@ -773,14 +807,8 @@ def rework_events(root: Path, window_days: int, since: int = 0, commits: list[di
             continue
         if not any(0 <= c["at"] - t <= window for t in times):
             continue
-        counts: dict[str, int] = {}
-        for path, ranges in changed_old_lines(root, c["sha"], c["parents"][0]).items():
-            if path.startswith(RECORDS):
-                continue
-            for sha in blamed(root, c["parents"][0], path, ranges):
-                tc = task_commits.get(sha)
-                if tc and 0 <= c["at"] - tc["at"] <= window:
-                    counts[sha] = counts.get(sha, 0) + 1
+        counts = {sha: n for sha, n in blame_counts(root, c).items()
+                  if sha in task_commits and 0 <= c["at"] - task_commits[sha]["at"] <= window}
         for sha, n in counts.items():
             tc = task_commits[sha]
             out.append({"sha": c["sha"][:10], "at": c["at"], "task": ",".join(tc["tasks"]), "taskCommit": sha[:10],
@@ -838,6 +866,184 @@ def rework(events: list[dict], task_commits: int, window_days: int) -> dict:
                   commits=sorted(events, key=lambda e: e["at"]),
                   tasks=sorted(({"task": k, "lines": v} for k, v in per.items()), key=lambda x: (-x["lines"], x["task"])),
                   weeks=weeks([(e["at"], {"lines": e["lines"]}) for e in events], ("lines",)))
+
+
+# ---------------------------------------------------------------- escaped defects (git, history, ledger)
+
+def is_reviewed(c: dict, before: int, reviewed_tasks: dict[str, int | None]) -> str:
+    """How the records show commit `c` was reviewed before `before` (ms): "verified" when its `Verified:`
+    line names `review`, "ledger" when a task its `Task:` trailer names had every lens of its units
+    reviewed after it was built (`reviewed_tasks`: {task id: when, None while pending}) by then; ""."""
+    from .tasks import norm_id  # noqa: PLC0415 -- see `log`
+    v = c.get("verified")
+    if v and "review" in v.get("checks", []):
+        return "verified"
+    for t in c.get("tasks") or []:
+        at = reviewed_tasks.get(norm_id(t))
+        if at is not None and at <= before:
+            return "ledger"
+    return ""
+
+
+def escaped_fixes(root: Path, window_days: int, fix_tasks: set[str], reviewed_tasks: dict[str, int | None],
+                  since: int = 0, commits: list[dict] | None = None,
+                  fix_owns: dict[str, list[str]] | None = None) -> tuple[list[dict], int]:
+    """Fixes of reviewed lines (docs/proposals/harness-independence.md §3.12): (the events, the fixes
+    looked at). A fix is a commit (merges aside) with a `Fixes:` trailer, or whose `Task:` trailer names
+    a fix task (`fix_tasks`). Each line it changed or deleted (records aside, as for rework) is blamed;
+    a line written at most `window_days` before the fix by a commit the records show reviewed
+    (`is_reviewed`) escaped review. A batch commit naming fix tasks and other tasks is the fix only in
+    the files the fix tasks own (`fix_owns`: {task id: its `owns`}), not in the other tasks' edits
+    (assumed 2026-12-29, not confirmed; docs/assumptions/harness-independence.md#a19); a commit whose tasks
+    are all fix tasks, or none of them (a hand-written `Fixes:`), is blamed whole. One event per (fix,
+    commit escaped from): {kind: "fix", fix, subject, fixes, fixTask, escapedFrom, task, how, lens (None:
+    a commit's review names no lens), lines, at, afterDays}."""
+    from .tasks import norm_id, owned  # noqa: PLC0415 -- see `log`
+    commits = log(root) if commits is None else commits
+    by_sha = {c["sha"]: c for c in commits}
+    window = window_days * DAY_MS
+    out, looked = [], 0
+    for c in commits:
+        tids = [norm_id(t) for t in c["tasks"]]
+        fixers = [t for t in tids if t in fix_tasks]
+        if not (c.get("fixes") or fixers) or len(c["parents"]) != 1 or c["at"] < since:
+            continue
+        looked += 1
+        keep = None
+        if fixers and len(fixers) < len(tids):  # a batch mixing fix tasks and others: the fix tasks' files only
+            owns = [o for t in fixers for o in (fix_owns or {}).get(t, [])]
+            keep = partial(owned, owns=owns)
+        for sha, n in blame_counts(root, c, keep).items():
+            src = by_sha.get(sha)
+            if not src or not 0 <= c["at"] - src["at"] <= window:
+                continue
+            how = is_reviewed(src, c["at"], reviewed_tasks)
+            if how:
+                out.append({"kind": "fix", "fix": c["sha"][:10], "subject": c.get("subject", ""), "fixes": c.get("fixes") or [],
+                            "fixTask": ",".join(c["tasks"]), "escapedFrom": sha[:10], "task": ",".join(src["tasks"]),
+                            "how": how, "lens": None, "lines": n, "at": c["at"], "afterDays": days(c["at"] - src["at"])})
+    return out, looked
+
+
+def tree_exists(root: Path, tree: str) -> bool:
+    """Whether `tree` names a tree object of the repository at `root`."""
+    r = subprocess.run(["git", "cat-file", "-e", f"{tree}^{{tree}}"], cwd=root, capture_output=True)
+    return r.returncode == 0
+
+
+_NEW_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+
+
+def added_lines(root: Path, old: str, new: str, path: str) -> list[tuple[int, int]] | None:
+    """The line ranges of `path` in tree `new` that differ from tree `old` ([(first, count)]), or None
+    when `old` doesn't hold the file at all."""
+    if not _git(root, "ls-tree", "--full-tree", old, "--", path).strip():
+        return None
+    out = []
+    for line in _git(root, "diff", "-U0", "--no-renames", *PATCH, old, new, "--", path).split("\n"):
+        if m := _NEW_HUNK.match(line):
+            first, count = int(m.group(1)), 1 if m.group(2) is None else int(m.group(2))
+            if count:
+                out.append((first, count))
+    return out
+
+
+def escaped_findings(root: Path, history: list[dict], ledger: list[dict], trees: list[dict], window_days: int,
+                     since: int = 0, commits: list[dict] | None = None) -> tuple[list[dict], int, dict[str, int]]:
+    """Findings in code the same lens passed before (docs/proposals/harness-independence.md §3.12): (the
+    events, the findings the records could place, those they couldn't, by why). Looked at are the
+    confirmed defects (fixed, or rejected by the fixer; questions aside) raised on or after `since`. A
+    finding is placed when its first row names its file, its line and the tree it was raised on (`run`)
+    and that tree still exists; the pass is the latest real review of its (unit, lens) before it was
+    raised (a baseline or requeue isn't one), and its tree is the unit's row in trees.jsonl written with
+    it (the same `at`); when that pass wrote none (the unit wasn't fully current then, or its tree was
+    the last one recorded), the tree of the latest earlier pass of the lens that wrote one, while the
+    window and the days stay measured from the latest pass. It escaped when that tree held the line already (the line is not among those
+    changed from the passed tree to the one raised on) and the pass was at most `window_days` before.
+    A finding whose pair was never passed before, or passed on a tree without the line, is placed and
+    did not escape. Unplaced (`untold`): `noLine` (no file or line recorded), `noTree` (no tree recorded,
+    or gone), `noPassTree` (passed before, but no tree is known for any earlier pass). One event per
+    finding: {kind: "finding", fix (its title), unit, lens, file, line, status, escapedFrom (the commit
+    whose tree the lens passed, None when none has it), passedTree, passedAt, at, afterDays}. The line
+    is judged by position only: a finding about new code beside unchanged lines may point at an
+    unchanged one, and then counts."""
+    window = window_days * DAY_MS
+    commit_of = {c["tree"]: c["sha"] for c in (log(root) if commits is None else commits) if c.get("tree")}
+    first: dict[tuple, dict] = {}
+    for h in sorted(history, key=lambda r: r.get("at") or 0):
+        first.setdefault((h.get("unit"), h.get("file"), h.get("title")), h)
+    tree_at = {(t.get("unit"), t.get("at")): t.get("tree") for t in trees if t.get("tree")}
+    passes: dict[tuple, list[dict]] = {}
+    for r in ledger:
+        if not r.get("requeue") and not r.get("baseline") and isinstance(r.get("at"), int):
+            passes.setdefault((r.get("unit"), r.get("lens")), []).append(r)
+    out, told = [], 0
+    untold = {"noLine": 0, "noTree": 0, "noPassTree": 0}
+    for f in outcomes(history):
+        if category(f) not in ("fixed", "rejected") or review.is_question(f) or f["raisedAt"] < since:
+            continue
+        raised = first.get((f.get("unit"), f.get("file"), f.get("title"))) or f
+        line, path, tree = raised.get("line") or f.get("line"), f.get("file"), raised.get("run") or f.get("run")
+        if not path or not isinstance(line, int) or isinstance(line, bool) or line < 1:
+            untold["noLine"] += 1
+            continue
+        if not isinstance(tree, str) or not tree or not tree_exists(root, tree):
+            untold["noTree"] += 1
+            continue
+        earlier = sorted((r for r in passes.get((f.get("unit"), f.get("lens")), []) if r["at"] < f["raisedAt"]),
+                         key=lambda r: r["at"], reverse=True)
+        if not earlier:
+            told += 1
+            continue
+        old = next((tree_at[(f.get("unit"), r["at"])] for r in earlier
+                    if (f.get("unit"), r["at"]) in tree_at and tree_exists(root, tree_at[(f.get("unit"), r["at"])])), None)
+        if old is None:
+            untold["noPassTree"] += 1
+            continue
+        told += 1
+        row = earlier[0]  # the latest pass: the window and the days are from it, whichever tree it is compared on
+        if f["raisedAt"] - row["at"] > window:
+            continue
+        changed = added_lines(root, old, tree, path)
+        if changed is None or any(a <= line < a + n for a, n in changed):
+            continue
+        out.append({"kind": "finding", "fix": f.get("title"), "unit": f.get("unit"), "lens": f.get("lens"),
+                    "file": path, "line": line, "status": f.get("status"),
+                    "escapedFrom": commit_of[old][:10] if old in commit_of else None, "passedTree": old[:10],
+                    "passedAt": row["at"], "at": f["raisedAt"], "afterDays": days(f["raisedAt"] - row["at"])})
+    return out, told, untold
+
+
+def escaped(fix_events: list[dict], fixes: int, finding_events: list[dict], findings_placed: int,
+            untold: dict[str, int], window_days: int) -> dict:
+    """Escaped defects: fixes of reviewed lines and findings in code the same lens passed before, from
+    `escaped_fixes` and `escaped_findings`. Its data points are the fixes looked at and the findings
+    placed; `escaped` counts the same things, the fixes (however many commits each escaped from: `events`
+    keeps one per fix and commit) and the findings, so `share` (escaped over those, at most 1) needs
+    `minimum` of them."""
+    events = sorted(fix_events + finding_events, key=lambda e: (e["at"], e["kind"]))
+    n = fixes + findings_placed
+    first_of_fix: dict[str, dict] = {}
+    for e in sorted(fix_events, key=lambda e: e["at"]):
+        first_of_fix.setdefault(e["fix"], e)
+    counted = sorted(list(first_of_fix.values()) + finding_events, key=lambda e: (e["at"], e["kind"]))
+    from_fixes = len(first_of_fix)
+    by_lens: dict[str, int] = {}
+    for e in counted:
+        lens = e.get("lens") or "(no lens: a fix)"
+        by_lens[lens] = by_lens.get(lens, 0) + 1
+    unplaced = sum(untold.values())
+    none = ("no fix (a `Fixes:` trailer, or a fix task's commit) and no confirmed finding the records can place yet"
+            + (f"; {unplaced} findings they can't place (no line or tree recorded, or no tree for an earlier pass)"
+               if unplaced else ""))
+    return judged("escaped", n, none, days=window_days, fixes=fixes, findings=findings_placed,
+                  untold=unplaced, untoldWhy=dict(untold), escaped=len(counted), fromFixes=from_fixes,
+                  fromFindings=len(finding_events),
+                  share=ratio(len(counted), n, n >= MINIMUM["escaped"]),
+                  lenses=sorted(({"lens": k, "escaped": v} for k, v in by_lens.items()), key=lambda r: (-r["escaped"], r["lens"])),
+                  events=events,
+                  weeks=weeks([(e["at"], {"fixes" if e["kind"] == "fix" else "findings": 1}) for e in counted],
+                              ("fixes", "findings")))
 
 
 # ---------------------------------------------------------------- reading the records
@@ -919,6 +1125,20 @@ def coverage_pairs() -> list[dict]:
              "last": last.get((u["id"], l))} for u in review.UNITS["units"] for l in u["lenses"]]
 
 
+def escaped_signal(root: Path, commits: list[dict], history: list[dict], ledger: list[dict], all_tasks: list,
+                   task_rows: list[dict], lenses_of: dict[str, list[str]], window: int, since: int = 0) -> dict:
+    """The `escaped` signal from this repository's records: the fix tasks (`trace.fix_of`), when each
+    built task was reviewed (`reviewed_at`), and the trees units were reviewed at."""
+    from .trace import fix_of  # noqa: PLC0415 -- see `log`
+    views: dict[str, list[dict]] = {}
+    fix_owns = {t.id: list(t.owns) for t in all_tasks if fix_of(t, views)[0]}
+    fix_tasks = set(fix_owns)
+    reviewed_tasks = {r["id"]: reviewed_at(r["built"], r["units"] or [], lenses_of, ledger) for r in task_rows if r["built"]}
+    fixes, looked = escaped_fixes(root, window, fix_tasks, reviewed_tasks, since, commits, fix_owns)
+    found, placed, untold = escaped_findings(root, history, ledger, review.read_jsonl(review.TREES), window, since, commits)
+    return escaped(fixes, looked, found, placed, untold, window)
+
+
 def retro(since: str | None = None, now: int | None = None) -> dict:
     """Every signal, from this repository's records."""
     root = review.ROOT
@@ -953,6 +1173,7 @@ def retro(since: str | None = None, now: int | None = None) -> dict:
         "gates": gate_time(gates, since_ms),
         "quality": quality(gates, task_rows, history, reworked, since_ms),
         "verified": verified(commits, since_ms),
+        "escaped": escaped_signal(root, commits, history, ledger, all_tasks, task_rows, lenses_of, window, since_ms),
     }
     return {"version": VERSION, "generated": now, "since": since, "reworkDays": window, "signals": signals}
 
@@ -1113,7 +1334,27 @@ def _section(name: str, sig: dict, data: dict) -> list[str]:
         if sig["reasons"]:
             lines += ["", "Why nothing ran: " + "; ".join(f"{r['reason']} ({r['count']})" for r in sig["reasons"][:10]) + "."]
         return lines + ["", f"Verified per week: {_trend(sig['weeks'], 'verified')}."]
+    if name == "escaped":
+        return escaped_lines(sig)
     return []
+
+
+def escaped_lines(sig: dict) -> list[str]:
+    """The `escaped` signal in Markdown: the counts, what the records can't place, and each event."""
+    why = sig.get("untoldWhy") or {}
+    lines = [f"Window: {sig['days']} days. Fixes looked at: {sig['fixes']}; confirmed findings placed: {sig['findings']}. "
+             f"Escaped: {sig['escaped']} ({sig['fromFixes']} fixes of reviewed lines, {sig['fromFindings']} findings in code "
+             f"the same lens passed before). Share: {_fmt(sig['share'])}."]
+    if sig["untold"]:
+        lines.append(f"The records can't place {sig['untold']} findings: {why.get('noLine', 0)} without a file and line, "
+                     f"{why.get('noTree', 0)} without the tree they were raised on, {why.get('noPassTree', 0)} with no tree "
+                     "known for the lens's earlier pass.")
+    if sig["events"]:
+        rows = [[e["kind"], e["fix"] if e["kind"] == "finding" else f"{e['fix']} {e.get('subject') or ''}".strip(),
+                 e["escapedFrom"] or f"tree {e.get('passedTree')}", e.get("lens") or "–", e["afterDays"]]
+                for e in sig["events"][-20:]]
+        lines += [""] + _table(["Kind", "Fix", "Escaped from", "Lens", "Days between"], rows)
+    return lines
 
 
 def main(argv: list[str] | None = None) -> int:

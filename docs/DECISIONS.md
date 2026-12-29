@@ -10,6 +10,8 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 |---|---|---|---|---|---|
 | 2026-12-29 | [The next release is 0.9.0, with no intermediate releases](decisions/2026-12-29-the-next-release-is-0-9-0-with-no-intermediate-releases.md) | product | people (maintainer) | method |  |
 | 2026-12-29 | [The maintainer confirms the accept-to-build assumptions as built](decisions/2026-12-29-the-maintainer-confirms-the-accept-to-build-assumptions-as-b.md) | product | people (Wille Faler) | method |  |
+| 2026-12-29 | [Escaped defects are read from blame and the review trees, never stored](decisions/2026-12-29-escaped-defects-are-read-from-blame-and-the-review-trees-nev.md) | technical | agent | method |  |
+| 2026-12-29 | [A diff review's skips are only changed files whose changes weren't all read](decisions/2026-12-29-a-diff-review-s-skips-are-only-changed-files-whose-changes-w.md) | product | people (maintainer) | review |  |
 | 2026-12-28 | [The record step is left out of the recorded steps](decisions/2026-12-28-the-record-step-is-left-out-of-the-recorded-steps.md) | product | people (maintainer) | build review |  |
 | 2026-12-28 | [The prompt command's roles are agent nouns](decisions/2026-12-28-the-prompt-command-s-roles-are-agent-nouns.md) | product | people (maintainer) | build review |  |
 | 2026-12-28 | [The per-step figures go inside the cost signal of retro --json](decisions/2026-12-28-the-per-step-figures-go-inside-the-cost-signal-of-retro-json.md) | product | people (maintainer) | review |  |

@@ -16,12 +16,47 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Yes, and it wins over the lens's own `when`
   - [x] Other: neither; lenses become project-owned config generated from the plugin's starter templates, with no overrides. Commit task 03 as built; a separate proposal (after phase 1) replaces `overrides.rules`, with provenance and an upgrade diff, profile changes suggesting lenses, and a migration from today's config
 
-- [x] **A13. In a diff review, what counts as a skipped file?** — built (task harness-independence/01 · plugins/discipline/src/discipline/prompt.py reviewer_prompt (step 3 and the skipped line))
-  The reviewer prompt said to review the changes, then to list any unit file not read in full. Reviewers of large changed files read only the diff and listed them, so the units stayed unmarked and the batch commit failed (build loop run 2026-12-28). The spec only says a changed unit is reviewed as a diff.
-  - [x] A changed file whose changes weren't all read; unchanged parts of changed files aren't skips _(recommended, built)_
-  - [ ] Any changed file not read in full (diff reviews of large files then read them whole)
-  - [ ] Nothing in a diff review counts as skipped
+- [ ] **A14. Which tasks count as fix tasks, and what does their `Fixes:` line name?** — built (task harness-independence/04 · plugins/discipline/src/discipline/trace.py fix_of; docs/SPEC.md §6.1 (#a14))
+  The brief says to count tasks built from an answer that asks for a change. A blocking question's task builds something new rather than fixing anything, so it isn't counted.
+  - [x] A task with `fixes:` in its front matter (those values), or one built from an answered assumption or review question (`from:`) whose settled line says "changed from what was built". The line names the task that built the guess, and is left out when the checklist names no task. _(recommended, built)_
+  - [ ] Every task with `from:`, including answers to blocking questions where nothing was built
+  - [ ] Only tasks with an explicit `fixes:` field
   - [ ] Other:
+
+- [ ] **A15. What window limits escaped defects?** — built (task harness-independence/04 · plugins/discipline/src/discipline/signals.py escaped_fixes / escaped_findings; docs/SPEC.md §6.1 (#a15))
+  The brief asks that a fix of lines from outside the window not count, but names no window. Defects found later than two weeks after the work are missed with the default.
+  - [x] The rework window, `retro.reworkDays` (14 days by default), for both kinds of event _(recommended, built)_
+  - [ ] A setting of its own (e.g. `retro.escapedDays`) with a longer default such as 90 days
+  - [ ] No window at all
+  - [ ] Other:
+
+- [ ] **A16. How is a finding placed in code the lens passed before?** — built (task harness-independence/04 · plugins/discipline/src/discipline/signals.py escaped_findings; docs/SPEC.md §6.1 (#a16))
+  The records hold the finding's file, line and tree, and a tree per fully reviewed unit. A finding about new code that points at an unchanged line counts.
+  - [x] By line position: the latest real pass of the same unit and lens before the finding, whose tree is the trees.jsonl row written at the same time, must hold the line. That means the line is not among those changed between that tree and the tree the finding was raised on. Confirmed defects only (fixed, or rejected by the fixer). _(recommended, built)_
+  - [ ] By the line's text appearing anywhere in that file in the passed tree
+  - [ ] Any earlier pass of the unit, whatever lens
+  - [ ] Other:
+
+- [ ] **A17. When does a `Fixes:` value count as a task id?** — built (task harness-independence/04 · plugins/discipline/src/discipline/trace.py resolve_fix; docs/SPEC.md §6.1 (#a17))
+  Tasks can be dropped or moved later. A commit counts only when it resolves in the repository.
+  - [x] When it has the form `<proposal>/<NN>`, whether or not the task file still exists _(recommended, built)_
+  - [ ] Only when a task file with that id exists, otherwise unresolved
+  - [ ] Other:
+
+- [ ] **A18. Does a fix that only adds lines count against the commit its `Fixes:` names?** — built (task harness-independence/04 · plugins/discipline/src/discipline/signals.py escaped_fixes; docs/SPEC.md §6.1 (#a18))
+  The brief defines the event by blame. A fix that adds a missing check changes no old lines.
+  - [x] No: only lines the fix changes or deletes are blamed, so a fix that only adds lines counts against nothing _(recommended, built)_
+  - [ ] Yes: a named commit that was reviewed counts even when no changed line blames to it
+  - [ ] Other:
+
+- [ ] **A19. A batch commit with one fix task counts as a fix for every line the other tasks in the batch changed** — built (plugins/discipline/src/discipline/signals.py:895)
+  Review (behaviour): `build commit` writes one commit per batch (build.batch is 3 here), with a `Task:` line per task and a `Fixes:` line for each fix task (build.py `message`). In `escaped_fixes`, `is_fix` is true for the whole commit if any of its tasks is a fix task or any `Fixes:` is present. Every changed or deleted line in the commit is then blamed, including lines rewritten by the non-fix tasks. In the build loop, task commits usually carry `Verified: ..., review`, and later tasks of a proposal often edit the files earlier tasks wrote. So a batch [fix task, feature task, feature task] reports the feature tasks' ordinary edits of reviewed code within 14 days as escaped defects. SPEC §6.1 says 'a commit ... whose Task: trailer names a fix task' and does not say what happens to batches.
+  - [x] Blame only the files matching the fix tasks' `paths` when a commit names tasks that are not fix tasks (a commit with a hand-written `Fixes:` and no Task: stays whole). Record it as an assumption and in SPEC §6.1. _(recommended, built)_
+  - [ ] Current: the whole batch commit counts as the fix
+  - [ ] Blame only the files matching the fix tasks' `paths` in a batch commit that also names non-fix tasks
+  - [ ] Skip batch commits that mix fix and non-fix tasks (counted apart as untold)
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/src/discipline/signals.py", "lens": "behaviour", "title": "A batch commit with one fix task counts as a fix for every line the other tasks in the batch changed", "unit": "feedback"} -->
 
 ## Settled
 
@@ -36,3 +71,4 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
 - A9. What reasons does `discipline lenses show` print for lenses decided by the project's own rules? → Custom lens off by its `when`: `custom: <why> (its rule does not hold)`. Built-in lens under `overrides.rules`: `project rule: <why>`, and when off the same text plus ` (its rule does not hold)` (maintainer, 2026-12-28) → docs/decisions/2026-12-28-lenses-show-gives-a-project-rule-s-why-with-does-not-hold-wh.md (task harness-independence/03)
 - A11. Does every built-in lens use one shape (`cases`), or a simple `when`/`on`/`off` shape plus a separate first-match form for localisation? → One shape, `cases: [{when, on, why}]`, where the first rule that holds decides and the last is `always` (maintainer, 2026-12-28) → docs/decisions/2026-12-28-the-built-in-lens-rules-take-one-shape-cases.md (task harness-independence/03)
 - A12. How does a Claude Code workflow time its agent steps, when its runtime gives a script no clock? → Leave them untimed: started is the run's start, seconds null (unknown, never estimated) until the phase 2 runner times its own nodes (maintainer, 2026-12-28) → docs/decisions/2026-12-28-agent-steps-in-claude-code-workflows-stay-untimed-until-the-.md (task harness-independence/02)
+- A13. In a diff review, what counts as a skipped file? → A changed file whose changes weren't all read; unchanged parts of changed files aren't skips (maintainer, 2026-12-29) → docs/decisions/2026-12-29-a-diff-review-s-skips-are-only-changed-files-whose-changes-w.md (task harness-independence/01)
