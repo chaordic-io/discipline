@@ -8,7 +8,23 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
+| 2026-12-29 | [The next release is 0.9.0, with no intermediate releases](decisions/2026-12-29-the-next-release-is-0-9-0-with-no-intermediate-releases.md) | product | people (maintainer) | method |  |
+| 2026-12-29 | [The maintainer confirms the accept-to-build assumptions as built](decisions/2026-12-29-the-maintainer-confirms-the-accept-to-build-assumptions-as-b.md) | product | people (Wille Faler) | method |  |
+| 2026-12-28 | [The record step is left out of the recorded steps](decisions/2026-12-28-the-record-step-is-left-out-of-the-recorded-steps.md) | product | people (maintainer) | build review |  |
+| 2026-12-28 | [The prompt command's roles are agent nouns](decisions/2026-12-28-the-prompt-command-s-roles-are-agent-nouns.md) | product | people (maintainer) | build review |  |
+| 2026-12-28 | [The per-step figures go inside the cost signal of retro --json](decisions/2026-12-28-the-per-step-figures-go-inside-the-cost-signal-of-retro-json.md) | product | people (maintainer) | review |  |
+| 2026-12-28 | [The loops' agents get their prompts from discipline prompt](decisions/2026-12-28-the-loops-agents-get-their-prompts-from-discipline-prompt.md) | technical | agent | build, review |  |
+| 2026-12-28 | [The lens rules are a small JSON rule language in a registry](decisions/2026-12-28-the-lens-rules-are-a-small-json-rule-language-in-a-registry.md) | technical | agent | review |  |
+| 2026-12-28 | [The built-in lens rules take one shape, cases](decisions/2026-12-28-the-built-in-lens-rules-take-one-shape-cases.md) | product | people (maintainer) | review |  |
+| 2026-12-28 | [The builder's brief is read when the agent starts](decisions/2026-12-28-the-builder-s-brief-is-read-when-the-agent-starts.md) | product | people (maintainer) | build |  |
+| 2026-12-28 | [Read-only agents get their inputs from an input-writer step](decisions/2026-12-28-read-only-agents-get-their-inputs-from-an-input-writer-step.md) | product | people (maintainer) | review |  |
+| 2026-12-28 | [overrides.rules replaces a built-in lens's rule](decisions/2026-12-28-overrides-rules-replaces-a-built-in-lens-s-rule.md) | product | people (maintainer) | review |  |
+| 2026-12-28 | [lenses show gives a project rule's why, with 'does not hold' when off](decisions/2026-12-28-lenses-show-gives-a-project-rule-s-why-with-does-not-hold-wh.md) | product | people (maintainer) | review |  |
+| 2026-12-28 | [Each agent returns the hash of its own prompt](decisions/2026-12-28-each-agent-returns-the-hash-of-its-own-prompt.md) | product | people (maintainer) | build review |  |
 | 2026-12-28 | [discipline orchestrates any agent CLI and builds no harness](decisions/2026-12-28-discipline-orchestrates-any-agent-cli-and-builds-no-harness.md) | product | together (maintainer) | build, review |  |
+| 2026-12-28 | [Bookkeeping steps get the role command in the step log](decisions/2026-12-28-bookkeeping-steps-get-the-role-command-in-the-step-log.md) | product | people (maintainer) | build review |  |
+| 2026-12-28 | [Agent steps in Claude Code workflows stay untimed until the phase 2 runner](decisions/2026-12-28-agent-steps-in-claude-code-workflows-stay-untimed-until-the-.md) | product | people (maintainer) | build review |  |
+| 2026-12-28 | [Agent steps get their own lines in the runs log](decisions/2026-12-28-agent-steps-get-their-own-lines-in-the-runs-log.md) | technical | agent | build, review |  |
 | 2026-12-17 | [This repository's affected gate chooses tests from the import graph](decisions/2026-12-17-this-repository-s-affected-gate-chooses-tests-from-the-impor.md) | technical | together (maintainer) | gate |  |
 | 2026-12-16 | [The loop's slicing is confined and ended by prepare and integrate with --slice; a refused slicing leaves drafts](decisions/2026-12-16-the-loop-s-slicing-is-confined-and-ended-by-prepare-and-inte.md) | technical | agent | build |  |
 | 2026-12-16 | [Returning a proposal: a section before Built, refused once it has tasks, reason is the check and the first gap](decisions/2026-12-16-returning-a-proposal-a-section-before-built-refused-once-it-.md) | technical | agent | build, method |  |

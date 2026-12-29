@@ -1,13 +1,19 @@
 ---
 title: 'The lens registry: the built-in lenses'' rules as data, extendable by the project'
 proposal: docs/proposals/harness-independence.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/lenses.py, plugins/discipline/src/discipline/lenses.json, plugins/discipline/tests/test_lenses.py, plugins/discipline/skills/, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
 depends-on: []               # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [§6]                   # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_lenses.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-28T15:11:16.069Z'
+base: 1d33b0272d5fe2c4c8b0781383f3616e6303421c
+built: '2026-12-28T15:23:29.446Z'
+built-tree: 6e47dfe7b421b1e3541ba4e87ff51afef707467f
+units: [method, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -62,3 +68,17 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- The registry is `plugins/discipline/src/discipline/lenses.json`. `pyproject.toml`'s hatch wheel target
+  packages `src/discipline` whole (`packages = ["src/discipline"]`), which includes non-Python files, so the
+  wheel carries it without a change; `tests/test_lenses.py` pins that it sits in the package and that line.
+- Format and rule language: decision
+  docs/decisions/2026-12-28-the-lens-rules-are-a-small-json-rule-language-in-a-registry.md; spec §6.7.
+- The project's override of a built-in rule is `overrides.rules` (so it is one of the profile's lens
+  settings §6.3 already reads from before a change, without touching `review.py`) (assumed, reported to the
+  workflow).
+- Reasons: a custom lens off by its `when`: `custom: <why> (its rule does not hold)`; a project rule:
+  `project rule: <why>`, off with the same suffix (assumed, reported to the workflow).
+- `overrides.rules` takes built-in lenses only (assumed, reported to the workflow).
+- `lenses.CORE` and `lenses.UI_KINDS` are gone (nothing outside the module used them); `CATALOGUE` and
+  `SECOND_OPINION` are derived from the registry, unchanged.

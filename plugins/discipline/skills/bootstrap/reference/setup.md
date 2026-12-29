@@ -18,9 +18,15 @@ Read from /discipline:bootstrap when a step needs it.
 | ai | `discipline:ai-reviewer` | the profile's `ai` lists a mode (`rag`, `assistive`, `agentic`) |
 | localisation | `discipline:localisation-reviewer` | the product has a user interface and more than one language |
 
-`discipline lenses` applies these rules to `.agents/profile.json`. The profile's `overrides`
-turn a lens on or off by hand, with the reason written next to it (for example, localisation ahead of
-a launch in a second market, or no duplication lens for a generated SDK).
+`discipline lenses` applies these rules to `.agents/profile.json`; they are data, the plugin's lens
+registry (`lenses.json` in the CLI's package). The profile's `overrides` turn a lens on or off by hand,
+with the reason written next to it (for example, localisation ahead of a launch in a second market, or
+no duplication lens for a generated SDK), and win over every rule. Where a built-in lens should follow
+another rule for good, `overrides.rules` replaces its rule: `{"performance": {"when": {"intersects":
+["kinds", ["web-app"]]}, "why": "every page load counts"}}`. A rule is `"always"`, `{"nonEmpty": F}`,
+`{"notEqual": [F, VALUE]}`, `{"intersects": [F, SET]}` (a list, or `ui-kinds`), `{"countAbove": [F, N]}`
+or `{"allOf": [RULE, ...]}`, over the profile's `kinds`, `interfaces`, `languages`, `ai` and
+`performance`; `discipline lenses show` refuses a malformed one, naming the lens.
 
 **A lens of the project's own.** Where a project has a concern none of the lenses covers (a
 regulation such as GDPR, accessibility for a public-sector product, a house standard),
@@ -30,7 +36,8 @@ elsewhere), declares it in the profile's `customLenses`, and adds its section to
 `.agents/review-context.md`. Write the checklist like the plugin's: read-only, numbered items concrete
 enough that a finding names a file and line, and what belongs to other lenses. `--second-opinion` gives
 its refuted critical/high findings a second verifier, as security and supply-chain have. A custom lens is
-on while it is declared, and `overrides.remove` turns it off. Changing a checklist does not re-queue
+on while it is declared, or, with a `when` rule in its entry (for example `{"countAbove": ["languages",
+1]}`), while that rule holds; `overrides.remove` turns it off. Changing a checklist does not re-queue
 earlier reviews; when its rules really change, `discipline review requeue --lens <name> --reason <why>`
 makes every unit's pair due again, in full. `discipline lenses apply` writes the result into `.claude/review/units.json`,
 and `discipline check` fails while the two disagree, so the gate catches a profile change that was never

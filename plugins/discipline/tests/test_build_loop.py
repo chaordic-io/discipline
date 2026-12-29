@@ -2,11 +2,45 @@
 verifies, lists, reviews and commits, and where it stops."""
 import json
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1]
 SCRIPT = str(PLUGIN / "workflows" / "build-loop.js")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_prompt import command_of, follow  # noqa: E402
+from test_tasks import PROPOSAL, TaskRepo  # noqa: E402
+
+
+class LoopRepo(TaskRepo):
+    """The fixtures' tasks (`task`) and a plan's settings as a repository. The agents' prompts are built from
+    it by `discipline prompt` (task harness-independence/01 moved them out of build-loop.js), so the
+    assertions on their text follow it there (tests/test_prompt.py `follow`)."""
+
+    TASKS = ("invoicing/01", "invoicing/02", "payments/01", "payments/02", "pages/01")
+
+    def __init__(self, settings: dict) -> None:
+        super().__init__()
+        for name in ("payments", "pages"):
+            self.write(f"docs/proposals/{name}.md", PROPOSAL.format(status="accepted").replace("Invoicing", name.title()))
+        for tid in self.TASKS:
+            name, n = tid.split("/")
+            path = self.ok("tasks", "new", f"Title of {tid}", "--proposal", name, "--owns", f"src/{n}/").strip()
+            self.write(path, (self.root / path).read_text() + f"\nBuild {tid}.\n")
+        project = json.loads((self.root / ".claude/review/project.json").read_text())
+        project.update({k: settings[k] for k in ("gate", "affectedGate", "smoke", "fixGate", "targetedChecks") if k in settings})
+        self.write(".claude/review/project.json", json.dumps(project))
+
+
+def rendered(out: dict, label: str, settings: dict | None = None) -> str:
+    """The prompt the agent of step `label` acts on: its `discipline prompt` command, in a repository with the
+    fixtures' tasks and `settings` (a plan's; `plan`'s by default)."""
+    repo = LoopRepo(settings if settings is not None else plan([])["settings"])
+    try:
+        return follow(out["prompts"], label, repo)
+    finally:
+        repo.close()
 
 
 def task(tid: str, units=("billing",)) -> dict:
@@ -55,7 +89,10 @@ class BuildLoopTest(unittest.TestCase):
         self.assertEqual((r["built"], r["committed"], r["assumptions"], r["stopped"]),
                          (["invoicing/01"], ["invoicing/01"], 1, "nothing left to build"))
         self.assertEqual(out["types"]["build:invoicing/01"], "discipline:builder")
-        brief = out["prompts"]["build:invoicing/01"]
+        # The builder runs `discipline prompt builder` first and follows what it prints (task harness-independence/01):
+        # its brief, its paths and its fast gate are in that.
+        self.assertEqual(command_of(out["prompts"]["build:invoicing/01"]), ["builder", "invoicing/01"])
+        brief = rendered(out, "build:invoicing/01")
         self.assertIn("Build invoicing/01.", brief)
         self.assertIn("It owns: src/01/", brief)
         self.assertIn("make lint", brief)
@@ -120,18 +157,113 @@ class BuildLoopTest(unittest.TestCase):
         self.assertEqual(run["flakes"], [{"step": "commit:1"}])  # a step whose agent returned nothing
         prompt = out["prompts"]["record"]
         self.assertIn("discipline build record .claude/build/run.json && rm .claude/build/run.json", prompt)
-        self.assertEqual(json.loads(prompt.rsplit("\n", 1)[1]), run)
+        # The record gets the run and its agent steps (docs/SPEC.md §6.1, task harness-independence/02).
+        self.assertEqual(json.loads(prompt.rsplit("\n", 1)[1]), {**run, "steps": out["result"]["steps"]})
         # A run that stops at once is logged too, without a start when no plan came back.
         out = self.run_loop({})
         self.assertEqual(out["result"]["run"], {"started": None, "agents": 2, "tasks": [], "repairs": 0, "flakes": [{"step": "plan:1"}]})
         self.assertIn("build record", out["prompts"]["record"])
+
+    def test_every_agent_step_is_recorded_with_its_role_model_hash_inputs_and_result(self):
+        """Task harness-independence/02 (docs/SPEC.md §6.1): one step per spawned agent, the record step aside,
+        with what it was given, what ran it, what it returned and how long it took; tokens and cost unknown."""
+        digest = "ab" * 32
+        fail = {"ok": False, "output": "code changed without a test"}
+        out = self.run_loop(self.happy(**{"plan:1": {**plan([task("invoicing/01")]), "now": 1765211000123},
+                                          "build:invoicing/01": {**BUILT, "promptHash": f'"hash": "{digest}"'},
+                                          "built:invoicing/01": fail, "resume:invoicing/01": OK,
+                                          "repair:invoicing/01": {**BUILT, "finished": False, "promptHash": "not one"},
+                                          "release:invoicing/01": None}))
+        steps, run = out["result"]["steps"], out["result"]["run"]
+        self.assertEqual(sorted(s["label"] for s in steps), sorted(p for p in out["prompts"] if p != "record"))
+        self.assertEqual(len(steps), run["agents"] - 1)  # the record step writes the others
+        by = {s["label"]: s for s in steps}
+        self.assertEqual({k: by["build:invoicing/01"][k] for k in ("role", "model", "promptHash", "inputs", "result")},
+                         {"role": "builder", "model": "default", "promptHash": digest, "inputs": {"task": "invoicing/01"},
+                          "result": "finished"})
+        repair = by["repair:invoicing/01"]
+        self.assertEqual((repair["role"], repair["result"], repair["promptHash"]), ("repairer", "unfinished", None))
+        self.assertEqual(repair["inputs"], {"task": "invoicing/01", "input": ".claude/build/prompts/repair-invoicing-01.json"})
+        self.assertEqual({k: by["plan:1"][k] for k in ("role", "promptHash", "inputs", "result")},
+                         {"role": "command", "promptHash": None, "inputs": {}, "result": "ok"})
+        self.assertEqual(by["built:invoicing/01"]["result"], "not-ok")
+        # A step whose agent returned nothing is `failed`, and still a flake.
+        self.assertEqual((by["release:invoicing/01"]["role"], by["release:invoicing/01"]["result"]), ("command", "failed"))
+        self.assertEqual(run["flakes"], [{"step": "release:invoicing/01"}])
+        for s in steps:
+            self.assertEqual((s["tokens"], s["cost"], s["billing"]), (None, None, "unknown"), s["label"])
+            # The workflow runtime gives a script no clock (Date throws there, and in tests/run_workflow.js), so
+            # the workflow leaves times to the CLI: the run's start, and seconds unknown (docs/SPEC.md §6.1,
+            # docs/assumptions/harness-independence.md; this replaced a Date.now() timing that crashed the loop).
+            self.assertEqual((s["started"], s["seconds"]), (None, None), s["label"])
+        # What the workflow sends, the real record command takes: each step a line of its own (round trip).
+        repo = LoopRepo(plan([])["settings"])
+        try:
+            repo.write(".claude/build/run.json", out["prompts"]["record"].rsplit("\n", 1)[1])
+            logged = json.loads(repo.ok("build", "record", ".claude/build/run.json"))
+            self.assertEqual((logged["logged"], logged["stepsLogged"]), (True, len(steps)))
+            lines = [json.loads(x) for x in (repo.root / ".claude/review/runs.jsonl").read_text().splitlines()]
+            self.assertEqual([x["label"] for x in lines if x.get("kind") == "step"], [s["label"] for s in steps])
+            self.assertEqual({x["run"] for x in lines}, {logged["run"]})
+        finally:
+            repo.close()
+
+    def test_the_hash_an_agent_is_told_to_return_is_its_prompt_s(self):
+        """The command the builder is given for `promptHash` prints the `hash` of `discipline prompt --json`, the
+        SHA-256 of the very prompt it follows, and nothing of the prompt itself."""
+        import hashlib
+        import re
+        import shlex
+        from test_team import DISCIPLINE, clean_env
+        out = self.run_loop(self.happy())
+        text = out["prompts"]["build:invoicing/01"]
+        command = re.search(r"`(discipline prompt [^`]+ --json \| grep -o '[^']+')`", text).group(1)
+        repo = LoopRepo(plan([])["settings"])
+        try:
+            plain = follow(out["prompts"], "build:invoicing/01", repo)
+            shell = subprocess.run(shlex.quote(DISCIPLINE) + command[len("discipline"):], shell=True, cwd=repo.root,
+                                   capture_output=True, text=True, env=clean_env())
+            self.assertEqual(shell.returncode, 0, shell.stderr)
+            self.assertEqual(shell.stdout.strip(), f'"hash": "{hashlib.sha256(plain.rstrip(chr(10)).encode()).hexdigest()}"')
+        finally:
+            repo.close()
+
+    def test_the_hash_is_taken_before_the_builder_changes_the_task_file_its_brief_holds(self):
+        """Review finding review-loop#1 (docs/decisions/2026-12-28-each-agent-returns-the-hash-of-its-own-prompt.md):
+        the builder's brief holds its task file, which it then edits (its Built section), so the prompt tells it
+        to take the hash right after reading the brief, before changing any file. Followed in that order, the
+        hash is the prompt's it was given; taken after the edit, it is not."""
+        import hashlib
+        import re
+        import shlex
+        from test_team import DISCIPLINE, clean_env
+        out = self.run_loop(self.happy())
+        text = out["prompts"]["build:invoicing/01"]
+        m = re.search(r"Right after you read the brief, before you change any file, run `(discipline prompt [^`]+ --json \| grep -o '[^']+')`", text)
+        self.assertIsNotNone(m, text)
+        command = shlex.quote(DISCIPLINE) + m.group(1)[len("discipline"):]
+        repo = LoopRepo(plan([])["settings"])
+        try:
+            plain = follow(out["prompts"], "build:invoicing/01", repo)
+            given = f'"hash": "{hashlib.sha256(plain.rstrip(chr(10)).encode()).hexdigest()}"'
+            hashed = lambda: subprocess.run(command, shell=True, cwd=repo.root, capture_output=True, text=True, env=clean_env()).stdout.strip()
+            self.assertEqual(hashed(), given)  # taken when the brief is read
+            task = next((repo.root / "docs/tasks/invoicing").glob("01-*.md"))
+            task.write_text(task.read_text() + "\n## Built\n\nThe numbers.\n")
+            self.assertNotEqual(hashed(), given)  # taken after the work: a prompt nobody was given
+        finally:
+            repo.close()
 
     def test_a_failed_verification_gets_one_repair(self):
         fail = {"ok": False, "output": "code changed without a test"}
         out = self.run_loop(self.happy(**{"built:invoicing/01": fail, "resume:invoicing/01": OK, "repair:invoicing/01": BUILT,
                                           "built-again:invoicing/01": OK}))
         self.assertEqual(out["result"]["built"], ["invoicing/01"])
-        self.assertIn("code changed without a test", out["prompts"]["repair:invoicing/01"])
+        # What failed reaches the repairer's prompt through the file the resume step writes (harness-independence/01).
+        self.assertEqual(command_of(out["prompts"]["repair:invoicing/01"]),
+                         ["repairer", "invoicing/01", "--input", ".claude/build/prompts/repair-invoicing-01.json"])
+        self.assertEqual(json.loads(out["prompts"]["resume:invoicing/01"].rsplit("\n", 1)[1]), {"fixing": "code changed without a test"})
+        self.assertIn("code changed without a test", rendered(out, "repair:invoicing/01"))
         self.assertEqual(out["types"]["repair:invoicing/01"], "discipline:builder")
         # integrate removed the task file: the repair is confined to the task again, and it is cleared after
         self.assertIn("discipline build prepare invoicing/01 --resume`", out["prompts"]["resume:invoicing/01"])
@@ -148,7 +280,7 @@ class BuildLoopTest(unittest.TestCase):
         out = self.run_loop(self.happy(**{"build:invoicing/01": unfinished, "resume:invoicing/01": OK,
                                           "repair:invoicing/01": BUILT, "built-again:invoicing/01": OK}))
         self.assertNotIn("built:invoicing/01", out["prompts"])  # not verified as if it were finished
-        self.assertIn("the export endpoint is not written", out["prompts"]["repair:invoicing/01"])
+        self.assertIn("the export endpoint is not written", rendered(out, "repair:invoicing/01"))
         r = out["result"]
         self.assertEqual((r["built"], r["committed"]), (["invoicing/01"], ["invoicing/01"]))
         self.assertEqual(r["problems"], [{"id": "invoicing/01", "finished": False, "problems": ["the export endpoint is not written"]}])
@@ -229,9 +361,25 @@ class BuildLoopTest(unittest.TestCase):
         out = self.run_loop(responses, {"concurrency": 2})
         self.assertIn("--max 2", out["prompts"]["plan:1"])
         self.assertIn("prepare invoicing/02 --worktree", out["prompts"]["prepare:invoicing/02"])
-        self.assertIn("cd there first", out["prompts"]["build:invoicing/02"])
+        self.assertEqual(command_of(out["prompts"]["build:invoicing/02"]),
+                         ["builder", "invoicing/02", "--where", "/repo/.claude/build/worktrees/invoicing/02"])
+        self.assertIn("Work in /repo/.claude/build/worktrees/invoicing/02 (a", rendered(out, "build:invoicing/02"))
+        self.assertIn("cd there first", rendered(out, "build:invoicing/02"))
         self.assertEqual(out["calls"][0]["args"], {"units": ["billing", "pages"]})
         self.assertIn("build commit invoicing/01 invoicing/02", out["prompts"]["commit:1"])
+
+    def test_a_worktree_path_reaches_the_builders_prompt_command_as_one_shell_word(self):
+        """Task harness-independence/01: the builder's command carries the worktree as `--where`, quoted when it
+        needs it (a repository path with a space, or a quote)."""
+        two = [task("invoicing/01"), task("invoicing/02", ("pages",))]
+        responses = {"plan:1": plan(two), "plan:2": plan([]), "commit:1": OK}
+        where = {"invoicing/01": "/home/a b/repo/.claude/build/worktrees/invoicing/01", "invoicing/02": "/home/o'neil/w"}
+        for t in where:
+            responses.update({f"prepare:{t}": {"ok": True, "path": where[t]}, f"build:{t}": BUILT, f"integrate:{t}": OK, f"built:{t}": OK})
+        out = self.run_loop(responses, {"concurrency": 2})
+        for t, path in where.items():
+            self.assertEqual(command_of(out["prompts"][f"build:{t}"]), ["builder", t, "--where", path])
+        self.assertIn(f"Work in {where['invoicing/02']} (a", rendered(out, "build:invoicing/02"))
 
     def test_a_failed_builder_beside_a_good_one_still_lets_the_good_one_through(self):
         two = [task("invoicing/01"), task("invoicing/02", ("pages",))]
@@ -274,9 +422,11 @@ class BuildLoopTest(unittest.TestCase):
 
     # ---------------------------------------------------------------- batches (docs/proposals/gate-speed.md §3.4)
 
+    BATCHED = {**plan([])["settings"], "affectedGate": "go test {files}"}
+
     def batched(self, selected, limits=None, open_=(), lines=0, close="", **kw) -> dict:
         p = plan(selected, **kw)
-        p["settings"] = {**p["settings"], "affectedGate": "go test {files}"}
+        p["settings"] = {**p["settings"], **self.BATCHED}
         p["batch"] = {"limits": limits or {"tasks": 3, "lines": None}, "open": list(open_), "lines": lines, "close": close}
         return p
 
@@ -373,7 +523,11 @@ class BuildLoopTest(unittest.TestCase):
         r, p = out["result"], out["prompts"]
         self.assertEqual((r["committed"], r["stopped"], r["run"]["repairs"]), (["invoicing/01", "invoicing/02"], "nothing left to build", 1))
         self.assertIn("`discipline build repair invoicing/01 invoicing/02`", p["confine:3"])
-        repair = p["batch-repair:3"]
+        # The gate's output reaches the repairer's prompt through the file the confine step writes (harness-independence/01).
+        self.assertEqual(command_of(p["batch-repair:3"]),
+                         ["batch-repairer", "invoicing/01", "invoicing/02", "--input", ".claude/build/prompts/batch-repair-3.json"])
+        self.assertEqual(json.loads(p["confine:3"].rsplit("\n", 1)[1]), {"output": self.GATE_FAILED["output"]})
+        repair = rendered(out, "batch-repair:3", self.BATCHED)
         self.assertEqual(out["types"]["batch-repair:3"], "discipline:builder")
         for text in ("Build invoicing/01.", "Build invoicing/02.", "Together they own: src/01/, src/02/", "FAIL test_totals",
                      "fix the code, not the tests", "`discipline gate --affected`"):
@@ -413,19 +567,20 @@ class BuildLoopTest(unittest.TestCase):
         r, p = out["result"], out["prompts"]
         self.assertEqual((r["committed"], r["run"]["repairs"]), (["invoicing/01", "invoicing/02"], 1))
         self.assertIn("build commit invoicing/01 invoicing/02 --reviewed", p["commit-again:3"])
-        repair = p["batch-repair:3"]
+        repair = rendered(out, "batch-repair:3", {**self.BATCHED, "smoke": self.SMOKE})
         for text in ("The full gate passed; the smoke command (curl --fail localhost:8080/health) fails. Its output:", "503",
                      "Find why the smoke command fails", "and then the smoke command itself (curl --fail localhost:8080/health)",
                      "the smoke command passes too"):
             self.assertIn(text, repair)
         self.assertNotIn("Find why the gate fails", repair)
         self.assertIn("the smoke command fails for invoicing/01, invoicing/02: one repair over the batch", out["logs"])
-        self.assertIn("the project's smoke command (curl --fail localhost:8080/health)", p["build:invoicing/01"])
+        self.assertIn("the project's smoke command (curl --fail localhost:8080/health)",
+                      rendered(out, "build:invoicing/01", {**self.BATCHED, "smoke": self.SMOKE}))
 
     def test_a_gate_failure_with_a_smoke_command_set_keeps_the_gate_wording(self):
         out = self.run_loop(self.with_smoke(self.batch_of_two(**{"commit:3": self.GATE_FAILED, "confine:3": OK, "batch-repair:3": BUILT,
                                                                  "unconfine:3": OK, "commit-again:3": OK})))
-        repair = out["prompts"]["batch-repair:3"]
+        repair = rendered(out, "batch-repair:3", {**self.BATCHED, "smoke": self.SMOKE})
         self.assertIn("Find why the gate fails", repair)
         self.assertNotIn("the smoke command passes too", repair)
         self.assertIn("the full gate fails for invoicing/01, invoicing/02: one repair over the batch", out["logs"])
@@ -441,8 +596,9 @@ class BuildLoopTest(unittest.TestCase):
                                             "unconfine:3": OK, "commit-again:3": quoted, "reopen:3": OK})
                 out = self.run_loop(self.with_smoke(loop) if smoke else loop)
                 r = out["result"]
-                self.assertIn("Find why the gate fails", out["prompts"]["batch-repair:3"])
-                self.assertNotIn("Find why the smoke command fails", out["prompts"]["batch-repair:3"])
+                repair = rendered(out, "batch-repair:3", {**self.BATCHED, **({"smoke": self.SMOKE} if smoke else {})})
+                self.assertIn("Find why the gate fails", repair)
+                self.assertNotIn("Find why the smoke command fails", repair)
                 self.assertIn("the full gate fails for invoicing/01, invoicing/02: one repair over the batch", out["logs"])
                 self.assertTrue(r["stopped"].startswith("the full gate fails for invoicing/01, invoicing/02 after one repair"), r["stopped"])
                 self.assertTrue(r["failures"][-1]["why"].startswith("the full gate still fails after one repair"), r["failures"])
@@ -507,7 +663,7 @@ class BuildLoopTest(unittest.TestCase):
                                          "commit:3": self.GATE_FAILED, "confine:3": OK, "batch-repair:3": {**BUILT, "assumptions": a},
                                          "unconfine:3": OK, "assumptions:batch-repair:3": OK, "commit-again:3": OK})
         out = self.run_loop(responses)
-        self.assertIn("in `task` the id of the task above it belongs to", out["prompts"]["batch-repair:3"])
+        self.assertIn("in `task` the id of the task above it belongs to", rendered(out, "batch-repair:3", self.BATCHED))
         listed = json.loads(out["prompts"]["assumptions:batch-repair:3"].rsplit("\n", 1)[1])
         self.assertEqual([(x["task"], x["proposal"]) for x in listed],
                          [("payments/02", "docs/proposals/payments.md"), ("invoicing/01", "docs/proposals/invoicing.md"),
@@ -835,9 +991,12 @@ class SlicingTest(unittest.TestCase):
         for n in ("invoicing", "pages"):
             self.assertIn(f"run exactly `discipline build prepare --slice {n}`", p[f"confine-slice:{n}"])
             self.assertEqual(out["types"][f"slice:{n}"], "discipline:builder")
-            self.assertIn("`discipline doc tasks`", p[f"slice:{n}"])
-            self.assertIn(f"Change only docs/tasks/{n}/ and, for a return, docs/proposals/{n}.md", p[f"slice:{n}"])
-            self.assertIn(f"discipline proposals return {n}", p[f"slice:{n}"])
+            # The slicing agent runs `discipline prompt slicer` and follows it (task harness-independence/01).
+            self.assertEqual(command_of(p[f"slice:{n}"]), ["slicer", n])
+            sliced_prompt = rendered(out, f"slice:{n}")
+            self.assertIn("`discipline doc tasks`", sliced_prompt)
+            self.assertIn(f"Change only docs/tasks/{n}/ and, for a return, docs/proposals/{n}.md", sliced_prompt)
+            self.assertIn(f"discipline proposals return {n}", sliced_prompt)
             self.assertIn(f"run exactly `discipline build integrate --slice {n} --commit`", p[f"sliced:{n}"])  # agents commit
             # confined, sliced, then committed, in that order, one proposal after the other
             self.assertLess(labels.index(f"confine-slice:{n}"), labels.index(f"slice:{n}"))

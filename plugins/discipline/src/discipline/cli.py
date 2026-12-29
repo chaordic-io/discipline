@@ -32,6 +32,10 @@
                                       approval of a task in a unit that always needs one, the
                                       `Verified:` line for a person's own commit, pushing the branch
                                       when agents push, repairing a batch whose gate fails
+    discipline prompt <role> [role arguments] [--json]
+                                      the prompt of one of the loops' agents, as the workflows give it:
+                                      builder, repairer, batch-repairer, slicer, reviewer, skeptic,
+                                      second-verifier, fixer, delta-reviewer; --json with its SHA-256
     discipline proposals list|accept|return
                                       the proposals with their status, acceptance and task count;
                                       accept records a person's acceptance (`--by`); return sends an
@@ -69,6 +73,7 @@ COMMANDS = {
     "gate": ("gate", "main"),
     "tasks": ("tasks", "main"),
     "build": ("build", "main"),
+    "prompt": ("prompt", "main"),
     "proposals": ("proposals", "main"),
     "trace": ("trace", "main"),
     "assumptions": ("assumptions", "main"),

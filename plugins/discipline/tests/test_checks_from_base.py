@@ -17,6 +17,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_review_context import ContextRepo  # noqa: E402
+from test_prompt import reviewed  # noqa: E402
 
 OVERLAY = ".agents/overlays/security.md"
 UNITS = ".claude/review/units.json"
@@ -494,7 +495,10 @@ class WorkflowPromptTest(unittest.TestCase):
         stdin = json.dumps({"script": str(PLUGIN / "workflows" / "review-loop.js"), "args": {}, "responses": responses})
         out = subprocess.run(["node", str(PLUGIN / "tests" / "run_workflow.js")], input=stdin, capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stderr)
-        return json.loads(out.stdout)["prompts"]
+        prompts = json.loads(out.stdout)["prompts"]
+        # Each agent runs `discipline prompt <role>` and follows it (task harness-independence/01 moved the text
+        # there from review-loop.js): what it acts on, from the plan's run.json and the inputs the workflow wrote.
+        return reviewed(prompts, plan)
 
     def test_reviewers_read_the_checks_from_before_the_change(self):
         why = f"Changes to unit core since its last review:\n\n{EDITS}: {OVERLAY}.\n"

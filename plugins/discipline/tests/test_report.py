@@ -222,6 +222,67 @@ class SelfContainedTest(unittest.TestCase):
         self.check_page(bare)
         self.assertIn("No signals.", bare)
 
+    def test_time_and_cost_per_agent_step_beside_the_cost(self):
+        """Task harness-independence/02: the per-step part of the cost signal, drawn in its section; the cost's
+        own figures as they were."""
+        from test_signals import step  # noqa: PLC0415
+        data, pairs = fixture()
+        before = sections(report.render(data, pairs))["cost"]
+        seeded = [step("builder", T0 + i, 10.0 * (i + 1)) for i in range(5)] + [step("slicer", T0, 3, result="failed", tokens=40, cost=0.5)]
+        data["signals"]["cost"] = {**data["signals"]["cost"], "steps": signals.steps_signal(seeded)}
+        text = report.render(data, pairs)
+        self.check_page(text)
+        cost = sections(text)["cost"]
+        self.assertTrue(cost.startswith(before.split("</section>", 1)[0].rsplit('<p class="from">', 1)[0]))
+        self.assertIn("<h3>Time and cost per agent step</h3>", cost)
+        self.assertIn("Steps: 6, 1 failed (no result). The runtime reported no tokens for 5 and no cost for 5 of them: "
+                      "their cost is unknown, never estimated.", cost)
+        # builder: median 30 s, 90th percentile 50 s, drawn as 30 then 20 more; the slicer has too few steps for either.
+        self.assertIn("<title>builder: median 30</title>", cost)
+        self.assertIn("<title>builder: to the 90th percentile 20</title>", cost)
+        self.assertNotIn("<title>slicer: median", cost)
+        self.assertIn("<tr><td>builder</td><td>5</td><td>150</td><td>30</td><td>50</td><td>0</td><td>–</td><td>5</td>"
+                      "<td>–</td><td>5</td></tr>", cost)
+        self.assertIn("<tr><td>slicer</td><td>1</td><td>3</td><td>–</td><td>–</td><td>1</td><td>40</td><td>0</td>"
+                      "<td>0.5</td><td>0</td></tr>", cost)
+        # Too few steps says so; none says why; a cost signal from before steps renders as it did.
+        data["signals"]["cost"]["steps"] = signals.steps_signal(seeded[:2])
+        self.assertIn('<p class="little">Too little data to read a trend (2 of at least 5)', sections(report.render(data, pairs))["cost"])
+        data["signals"]["cost"]["steps"] = signals.steps_signal([])
+        none = sections(report.render(data, pairs))["cost"]
+        self.assertIn('<p class="empty">No data: no agent step logged yet', none)
+        del data["signals"]["cost"]["steps"]
+        self.assertEqual(sections(report.render(data, pairs))["cost"], before)
+
+    def test_untimed_steps_are_said_to_have_no_time(self):
+        """Review finding feedback#1: with every step untimed (Claude Code's workflows) no chart is drawn, and the
+        section says why: their time is unknown, not too few steps (docs/SPEC.md §6.1)."""
+        from test_signals import step  # noqa: PLC0415
+        cost = signals.cost([], [], [])
+        steps = signals.steps_signal([step("builder", T0 + i, None) for i in range(10)])
+        text = report.render({"signals": {"cost": {**cost, "steps": steps}}})
+        self.check_page(text)
+        section = sections(text)["cost"]
+        self.assertIn("No time recorded for 10 of them (the runtime gives no clock): their time is unknown.", section)
+        self.assertNotIn("timed steps of a role", section)
+        self.assertNotIn("<title>builder: median", section)
+
+    def test_step_figures_are_drawn_when_the_cost_has_no_run_in_the_window(self):
+        """Review finding feedback#1: steps are kept by their own start, runs by the run's, so the cost signal can
+        have no data while its steps have some; the section draws them after the empty state."""
+        from test_signals import step  # noqa: PLC0415
+        cost = signals.cost([], [], [])
+        steps = signals.steps_signal([step("builder", T0 + i, 10.0 * (i + 1)) for i in range(5)])
+        text = report.render({"signals": {"cost": {**cost, "steps": steps}}})
+        self.check_page(text)
+        section = sections(text)["cost"]
+        self.assertIn('<p class="empty">No data: ', section)
+        self.assertIn("<h3>Time and cost per agent step</h3>", section)
+        self.assertIn("<tr><td>builder</td><td>5</td><td>150</td>", section)
+        # No steps either: the empty state alone, as before.
+        empty = sections(report.render({"signals": {"cost": {**cost, "steps": signals.steps_signal([])}}}))["cost"]
+        self.assertEqual(empty, sections(report.render({"signals": {"cost": cost}}))["cost"])
+
     def test_too_little_data_is_said(self):
         data, pairs = fixture()
         tasks = sections(report.render(data, pairs))["tasks"]

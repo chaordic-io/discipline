@@ -91,7 +91,8 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   `agents` (spawned by that loop itself, its record step included; a review loop called by the build
   loop logs its own line), `units` (review) or `tasks` (build: the tasks it started), `repairs` (review:
   fix passes after the first; build: repair attempts) and `flakes` (review: findings no verifier gave a
-  verdict on, twice; build: steps whose agent returned nothing). `discipline review record` logs the run
+  verdict on, twice, and refuted critical/high findings no second verifier gave a verdict on, twice: both
+  go to the fixer, as nobody refuted them for good; build: steps whose agent returned nothing). `discipline review record` logs the run
   `discipline review plan` started, once, taking the counts from `{"outcomes": [...], "run": {...}}`
   (a plain list of outcomes still works, with nothing counted). `discipline build record FILE` logs a
   build run, once, from `{started, agents, tasks, repairs, flakes}`; the build workflow calls it as its
@@ -110,6 +111,32 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   line, which is written only when the loop ends, and `tasks`/`step` added to tie a run to its batch;
   confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md#a4,
   docs/assumptions/gate-speed.md#a5.)
+- Every agent step of a loop run gets a line of its own in `runs.jsonl`, written with its run's line
+  (docs/proposals/harness-independence.md §3.9, build step 2; decision
+  docs/decisions/2026-12-28-agent-steps-get-their-own-lines-in-the-runs-log.md):
+  `{kind: "step", run, role, label, model, promptHash, inputs, result, started, seconds, tokens, cost,
+  billing}`. `run` is its run's id; `role` the agent's `discipline prompt` role (§6.6), `command` for a
+  bookkeeping step; `label` the workflow's step label (`build:<task>`, `review:<unit>`); `model` the
+  model the workflow asked for (`reviewModel`), else `default`; `promptHash` the SHA-256 of its prompt,
+  which the agent returns from `discipline prompt … --json`, run right after it reads its brief and
+  before it changes any file (a builder's brief holds the task file it then edits) (null for a
+  bookkeeping step, or a hash that isn't one); `inputs` references, never contents (the task id, the unit and its lenses, the finding ids,
+  the input file; `review record` adds the run's tree); `result` `failed` when the agent returned
+  nothing, else the step's own outcome where its schema has one (`finished`, `unfinished`, `blocking`,
+  `tasks`, `returned`, `no-prompt`, `no-verdicts`, `gate-failing`, `not-ok`), else `ok`; `started` (ms)
+  and `seconds` as the runner timed the call. Claude Code's workflow runtime gives a script no clock
+  (`Date` throws there; `tests/run_workflow.js` does the same), so its loops send both as null: the
+  step takes its run's start and its `seconds` stay null, unknown and never estimated, as are a role's
+  seconds when none of its steps was timed, until the phase 2 runner times its own nodes. Claude Code's workflow `agent()` resolves to the agent's
+  result only, with no usage, so `tokens` and `cost` are null and `billing` is `unknown` (cost unknown,
+  never an estimate; `api` and `subscription` are for runners that report it). The steps are every agent
+  the run spawned but its record step, which writes them (`agents` still counts it). `discipline build
+  record` takes them as `steps` in its file and `discipline review record` as `run.steps`; each refuses a
+  malformed step with a message and writes nothing, and recording again writes neither the run nor its
+  steps twice. Loop-run readers (`runs()`) and gate readers (`gates()`) skip these lines, so a log
+  written before them reads as it did. A step line belongs to a run that was logged: a review run not
+  logged (ended before Record) logs no steps. Each agent returns its prompt's hash (`promptHash`, from
+  `discipline prompt … --json`), and bookkeeping steps take the role `command`.
 - `discipline init` marks `runs.jsonl` for git's union merge, like the history.
 - **The gate cache** (docs/proposals/gate-speed.md §3.2; decision
   docs/decisions/2026-12-14-gate-cache-keyed-by-a-hash-of-the-code-entries-skipped-gates.md): every passing gate run is remembered in
@@ -329,6 +356,19 @@ finding rejected with a reason starting `fixer:` is rejected by the fixer, any o
 refuted; a task is accepted when its file was first committed; cost per fixed finding and per built task
 counts only what was fixed or built since that loop's first logged run.
 
+**Time and cost per agent step** (docs/proposals/harness-independence.md §3.9, build step 2): the `cost`
+signal carries `steps`, judged on its own like a signal (its `status`, `note`, `n` and `minimum`, 5
+steps) from the step lines of the runs log, so `cost`'s own figures keep their meaning. Per role: the
+number of steps, their seconds in total, the median and the 90th percentile (nearest rank) once the role
+has 5 timed steps, the steps that failed (no result: the flakes), and the tokens and cost the runtime
+reported, summed, with how many steps reported none (`noTokens`, `noCost`; null sums when none did), and
+how many steps have no time (`untimed`: Claude Code's workflow runtime gives a script no clock). The
+retro and the report say how many steps have no time, their time unknown, and say a median needs 5 timed
+steps only for a role that has some timed steps but too few. `--since`
+counts the steps started on or after that day. `discipline report` draws it in the cost section, under
+the cost's charts: the median and the 90th percentile per role as bars, and a table per role. It is
+nested in `cost`, not a signal of its own.
+
 Two signals read the gate runs (docs/proposals/gate-speed.md §3.1; decision
 docs/decisions/2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md):
 - **`gates`, gate time:** the median seconds of the passing full-gate runs (a failing run stops early),
@@ -462,8 +502,9 @@ empty and the command succeeds; `--json` always prints the same keys (`unit`, `r
 
 **In the review loop** (`workflows/review-loop.js`): `discipline review plan` adds the text to each
 selected unit as `why` (a record that can't be read puts the reason there instead of failing the plan).
-The reviewer's, the skeptics' (the second-opinion verifier's too) and the delta reviewer's prompts carry
-it under "Why this changed", for their units. Reviewers judge the code the listed tasks built against
+The reviewer's, the skeptics' (the second-opinion verifier's too) and the delta reviewer's prompts
+(built by `discipline prompt` from the plan's `run.json`, §6.6) carry it under "Why this changed", for
+their units. Reviewers judge the code the listed tasks built against
 their intent (it does what the task asked, and nothing more) as well as through the lenses, and don't
 raise the listed assumptions as questions again; skeptics refute a question that is one of them. A
 change in behaviour that nothing on record explains is worth a finding, said only for a unit whose own
@@ -572,23 +613,23 @@ writes its tasks and builds them.
   bullet "Accepted by <people>, <date>." at the end of "Q-a. Answers" (adding that section before
   "Built" when there is none). Every other byte of the file is kept, the comments of the fields it
   changes too. It doesn't commit: it prints the commit to make, on its own, with a `Proposal: <name>`
-  trailer and an `Accepted-by: <person>` trailer per person (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a1, #a5, #a6).
+  trailer and an `Accepted-by: <person>` trailer per person.
 - **Recommendations accepted:** the line ends " Recommendations accepted." when "Q." has a numbered
   question (`N.` at the start of a line) whose number "Q-a." doesn't mention as `QN` or within a range
-  `Qa to Qb` / `Qa-Qb`, unless Q-a already says "Recommendations accepted" (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a2).
+  `Qa to Qb` / `Qa-Qb`, unless Q-a already says "Recommendations accepted".
 - **The structure check:** the Request (a heading starting "Request"), Purpose fit, Design (a heading
   starting "3" or containing "Design") and Build steps sections must hold something besides HTML
   comments and blank lines, and Build steps at least one table row whose "Step" cell is filled (without
   a "Step" column, any cell but a leading number) or a numbered item. A missing section is empty; a
   heading inside a fenced code block is not a heading. It reads text: it catches the empty template, not
-  a vague proposal (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a3, #a4).
+  a vague proposal.
 - **Writing the tasks:** the guide `/discipline:tasks` (`discipline doc tasks`) turns an accepted
   proposal's build steps into tasks. It starts with the substance check (§3.5): the proposal says why
   it is wanted and how it serves §0, and each build step says what to build, where (a spec section, or
   files or an area of the code) and what done looks like, precisely enough for an acceptance test; what
   the spec, the decisions and the code settle counts as said. A proposal that fails as a whole gets no
   task and is returned; steps that fail alone become `--draft` tasks with the reason, the rest is
-  sliced (§Q 6). It ends with `discipline tasks list --proposal <name>` and `discipline check` (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a14).
+  sliced (§Q 6). It ends with `discipline tasks list --proposal <name>` and `discipline check`.
 - **Returning:** `discipline proposals return <name> --reason <text> [--reason …] [--question <text> …]
   [--check substance|structure]` refuses unless the status is `accepted`, and refuses a proposal with
   task files (its failing steps become drafts instead) or without a reason. Otherwise it sets `status:
@@ -597,7 +638,7 @@ writes its tasks and builds them.
   or build step>: <what is missing>"), then the questions, numbered. Each reason and question is put on
   one line; an earlier return's section is kept. It doesn't commit: it prints the commit to make, on its
   own, "Return <name>: <n> questions" with a `Proposal: <name>` trailer. Accepting it again removes
-  `returned` and keeps the sections (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a11, #a12, #a13).
+  `returned` and keeps the sections.
 - **What the build loop may slice** (§3.2): `discipline build plan` lists in `toSlice`
   (`{proposal, file, acceptedBy}`) each proposal with `status: accepted` and no task files under
   `docs/tasks/<name>/` when all hold: `accepted-by` names someone; its file is committed as it is
@@ -607,7 +648,7 @@ writes its tasks and builds them.
   `.claude/`). Every other accepted proposal without task files is in `skipped` (`{proposal, why}`) with
   the first condition it fails, in that order: "no accepted-by", "acceptance not committed",
   "incomplete: <the empty sections>", "has commits: <short SHAs>". Proposals with tasks, or of any other
-  status, are in neither list (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a7, #a8, #a10).
+  status, are in neither list.
 - **The build loop writes the tasks** (§3.3, §3.5, §Q 5): in its Plan phase, after the answers step and
   while no batch is open, each proposal in `toSlice`, in order, gets one slicing agent (`slice:<name>`,
   the builder's agent type) that follows `/discipline:tasks`. `discipline build prepare --slice <name>`
@@ -622,28 +663,103 @@ writes its tasks and builds them.
   their own: "Tasks for <name>", or "Return <name>: <n> questions", each with `Proposal: <name>` and
   `Verified: none (records only)`. It refuses, committing nothing and holding nothing back, when no
   slicing of it was prepared or its task file or start tree is gone, since what the slicing changed
-  can't be told (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a20, #a21). It refuses,
+  can't be told. It refuses,
   committing nothing, when the slicing left neither tasks nor a return, both, task files that don't read,
   or changed files outside the two paths since it started (loop state under `.claude/review/` and
   `.claude/build/` aside), and with `--failed`; only these refusals turn the ready tasks the slicing
-  wrote into drafts, so nothing is built from a half-written set (assumed 2026-12-16, not confirmed;
-  docs/assumptions/accept-to-build.md#a15). A return is logged with its reasons
+  wrote into drafts, so nothing is built from a half-written set. A return is logged with its reasons
   and the loop goes on with the other proposals; a slicing agent that fails or doesn't finish, a confinement
   or an `integrate --slice` that is refused, stops the loop with the reason. After the proposals, the plan runs again
   before anything is built. Each proposal is sliced at most once per run, and each `skipped` proposal is
-  logged once per run with its reason. The run's record counts the slicing agents among its `agents` (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a16, #a17, #a18, #a19).
+  logged once per run with its reason. The run's record counts the slicing agents among its `agents`.
 - **Warnings** (§3.4, §3.5): `discipline check` warns, never fails, on an accepted proposal without task
   files that names no one in `accepted-by`, on one in `toSlice` (waiting for its tasks), and on one with
   a `returned` date, with its reason: the first line of its latest "Returned" section (comments aside),
   followed by the section's first bullet when that line ends with ":". Proposals
-  accepted before, with tasks, get none (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a9).
+  accepted before, with tasks, get none.
 - **Migration** (§3.4, CHANGELOG 0.8.0): proposals accepted before, with tasks, build as before. An
   accepted proposal without tasks that is already built gets `status: built`, never `accepted-by`
   (which would let the loop slice it); one not yet built, accepted by a person, gets `accepted-by` and
   `accepted` as `discipline proposals accept` writes them, committed on its own. Projects add the
   template's two lines to their `docs/proposals/TEMPLATE.md`. The new skill `tasks` is a reserved lens
   name (§6.1, overlays): a custom lens called `tasks` fails `discipline check` until renamed
-  as `CHANGELOG.md` (0.8.0) says; `/discipline:upgrade` walks through both (assumed 2026-12-16, not confirmed; docs/assumptions/accept-to-build.md#a23, #a24).
+  as `CHANGELOG.md` (0.8.0) says; `/discipline:upgrade` walks through both.
+
+### 6.6 The loops' prompts come from the CLI
+
+One prompt per role, built by the CLI, whatever runs the agent (docs/proposals/harness-independence.md
+§3.3, build step 1; decisions docs/decisions/2026-12-28-discipline-orchestrates-any-agent-cli-and-builds-no-harness.md
+and docs/decisions/2026-12-28-the-loops-agents-get-their-prompts-from-discipline-prompt.md;
+`plugins/discipline/src/discipline/prompt.py`).
+
+- **`discipline prompt <role> [role arguments] [--json]`** prints the prompt of one of the loops' agents:
+  `builder TASK [--where PATH]`, `repairer TASK --input FILE`, `batch-repairer TASK ... --input FILE`,
+  `slicer PROPOSAL` (the build loop); `reviewer UNIT`, `skeptic --input FILE`, `second-verifier --input
+  FILE`, `fixer --input FILE`, `delta-reviewer --input FILE` (the review loop). `--json` prints `{role,
+  prompt, hash}`, `hash` the SHA-256 of the text. An unknown role, a missing task, proposal or unit, a unit
+  the review run didn't plan, and an input file that is missing, isn't a JSON object, has a field of the
+  wrong type or names another review run, exit non-zero with one line saying what was wrong.
+- **Its parts:** what the repository holds is read there: the task file with the builder overlay (the
+  brief `discipline build plan` gives, read when the agent starts, so its front matter shows the task
+  building), the loop's
+  settings as `build plan` gives them, the proposal of a slicing; for the review roles, the run's plan:
+  `discipline review plan` saves the selected units (with their review context, §6.2, and their checks'
+  base and the checks their change edits, §6.3) and the project's settings in `run.json`, so every agent
+  of a run gets the plan's settings, and prints the run's start as `run`. A plan saved while another review
+  run is still in progress (the build loop's own review of a batch, §6) keeps that run's plan in `run.json`
+  (`otherRuns`, while it is unfinished and started within three hours), and each review role builds its
+  prompt from the plan of the run it names: the reviewer's `--run <plan.run>`, an input's `run`; with
+  neither, the latest plan. What only the loop has (a failed
+  check's output, the findings to verify or fix, the delta reviewer's lenses and lists) is a JSON file
+  (`--input`): `{"fixing"}`, `{"output"}`, `{"scope", "findings"}`, `{"findings", "assume", "waiting"}`,
+  `{"units", "lenses", "fixedUnits", "built", "raised"}`, with the run it was written for (`run`).
+- **In the workflows:** every agent's prompt is a pointer to run that command first and follow what it
+  prints; an agent whose command fails changes nothing and says so (a reviewer or delta reviewer with a
+  `no prompt:` skip, which counts as a failed review, never as a review). The inputs go in
+  `.claude/build/prompts/<step>.json`, never in a shell argument: written by the bookkeeping step just
+  before the agent (`resume:`, `confine:`), by the fixer itself, and for a read-only agent (a skeptic, the
+  second verifier, the delta reviewer) by an `input:<step>` step before it, one more low-effort agent per
+  such step. The role names are the command's agent nouns.
+- **What a reviewer skips:** a first review reads every file of the unit in full, and any file it did not
+  is in `skipped`; a diff review reads every change in its diff and enough around it to judge it, and
+  `skipped` lists only changed files whose changes it did not all read (the unchanged parts of a changed
+  file are not skips). A unit with a skip stays unmarked, to be reviewed again (assumed 2026-12-28, not
+  confirmed; docs/assumptions/harness-independence.md#a13).
+  The bookkeeping steps (plan, prepare, integrate, touched, record, commit, push, quota, listing
+  assumptions) run their commands as before.
+
+### 6.7 Lens selection: the lens registry
+
+Which lenses review a project follows from its profile, `.agents/profile.json` (docs/proposals/harness-independence.md
+§3.10, build step 3; decision docs/decisions/2026-12-28-the-lens-rules-are-a-small-json-rule-language-in-a-registry.md;
+`plugins/discipline/src/discipline/lenses.py`, `lenses.json`). `discipline lenses show` prints each lens on or
+off with its reason, `apply` writes the selection into `.claude/review/units.json`, and `check` (part of
+`discipline check`) fails while the two disagree.
+
+- **The registry:** the built-in lenses and their rules are data the plugin ships, `lenses.json` inside the
+  package: per lens its name, checklist (an agent file of the plugin), whether a refuted critical or high
+  finding gets a second verifier (security and supply-chain), and its `cases`, `[{when, on, why}, ...]`: the
+  first case whose rule holds decides the lens, on or off with that reason, and the last case is `"always"`.
+  The order is the catalogue order (the columns of `discipline review status`). The registry is validated
+  when it is read.
+- **Rules:** `"always"`, `{"nonEmpty": F}`, `{"notEqual": [F, VALUE]}`, `{"intersects": [F, SET]}` (SET a
+  list or a set the registry names, e.g. `ui-kinds`), `{"countAbove": [F, N]}` and `{"allOf": [RULE, ...]}`,
+  over the profile's `kinds`, `interfaces`, `languages`, `ai` (lists) and `performance` (one value). A rule
+  with an unknown field or operator, a field of the wrong type, a value the field doesn't allow, or any other
+  shape is refused, naming the lens. A built-in reason may name the profile's values (`{languages}`,
+  `{languages.count}`, `{performance.about}`, `{kinds&ui-kinds}`).
+- **The built-in rules:** security, behaviour, tests, architecture, duplication, simplicity and supply-chain
+  always; performance unless it is `minor`; contracts with an interface; ai with a mode; localisation with
+  more than one language and a kind that shows users text (web-app, mobile-app, desktop-app, internal-tool,
+  static-site).
+- **The project's lenses and rules:** `customLenses` adds lenses of the project's own after the built-in
+  ones, `{name: {checklist, why, secondOpinion?, when?}}`; one without `when` is on while it is declared,
+  one with `when` while its rule holds, and is otherwise off with `custom: <why> (its rule does not hold)`.
+  `overrides.rules`, `{lens: {when, why}}`, replaces a built-in lens's rule: on with `project rule: <why>`,
+  off with `project rule: <why> (its rule does not hold)`. `overrides.add` and `overrides.remove` turn a
+  lens on or off by hand and win over every rule. Reasons the project writes are shown as written.
+  That `overrides.rules` takes built-in lenses only (a custom lens has its own `when`) is a built
+  convention (assumed 2026-12-28, not confirmed; docs/assumptions/harness-independence.md#a10).
 
 ## 7. Phases
 

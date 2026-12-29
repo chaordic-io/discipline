@@ -1,13 +1,19 @@
 ---
 title: 'Evidence per agent step in runs.jsonl, cost and time per step in retro and report'
 proposal: docs/proposals/harness-independence.md
-status: ready                # draft | ready | building | built | blocked | dropped
-owns: [plugins/discipline/workflows/build-loop.js, plugins/discipline/workflows/review-loop.js, plugins/discipline/src/discipline/review.py, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/signals.py, plugins/discipline/src/discipline/report.py, plugins/discipline/tests/test_build_loop.py, plugins/discipline/tests/test_review.py, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_signals.py, plugins/discipline/tests/test_report.py] # the paths this task changes; nobody else edits them meanwhile
+status: built                # draft | ready | building | built | blocked | dropped
+owns: [plugins/discipline/workflows/build-loop.js, plugins/discipline/workflows/review-loop.js, plugins/discipline/src/discipline/review.py, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/signals.py, plugins/discipline/src/discipline/report.py, plugins/discipline/tests/test_build_loop.py, plugins/discipline/tests/test_review.py, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_signals.py, plugins/discipline/tests/test_report.py, plugins/discipline/tests/run_workflow.js] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [harness-independence/01] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [§6.1]                 # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_signals.py, plugins/discipline/tests/test_report.py, plugins/discipline/tests/test_build_loop.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-28T14:48:58.899Z'
+base: b7bc8d27646904247833d6b9c33b6bdfb3bf4b89
+built: '2026-12-28T15:10:06.856Z'
+built-tree: 19740bfb2ea3d6a7e905512c13881eb38dfc7872
+units: [feedback, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -64,3 +70,17 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- Shape: a line per step, `kind: step`, with its run's id, written in the same append as the run's line
+  (decision docs/decisions/2026-12-28-agent-steps-get-their-own-lines-in-the-runs-log.md). `runs()`
+  and `gates()` skip step lines; `steps()` reads them.
+- Usage: Claude Code's workflow `agent()` reports no usage (its API reference in the installed runtime,
+  2.1.358), so every step has `tokens: null`, `cost: null`, `billing: "unknown"`.
+- Assumptions (docs/assumptions/harness-independence.md): the record step is not among the steps (#a4);
+  the agent returns its prompt's hash, from `discipline prompt … --json | grep -o …` (#a5); the per-step
+  figures are `cost.steps` in `retro --json`, not a signal of their own (#a6); bookkeeping steps have
+  the role `command` (#a7).
+- Conventions: `result` is one kebab-case word (`ok`, `failed`, `finished`, `unfinished`, `blocking`,
+  `tasks`, `returned`, `no-prompt`, `no-verdicts`, `gate-failing`, `not-ok`); seconds to a tenth; the
+  90th percentile by nearest rank; median and percentile from 5 steps of a role (`MINIMUM["steps"]`);
+  `review record` adds the run's tree to each step's inputs.

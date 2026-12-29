@@ -622,6 +622,69 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(r.run("build", "record", "missing.json").returncode, 2)
         self.assertEqual(self.runs(), [])
 
+    STEP = {"role": "builder", "label": "build:invoicing/01", "model": "default", "promptHash": "0f" * 32,
+            "inputs": {"task": "invoicing/01"}, "result": "finished", "started": 1765211000123, "seconds": 61.25,
+            "tokens": None, "cost": None, "billing": "unknown"}
+
+    def test_record_writes_each_step_as_a_line_of_its_own_with_its_run_once(self):
+        """Task harness-independence/02 (docs/SPEC.md §6.1): the steps go with their run, `kind: step`, and the
+        loop runs and gate runs read back as before."""
+        from discipline import review  # noqa: PLC0415
+        r = self.repo
+        gate = {"kind": "gate", "started": 1765211000000, "seconds": 12.5, "passed": True, "scope": "full", "tree": "t",
+                "tasks": ["invoicing/01"], "step": "verify"}
+        r.write(".claude/review/runs.jsonl", json.dumps(gate) + "\n")
+        command = {"role": "command", "label": "plan:1", "result": "ok", "started": 1765211000100, "seconds": 3}  # defaults
+        run = {"started": 1765211000100, "agents": 3, "tasks": ["invoicing/01"], "repairs": 0, "flakes": [],
+               "steps": [command, self.STEP]}
+        (r.root / "run.json").write_text(json.dumps(run))
+        out = self.json("build", "record", "run.json")
+        self.assertEqual((out["logged"], out["stepsLogged"]), (True, 2))
+        lines = self.runs()
+        self.assertEqual([x.get("kind") for x in lines], ["gate", None, "step", "step"])
+        plan_step, build_step = lines[2], lines[3]
+        self.assertEqual(build_step, {"kind": "step", "run": out["run"], **self.STEP, "seconds": 61.2})
+        self.assertEqual({k: plan_step[k] for k in ("model", "promptHash", "inputs", "tokens", "cost", "billing")},
+                         {"model": "default", "promptHash": None, "inputs": {}, "tokens": None, "cost": None, "billing": "unknown"})
+        # Recording again writes neither the run nor its steps twice.
+        again = self.json("build", "record", "run.json")
+        self.assertEqual((again["logged"], again["stepsLogged"]), (False, 0))
+        self.assertEqual(len(self.runs()), 4)
+        # The readers: runs() the loop run alone, gates() the gate alone, steps() the steps (round trip).
+        with mock.patch.object(review, "RUNS", r.root / ".claude/review/runs.jsonl"):
+            self.assertEqual([x["run"] for x in review.runs()], [out["run"]])
+            self.assertEqual(review.gates(), [gate])
+            self.assertEqual([x["label"] for x in review.steps()], ["plan:1", "build:invoicing/01"])
+
+    def test_a_step_without_times_takes_the_runs_start_and_unknown_seconds(self):
+        # The workflow runtime gives a script no clock, so the loops send steps with null times
+        # (docs/SPEC.md §6.1): a step takes its run's start, and its seconds stay null, never estimated.
+        r = self.repo
+        (r.root / "run.json").write_text(json.dumps({"started": 1798000000000, "agents": 2, "tasks": [],
+                                                     "steps": [{**self.STEP, "started": None, "seconds": None}]}))
+        out = r.run("build", "record", "run.json")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        step = [x for x in self.runs() if x.get("kind") == "step"]
+        self.assertEqual([(x["started"], x["seconds"]) for x in step], [(1798000000000, None)])
+
+    def test_a_malformed_step_is_refused_with_a_message_and_logs_nothing(self):
+        r = self.repo
+        bad = [{"role": "Builder"}, {"role": 3}, {"label": ""}, {"label": None}, {"model": ""}, {"model": 4},
+               {"promptHash": "abc"}, {"promptHash": 7}, {"inputs": "invoicing/01"}, {"inputs": {"findings": [{"id": 1}]}},
+               {"inputs": {"ok": True}}, {"result": ""}, {"result": "Not OK"}, {"result": None}, {"started": "now"},
+               {"started": True}, {"started": 0}, {"seconds": -1}, {"seconds": "61"}, {"tokens": 1.5},
+               {"tokens": -3}, {"cost": "free"}, {"cost": True}, {"billing": "free"}]
+        for change in bad:
+            (r.root / "run.json").write_text(json.dumps({"agents": 2, "tasks": [], "steps": [{**self.STEP, **change}]}))
+            out = r.run("build", "record", "run.json")
+            self.assertEqual(out.returncode, 2, change)
+            self.assertIn("bad step", out.stderr, change)
+            self.assertNotIn("Traceback", out.stderr, change)
+        for steps in ("builder", {"role": "builder"}, ["builder"]):
+            (r.root / "run.json").write_text(json.dumps({"agents": 2, "tasks": [], "steps": steps}))
+            self.assertEqual(r.run("build", "record", "run.json").returncode, 2, steps)
+        self.assertEqual(self.runs(), [])
+
 
 class BatchRulesTest(unittest.TestCase):
     """docs/proposals/gate-speed.md §3.4 and §5: the batch limits and the closing rules as pure functions,

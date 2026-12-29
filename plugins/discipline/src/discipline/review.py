@@ -13,12 +13,18 @@ line, merged with git's union driver, so branches combine their reviews without 
                  tasks, repairs, flakes}; written by `record` here and by `discipline build record`;
                  and one line per gate run: {kind: "gate", started, seconds, passed, scope (full |
                  affected), tree, tasks, step (verify | commit)}, written by `discipline tasks built`
-                 and `discipline build commit` (`runs()` reads the loop runs, `gates()` the gate runs)
-  run.json       per-run snapshot taken by `plan` (unit hashes + git tree) for `diff`/`mark`; ignored
+                 and `discipline build commit` (`runs()` reads the loop runs, `gates()` the gate runs);
+                 and one line per agent step of a loop run: {kind: "step", run, role, label, model,
+                 promptHash, inputs, result, started, seconds, tokens, cost, billing}, written with its
+                 run by `record` and `discipline build record` (`steps()` reads them)
+  run.json       per-run snapshot taken by `plan` (unit hashes + git tree) for `diff`/`mark`, with the
+                 selected units and the project's settings the agents' prompts are built from
+                 (`discipline prompt`); ignored
 
 Commands (all print to stdout; `show`, `diff`, `status` are read-only):
   plan [--max-units N] [--unit ID ...] [--lens L ...] [--stop-at P] [--stop-at-5h P]
-                       pick stale (unit, lens) pairs, snapshot the tree, print JSON
+                       pick stale (unit, lens) pairs, snapshot the tree, print JSON (`run`: when
+                       the run was planned, which names it in the agents' input files)
   show UNIT            files of a unit + previously reported findings in it (every open and
                        rejected one; only the most recent fixed ones)
   context UNIT [--json]
@@ -35,8 +41,9 @@ Commands (all print to stdout; `show`, `diff`, `status` are read-only):
   diff [--unit U] [--since TREE]
                        unified diff since the `plan` snapshot (or TREE), optionally limited to a unit
   record FILE.json     append finding outcomes [{unit,lens,file,line,title,status,reason,type,kind}],
-                       or {"outcomes": [...], "run": {agents, repairs, flakes, units}}; also appends the
-                       run planned by `plan` to runs.jsonl (once per run)
+                       or {"outcomes": [...], "run": {agents, repairs, flakes, units, steps}}; also
+                       appends the run planned by `plan` to runs.jsonl (once per run), with a line per
+                       step in `steps` (`step_row`; their inputs get the run's tree)
   baseline --reason R [--unit ID ...]
                        accept the current content of every pair not yet current, without
                        reviewing it (adopting discipline on existing code: from now on only
@@ -122,6 +129,7 @@ INDEX = STATE / "snapshot.index"
 TREES = STATE / "trees.jsonl"    # {"unit", "tree", "at"}: the tree a fully current unit was marked at
 RUNS = STATE / "runs.jsonl"      # one line per loop run (review or build), and one per gate run (`kind: gate`)
 GATE_KIND = "gate"               # the `kind` of a runs.jsonl line that records a gate run, not a loop run
+STEP_KIND = "step"               # the `kind` of a runs.jsonl line that records one agent step of a loop run
 GATE_CACHE = STATE / "gate.jsonl"  # local, never committed: {tree, command, at} for each passing gate run
 
 
@@ -523,6 +531,24 @@ def _active_run() -> dict | None:
     return run
 
 
+def plans_in_progress(run) -> list[dict]:
+    """The plans (`started`, `selected`, `project`) of the review runs a saved run.json holds that are still in
+    progress (not finished, started within ACTIVE_FOR_MS): its own and those it carried (`otherRuns`). A new
+    plan carries them, so a run whose plan was saved over still gets its agents' prompts."""
+    if not isinstance(run, dict):
+        return []
+    now = now_ms()
+    out: list[dict] = []
+    others = run.get("otherRuns") if isinstance(run.get("otherRuns"), list) else []
+    for r in [run, *others]:
+        started = r.get("started") if isinstance(r, dict) else None
+        if (isinstance(started, bool) or not isinstance(started, int) or r.get("finished")
+                or now - started > ACTIVE_FOR_MS or any(o["started"] == started for o in out)):
+            continue
+        out.append({k: r[k] for k in ("started", "selected", "project") if k in r})
+    return out
+
+
 def unit_checks_base(uid: str) -> str:
     """The tree whose checks judge unit `uid` now ("" for the working tree): what the review run in
     progress planned it under, else `review_units`. KeyError for an unknown unit."""
@@ -628,15 +654,18 @@ def cmd_plan(a) -> None:
                 since = trees.get(u["id"])
                 if since and tree_exists(since):
                     entry["since"] = since
-                elif not any(lens_context(u, l) for l in lenses):
-                    # Base gone, but reviewed hashes to look for (a hash that covers context files
-                    # cannot be matched against a commit's unit content; those get a full review).
+                elif any(lens_context(u, l) for l in lenses):
+                    # Base gone (made in another clone: the pins are local): look for a commit where every
+                    # pending lens's hash, its context files included, is one it was reviewed at.
+                    lost[u["id"]] = {l: set(done[l]) for l in lenses}
+                else:
+                    # Base gone, but reviewed hashes to look for.
                     common = set.intersection(*(set(done[l]) for l in lenses))
                     if common:
                         lost[u["id"]] = common
             pending.append(entry)
     # Recorded bases that were pruned: recover them from a commit with the reviewed content.
-    recovered = recover_bases(lost)
+    recovered = recover_bases(lost, units=review_set)
     for entry in pending:
         if entry["unit"] in recovered:
             entry["since"] = trees[entry["unit"]] = recovered[entry["unit"]]
@@ -665,7 +694,11 @@ def cmd_plan(a) -> None:
     for entry in selected:
         entry["why"] = whys.get(entry["unit"], "")
     usage = quota(a.stop_at, getattr(a, "stop_at_5h", None))
-    run = {"tree": tree, "hashes": hashes, "selected": selected, "started": now_ms(), "checks": run_checks(review_set, bases)}
+    # The project's settings as this run's agents get them: saved with the run, so `discipline prompt` gives
+    # every agent of the run the plan's, whatever a fixer changes meanwhile.
+    project = plan_project([e["unit"] for e in selected])
+    run = {"tree": tree, "hashes": hashes, "selected": selected, "started": now_ms(), "checks": run_checks(review_set, bases),
+           "project": project}
     open_rows = carried()
     # Every lens a unit is reviewed under, the lenses its base's checks give included: a lens the change
     # drops from units.json still judges it, so the workflow's review schema must accept its findings.
@@ -675,28 +708,43 @@ def cmd_plan(a) -> None:
         # `record` or `mark`: the run holds no units, so builders aren't kept off them (`active_units`),
         # and a later `record` doesn't log it (SPEC §6).
         run["finished"] = run["started"]
+    # A review run still in progress (the build loop's own review of a batch can start while one holds other
+    # units, SPEC §6) keeps its plan: its later agents get their prompts from it (`discipline prompt`, §6.6).
+    live = plans_in_progress(load(RUN, None))
+    if live:
+        run["otherRuns"] = live
     save(RUN, run)
-    project = load(PROJECT_FILE, {})
-    if isinstance(project, dict):
-        project = gate_settings_from(project, plan_gate_base([e["unit"] for e in selected]))
-    if isinstance(project, dict) and "affectedGate" in project:
-        from . import gate  # noqa: PLC0415  (gate imports this module)
-        project = {**project, "affectedGate": gate.affected_gate_value(project["affectedGate"])}
     from . import lenses as lens_rules  # noqa: PLC0415
     # A lens's second verifier as the checks of any selected unit ask for it, or as the profile does now.
     second = lens_rules.second_opinion(lens_rules.project_profile())
     for b in dict.fromkeys(bases.get(e["unit"], "") for e in selected):
         second += [x for x in lens_rules.second_opinion(config_at(b, PROFILE_REL)) if x not in second]
     print(json.dumps({
+        "run": run["started"],
         "lenses": all_lenses,
         "secondOpinion": second,
-        "project": {k: v for k, v in project.items() if not k.startswith("_")},
+        "project": project,
         "quota": usage,
         "open": open_rows,
         "selected": selected,
         "remainingUnits": len(pending) - len(selected),
         "uncovered": uncovered(files)[:30],
     }))
+
+
+def plan_project(unit_ids: list[str]) -> dict:
+    """project.json's settings as a review of `unit_ids` uses them (`plan` prints them as `project` and saves
+    them in run.json): the gate commands from the base of the task that started first among them (§6.3),
+    `affectedGate` normalised, keys starting with `_` (comments) left out. {} when project.json isn't an
+    object."""
+    project = load(PROJECT_FILE, {})
+    if not isinstance(project, dict):
+        return {}
+    project = gate_settings_from(project, plan_gate_base(unit_ids))
+    if "affectedGate" in project:
+        from . import gate  # noqa: PLC0415  (gate imports this module)
+        project = {**project, "affectedGate": gate.affected_gate_value(project["affectedGate"])}
+    return {k: v for k, v in project.items() if not k.startswith("_")}
 
 
 def plan_gate_base(unit_ids: list[str]) -> str:
@@ -1048,9 +1096,11 @@ def recorded_trees() -> set[str]:
     return {r["tree"] for r in read_jsonl(TREES)}
 
 
-def unit_hash_at(unit: dict, ents: dict[str, str]) -> str:
-    """unit_hash of `unit` as it is in a git tree, given that tree's {path: blob} entries."""
-    paths = sorted(p for p in ents if matches(p, unit["include"]) and not matches(p, unit.get("exclude", [])))
+def unit_hash_at(unit: dict, ents: dict[str, str], context: list[str] | None = None) -> str:
+    """unit_hash of `unit` as it is in a git tree, given that tree's {path: blob} entries; with `context`
+    (a lens's context patterns), the hash that lens has (`lens_hashes`: the unit's files and the context's)."""
+    paths = sorted(p for p in ents if (matches(p, unit["include"]) and not matches(p, unit.get("exclude", [])))
+                   or (context and matches(p, context)))
     if not paths:
         return _hash([])
     out = _git("cat-file", "--batch", data="".join(ents[p] + "\n" for p in paths).encode())
@@ -1076,10 +1126,13 @@ def tree_entries(rev: str) -> dict[str, str]:
     return ents
 
 
-def recover_bases(wanted: dict[str, set[str] | str], depth: int = 50) -> dict[str, str]:
+def recover_bases(wanted: dict[str, set[str] | str | dict[str, set[str]]], depth: int = 50,
+                  units: list[dict] | None = None) -> dict[str, str]:
     """For units whose recorded base tree is gone, find the most recent commit whose content for the
-    unit hashes to a reviewed hash ({unit: hashes}). An equal hash proves the unit was
-    reviewed at that content, so a diff against it is as good as the lost snapshot. Returns
+    unit hashes to a reviewed hash ({unit: hashes}, or {unit: {lens: hashes}} for a unit whose lenses
+    have context files: every lens's hash, context included, must match at the same commit). An equal
+    hash proves the unit was reviewed at that content, so a diff against it is as good as the lost
+    snapshot. `units` are the definitions the hashes were taken under (default: units.json's). Returns
     {unit: tree id}; units without a match are left out (they get a full review)."""
     if not wanted:
         return {}
@@ -1087,12 +1140,18 @@ def recover_bases(wanted: dict[str, set[str] | str], depth: int = 50) -> dict[st
         revs = _git("rev-list", f"--max-count={depth}", "HEAD").decode().split()
     except subprocess.CalledProcessError:
         return {}  # no commits yet
-    units = {u["id"]: u for u in UNITS["units"]}
+    defs = {u["id"]: u for u in (UNITS["units"] if units is None else units)}
+
+    def reviewed_at(u: dict, h, ents: dict[str, str]) -> bool:
+        if isinstance(h, dict):
+            return bool(h) and all(unit_hash_at(u, ents, lens_context(u, lens)) in hs for lens, hs in h.items())
+        return unit_hash_at(u, ents) in ({h} if isinstance(h, str) else h)
+
     found: dict[str, str] = {}
     for rev in revs:
         ents = tree_entries(rev)
         for uid, h in wanted.items():
-            if uid not in found and unit_hash_at(units[uid], ents) in ({h} if isinstance(h, str) else h):
+            if uid not in found and reviewed_at(defs[uid], h, ents):
                 found[uid] = _git("rev-parse", f"{rev}^{{tree}}").decode().strip()
         if len(found) == len(wanted):
             break
@@ -1213,10 +1272,95 @@ def run_row(loop: str, started, info: dict, items_key: str, items: list[str] | N
             "repairs": _count(info.get("repairs"), "repairs"), "flakes": _flakes(info.get("flakes"))}
 
 
+# One agent step of a loop run (docs/SPEC.md §6.1, "What the loops record"): what it was given, what ran it,
+# what it returned and how long it took. Tokens and cost only where the runtime reports them, never estimated.
+BILLING = ("api", "subscription", "unknown")
+_SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+_HASH = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _number(value, what: str, whole: bool = False) -> float | int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int if whole else (int, float)) or value < 0:
+        raise ValueError(f"{what} must be {'a whole number' if whole else 'a number'} of at least 0 or null, not {value!r}")
+    return value
+
+
+def _ref(value) -> bool:
+    """An input reference: a name or a number (a task id, a unit, a tree, a finding's index), or a list of them."""
+    def one(v) -> bool:
+        return isinstance(v, str) or (isinstance(v, int) and not isinstance(v, bool))
+    return one(value) or (isinstance(value, list) and all(one(v) for v in value))
+
+
+def step_row(run: str, step, tree: str | None = None, run_started: int | None = None) -> dict:
+    """One step line of runs.jsonl for the run `run` from what a loop recorded: `role` (a `discipline prompt`
+    role, or `command` for a bookkeeping step), `label` (the workflow's step label), `model` (the model asked
+    for, `default` when none), `promptHash` (the prompt's SHA-256, null when it had none), `inputs`
+    (references, not contents; `tree`, when given, is added unless the step names one), `result` (a slug:
+    `ok`, `failed` for no result, or the step's own outcome), `started` (ms; the run's start, `run_started`,
+    when the step has none) and `seconds` (null when unknown: Claude Code's workflow runtime gives a script
+    no clock), `tokens` and `cost` (null unless the runtime reported them) and `billing` (api | subscription | unknown). Raises
+    ValueError on a malformed step."""
+    if not isinstance(step, dict):
+        raise ValueError(f"a step must be an object, not {step!r}")
+    role, label, result = step.get("role"), step.get("label"), step.get("result")
+    if not isinstance(role, str) or not _SLUG.match(role):
+        raise ValueError(f"a step's role must be a kebab-case name, not {role!r}")
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError(f"a step's label must be a non-empty string, not {label!r}")
+    if not isinstance(result, str) or not _SLUG.match(result) or len(result) > 40:
+        raise ValueError(f"step {label}: result must be a kebab-case word of at most 40 characters, not {result!r}")
+    model = step.get("model", "default")
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError(f"step {label}: model must be a non-empty string, not {model!r}")
+    digest = step.get("promptHash")
+    if digest is not None and (not isinstance(digest, str) or not _HASH.match(digest)):
+        raise ValueError(f"step {label}: promptHash must be a SHA-256 (64 hexadecimal characters) or null, not {digest!r}")
+    inputs = step.get("inputs", {})
+    if not isinstance(inputs, dict) or not all(isinstance(k, str) and _ref(v) for k, v in inputs.items()):
+        raise ValueError(f"step {label}: inputs must map names to references (names, numbers or lists of them), not {inputs!r}")
+    started = step.get("started")
+    if started is None:
+        started = run_started
+    if isinstance(started, bool) or not isinstance(started, int) or started <= 0:
+        raise ValueError(f"step {label}: started must be a time in milliseconds, not {started!r}")
+    seconds = _number(step.get("seconds"), f"step {label}: seconds")
+    billing = step.get("billing", "unknown")
+    if billing not in BILLING:
+        raise ValueError(f"step {label}: billing must be one of {', '.join(BILLING)}, not {billing!r}")
+    if tree and "tree" not in inputs:
+        inputs = {**inputs, "tree": tree}
+    return {"kind": STEP_KIND, "run": run, "role": role, "label": label, "model": model, "promptHash": digest,
+            "inputs": inputs, "result": result, "started": started,
+            "seconds": None if seconds is None else round(float(seconds), 1),
+            "tokens": _number(step.get("tokens"), f"step {label}: tokens", whole=True),
+            "cost": _number(step.get("cost"), f"step {label}: cost"), "billing": billing}
+
+
+def step_rows(run: str, steps, tree: str | None = None, run_started: int | None = None) -> list[dict]:
+    """The step lines of a run from its `steps` (none when absent). Raises ValueError on a malformed one."""
+    if steps is None:
+        return []
+    if not isinstance(steps, list):
+        raise ValueError(f"steps must be a list, not {steps!r}")
+    return [step_row(run, s, tree, run_started) for s in steps]
+
+
+def _loop_run(r: dict) -> bool:
+    return r.get("kind") not in (GATE_KIND, STEP_KIND)
+
+
 def runs() -> list[dict]:
     """The loop runs of the runs log, oldest first by start (the file order after a union merge is not
-    the time order); the gate runs logged beside them are `gates()`."""
-    return sorted((r for r in read_jsonl(RUNS) if r.get("kind") != GATE_KIND), key=lambda r: r.get("started") or 0)
+    the time order); the gate runs logged beside them are `gates()`, their agent steps `steps()`."""
+    return sorted((r for r in read_jsonl(RUNS) if _loop_run(r)), key=lambda r: r.get("started") or 0)
+
+
+def steps() -> list[dict]:
+    """The agent steps of the runs log (`kind: step`), oldest first by start."""
+    return sorted((r for r in read_jsonl(RUNS) if r.get("kind") == STEP_KIND), key=lambda r: r.get("started") or 0)
 
 
 def gates() -> list[dict]:
@@ -1224,11 +1368,12 @@ def gates() -> list[dict]:
     return sorted((r for r in read_jsonl(RUNS) if r.get("kind") == GATE_KIND), key=lambda r: r.get("started") or 0)
 
 
-def append_run(row: dict) -> bool:
-    """Append a run to runs.jsonl unless it is there already (recording again is safe). True if appended."""
-    if any(r.get("run") == row["run"] for r in read_jsonl(RUNS)):
+def append_run(row: dict, step_lines: list[dict] | None = None) -> bool:
+    """Append a run to runs.jsonl, with its step lines, unless it is there already (recording again is safe:
+    neither is written twice). True if appended."""
+    if any(_loop_run(r) and r.get("run") == row["run"] for r in read_jsonl(RUNS)):
         return False
-    append_jsonl(RUNS, [row])
+    append_jsonl(RUNS, [row, *(step_lines or [])])
     return True
 
 
@@ -1246,6 +1391,11 @@ def cmd_record(a) -> None:
         r.setdefault("run", snapshot)
         out.append({**outcome_row(r), "at": at + i})  # keeps the run's order
     run = None
+    # The steps are checked whether or not the run is logged: a malformed one is refused before anything is written.
+    try:
+        step_lines = step_rows("", info.get("steps"), snapshot, planned.get("started"))
+    except ValueError as e:
+        sys.exit(f"bad step in {a.file}: {e}")
     # The run `plan` started goes into the runs log, once; a run that already ended (stopped at the
     # plan, or marked) is not logged by a later `record` (SPEC §6).
     if planned.get("started") and not planned.get("finished"):
@@ -1254,6 +1404,7 @@ def cmd_record(a) -> None:
                           [s["unit"] for s in planned.get("selected", []) if s.get("unit")])
         except ValueError as e:
             sys.exit(f"bad run in {a.file}: {e}")
+        step_lines = [{**s, "run": run["run"]} for s in step_lines]
     # Questions and assumptions go to the checklist people read and answer (docs/assumptions/), before the
     # history is written: if listing fails, nothing is recorded, and running record again is safe (an
     # item already listed is never listed twice).
@@ -1261,8 +1412,8 @@ def cmd_record(a) -> None:
     items = assumptions.from_review(out)
     append_jsonl(HISTORY, out)
     print(f"recorded {len(rows)}")
-    if run and append_run(run):
-        print(f"logged run {run['run']} in {RUNS.name}")
+    if run and append_run(run, step_lines):
+        print(f"logged run {run['run']} in {RUNS.name}" + (f" with {len(step_lines)} steps" if step_lines else ""))
     if items:
         print(f"listed {len(items)} for people in docs/assumptions/: {', '.join(i.ref for i in items)}")
 

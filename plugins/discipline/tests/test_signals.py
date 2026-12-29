@@ -266,6 +266,112 @@ class RunsTest(unittest.TestCase):
         self.assertEqual(signals.tasks_signal(runs, states, since=T0 + 7 * DAY)["started"], 2)
 
 
+def step(role, started, seconds, result="ok", **kw):
+    """A step line of the runs log (`kind: step`, review.step_row's shape)."""
+    return {"kind": "step", "run": "build-x", "role": role, "label": f"{role}:x", "model": "default", "promptHash": None,
+            "inputs": {}, "result": result, "started": started, "seconds": seconds,
+            "tokens": kw.pop("tokens", None), "cost": kw.pop("cost", None), "billing": kw.pop("billing", "unknown"), **kw}
+
+
+class StepsTest(unittest.TestCase):
+    """The per-step part of the cost signal (task harness-independence/02, docs/SPEC.md §6.1), over seeded logs
+    with the numbers worked out by hand."""
+
+    def test_no_steps(self):
+        s = signals.steps_signal([])
+        self.assertEqual((s["status"], s["n"], s["roles"], s["failed"]), ("none", 0, [], 0))
+        self.assertTrue(s["note"])
+
+    def test_per_role_time_failures_tokens_and_cost(self):
+        # builder: 10 steps of 10, 20, ... 100 s. Median (50 + 60) / 2 = 55; the 90th percentile by nearest rank
+        # is the 9th of the 10 sorted values (ceil(0.9 * 10) = 9): 90. Tokens reported for two (1000 + 2500),
+        # cost for one (0.25); one step returned nothing.
+        builder = [step("builder", T0 + i, 10.0 * (i + 1), result="failed" if i == 3 else "finished",
+                        tokens={0: 1000, 1: 2500}.get(i), cost=0.25 if i == 0 else None, billing="api" if i == 0 else "unknown")
+                   for i in range(10)]
+        reviewer = [step("reviewer", T0 + 100 + i, s) for i, s in enumerate((5, 7, 9))]  # fewer than MINIMUM: no median
+        old = step("builder", T0 - DAY, 999)  # before --since
+        s = signals.steps_signal(builder + reviewer + [old], since=T0)
+        self.assertEqual((s["status"], s["n"], s["failed"], s["noTokens"], s["noCost"]), ("ok", 13, 1, 11, 12))
+        # `untimed` added by review finding feedback#1 (docs/SPEC.md §6.1: how many steps have no time).
+        self.assertEqual(s["roles"], [
+            {"role": "builder", "steps": 10, "seconds": 550.0, "medianSeconds": 55.0, "p90Seconds": 90.0, "failed": 1,
+             "tokens": 3500, "noTokens": 8, "cost": 0.25, "noCost": 9, "untimed": 0},
+            {"role": "reviewer", "steps": 3, "seconds": 21.0, "medianSeconds": None, "p90Seconds": None, "failed": 0,
+             "tokens": None, "noTokens": 3, "cost": None, "noCost": 3, "untimed": 0}])
+        # Without --since the old step counts: 11 builder steps, median the 6th value (60), p90 the 10th (100).
+        b = signals.steps_signal(builder + [old])["roles"][0]
+        self.assertEqual((b["steps"], b["medianSeconds"], b["p90Seconds"]), (11, 60.0, 100.0))
+
+    def test_untimed_steps_count_but_have_no_seconds(self):
+        # Steps from Claude Code's workflows carry no seconds (its runtime gives a script no clock): they count,
+        # and the role's time is unknown, never 0 (docs/SPEC.md §6.1).
+        r = signals.steps_signal([step("builder", T0 + i, None) for i in range(6)])["roles"][0]
+        self.assertEqual((r["steps"], r["seconds"], r["medianSeconds"], r["p90Seconds"]), (6, None, None, None))
+
+    def test_untimed_steps_are_said_to_have_no_time_not_too_few_steps(self):
+        """Review finding feedback#1: 10 untimed builder steps are not "too few steps"; the retro says their
+        time is unknown, and says a median needs 5 timed steps only for a role with some timed steps but too
+        few (docs/SPEC.md §6.1)."""
+        s = signals.steps_signal([step("builder", T0 + i, None) for i in range(10)])
+        self.assertEqual((s["status"], s["untimed"], s["roles"][0]["untimed"]), ("ok", 10, 10))
+        md = signals.markdown({"signals": {"cost": {**signals.cost([], [], []), "steps": s}}})
+        self.assertIn("No time recorded for 10 of them (the runtime gives no clock): their time is unknown.", md)
+        self.assertNotIn("timed steps of a role", md)
+        self.assertNotIn("need at least", md)
+        # 7 steps, 3 of them timed: the median needs 5 timed steps, and 4 have no time.
+        part = [step("builder", T0 + i, 10.0 if i < 3 else None) for i in range(7)]
+        s = signals.steps_signal(part)
+        self.assertEqual((s["roles"][0]["medianSeconds"], s["untimed"]), (None, 4))
+        md = signals.markdown({"signals": {"cost": {**signals.cost([], [], []), "steps": s}}})
+        self.assertIn("No time recorded for 4 of them (the runtime gives no clock): their time is unknown. "
+                      "Median and 90th percentile need at least 5 timed steps of a role.", md)
+        # All timed with a median: neither is said.
+        timed = signals.steps_signal([step("builder", T0 + i, 10.0) for i in range(5)])
+        self.assertEqual(signals.steps_time_note(timed), "")
+
+    def test_the_percentile_is_by_nearest_rank(self):
+        self.assertEqual(signals._p90([7.0]), 7.0)
+        self.assertEqual(signals._p90([3.0, 1.0, 2.0, 5.0, 4.0]), 5.0)  # ceil(4.5) = 5th
+        self.assertEqual(signals._p90([float(v) for v in range(1, 21)]), 18.0)  # ceil(18) = 18th
+        self.assertIsNone(signals._p90([]))
+
+    def test_too_little_history_says_so(self):
+        s = signals.steps_signal([step("fixer", T0, 30), step("fixer", T0 + 1, 50)])
+        self.assertEqual((s["status"], s["minimum"]), ("little", signals.MINIMUM["steps"]))
+        self.assertIn("too little data", s["note"])
+        self.assertEqual((s["roles"][0]["medianSeconds"], s["roles"][0]["seconds"]), (None, 80.0))
+
+    def test_odd_values_are_counted_apart_never_guessed(self):
+        odd = [step("skeptic", T0, None), step("skeptic", T0 + 1, 4, tokens=True, cost=-1),
+               step("skeptic", T0 + 2, 6, tokens=1.5, cost="free"), {"kind": "step", "started": "soon"}]
+        s = signals.steps_signal(odd)
+        self.assertEqual(s["n"], 3)  # a step without a start can't be placed in time
+        [r] = s["roles"]
+        self.assertEqual((r["seconds"], r["tokens"], r["noTokens"], r["cost"], r["noCost"]), (10.0, None, 3, None, 3))
+
+    def test_steps_are_drawn_when_their_runs_fall_before_the_window(self):
+        """Review finding feedback#1: steps are kept by their own start and loop runs by the run's, so `--since`
+        can keep steps of a run it drops; the Markdown retro still draws them under a cost signal with no data."""
+        cost = signals.cost([], [], [])
+        self.assertEqual(cost["status"], "none")
+        steps = signals.steps_signal([step("builder", T0 + i, 10.0 * (i + 1)) for i in range(5)], since=T0)
+        md = signals.markdown({"signals": {"cost": {**cost, "steps": steps}}})
+        self.assertIn(f"No data: {cost['note']}.", md)
+        self.assertIn("### Time and cost per agent step", md)
+        self.assertIn("| builder | 5 | 150.0 | 30.0 | 50.0 | 0 | – | 5 | – | 5 |", md)
+        # No steps either: the empty cost section as it was.
+        bare = signals.markdown({"signals": {"cost": cost}})
+        self.assertEqual(signals.markdown({"signals": {"cost": {**cost, "steps": signals.steps_signal([])}}}), bare)
+        self.assertNotIn("###", bare)
+
+    def test_one_check_for_a_non_negative_number(self):
+        """Review finding feedback#2: `_seconds` reads with `_measure`, so the two agree on every value."""
+        for v in (0, 3, 2.5, -1, True, False, None, "3", [1]):
+            m = signals._measure(v)
+            self.assertEqual(signals._seconds({"seconds": v}), None if m is None else float(m), repr(v))
+
+
 class FlowAndCoverageTest(unittest.TestCase):
     LENSES = {"core": ["tests", "security"], "api": ["tests"]}
 
@@ -356,10 +462,18 @@ class MarkdownTest(unittest.TestCase):
             "rework": signals.rework(events, 1, 14),
             "flow": signals.flow(task_rows, [], {"core": ["tests"]}),
             "coverage": signals.coverage([{"unit": "core", "lens": "tests", "state": "stale", "last": T0}], now),
-            "cost": signals.cost(runs, history, [T0 + DAY]),
+            "cost": {**signals.cost(runs, history, [T0 + DAY]),
+                     "steps": signals.steps_signal([step("builder", T0 + i, 10.0 * (i + 1)) for i in range(5)]
+                                                   + [step("slicer", T0, 3, result="failed", tokens=40, cost=0.5)])},
         }}
         self.assertTrue(all(sig["status"] != "none" for sig in data["signals"].values()))
         md = signals.markdown(data)
+        for line in ("### Time and cost per agent step",
+                     "Steps: 6, 1 failed (no result); the runtime reported no tokens for 5 and no cost for 5 "
+                     "(their cost unknown, never estimated).",
+                     "| builder | 5 | 150.0 | 30.0 | 50.0 | 0 | – | 5 | – | 5 |",
+                     "| slicer | 1 | 3.0 | – | – | 1 | 40 | 0 | 0.5 | 0 |"):
+            self.assertIn(line, md)
         for line in ("# Retro since 2026-11-01", "| tests | 0 | 10 | 7 | 3 | 0 | 0 | 0 | 0.3 |",
                      "| missing-test | 2 | 0 | tests | core |",
                      "| billing | 1 | 0 | 1 | – |",
@@ -493,6 +607,7 @@ class ReworkTest(unittest.TestCase):
                 self.assertEqual(sig["status"], "none", name)
                 self.assertTrue(sig["note"], name)
         self.assertEqual(data["signals"]["coverage"]["states"]["never"], data["signals"]["coverage"]["pairs"])
+        self.assertEqual(data["signals"]["cost"]["steps"]["status"], "none")  # harness-independence/02
         md = self.repo.run("retro").stdout
         self.assertIn("# Retro", md)
         self.assertIn("No data: no findings recorded yet", md)
@@ -507,7 +622,9 @@ class ReworkTest(unittest.TestCase):
         now = BASE * 1000
         r.write(".claude/review/history.jsonl", "".join(json.dumps(x) + "\n" for x in [
             row("a", at=now, kind="missing-test"), row("b", at=now + 1, kind="missing-test"), row("c", "rejected", at=now + 2)]))
-        r.write(".claude/review/runs.jsonl", json.dumps(run("review", now - 1, flakes=[{"lens": "tests"}])) + "\n")
+        # The run's agent steps beside it (harness-independence/02) leave every loop-run signal as it was.
+        r.write(".claude/review/runs.jsonl", json.dumps(run("review", now - 1, flakes=[{"lens": "tests"}])) + "\n"
+                + "".join(json.dumps({**step("reviewer", now + i, 20 + i), "run": f"review-{now - 1}"}) + "\n" for i in range(2)))
         self.commit({"src/x.py": "1\n"}, 0, task="p/01")
         self.commit({"src/x.py": "2\n"}, 20)
         data = json.loads(r.run("retro", "--json").stdout)
@@ -517,6 +634,8 @@ class ReworkTest(unittest.TestCase):
         self.assertEqual(s["kinds"]["repeated"], ["missing-test"])
         self.assertEqual(s["flakes"]["lenses"], [{"lens": "tests", "flakes": 1}])
         self.assertEqual(s["cost"]["review"]["fixed"], 2)
+        self.assertEqual((s["cost"]["review"]["runs"], s["cost"]["n"], s["flakes"]["n"]), (1, 1, 1))
+        self.assertEqual((s["cost"]["steps"]["n"], s["cost"]["steps"]["roles"][0]["seconds"]), (2, 41.0))
         since = json.loads(r.run("retro", "--json", "--since", "2099-01-01").stdout)
         self.assertEqual(since["since"], "2099-01-01")
         self.assertEqual(since["signals"]["findings"]["status"], "none")

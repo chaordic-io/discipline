@@ -86,8 +86,10 @@
                           remove leftover worktrees and task files of builds that died
     discipline build record FILE.json
                           log the run in .claude/review/runs.jsonl (once): FILE holds {started (the first
-                          plan's `now`), agents, tasks, repairs, flakes}; the workflow calls it at the end
-                          of each run
+                          plan's `now`), agents, tasks, repairs, flakes, steps (one per agent step: role,
+                          label, model, promptHash, inputs, result, started, seconds, tokens, cost,
+                          billing; each a line of its own, `kind: step`)}; the workflow calls it at the
+                          end of each run
 
 The workflow (`/discipline:build-loop`) runs these; they also work by hand. Settings come from
 .claude/review/project.json: `gate` (a runnable command), `affectedGate` (optional: the checks affected
@@ -276,14 +278,23 @@ def plan(max_tasks: int | None = None, stop_at: float | None = None, stop_at_5h:
     # Accepted proposals without tasks: the ones the loop writes tasks for, and the others with the reason
     # (docs/proposals/accept-to-build.md §3.2).
     to_slice, skipped = proposals.slicing()
-    return {**queue, "toSlice": to_slice, "skipped": skipped, "settings": {**s, "gate": gates.gate_command(),
-                                  "affectedGate": affected,
-                                  "smoke": tasks.smoke_command(),
-                                  "fixGate": project.get("fixGate") or "",
-                                  "targetedChecks": project.get("targetedChecks") or ""},
+    return {**queue, "toSlice": to_slice, "skipped": skipped, "settings": loop_settings(s, affected, project),
             "batch": {"limits": limits, "open": [t.id for t in held], "lines": lines, "close": close},
             "quota": quota,
             "now": review.now_ms()}  # the first round's is when the run started (`record`)
+
+
+def loop_settings(s: dict | None = None, affected: str | None = None, project: dict | None = None) -> dict:
+    """The settings the build loop works by, as `plan` gives them: `build` and `commits` (`settings`), the
+    gate, the affected gate, the smoke command, and the fixer's gate and targeted checks in words. The
+    builders' prompts (`discipline prompt builder`, ...) read the same."""
+    s = settings() if s is None else s
+    project = tasks.project() if project is None else project
+    return {**s, "gate": gates.gate_command(),
+            "affectedGate": gates.affected_gate_command() if affected is None else affected,
+            "smoke": tasks.smoke_command(),
+            "fixGate": project.get("fixGate") or "",
+            "targetedChecks": project.get("targetedChecks") or ""}
 
 
 def prepare(tid: str, worktree: bool = False, resume: bool = False, batch: list[str] | None = None) -> dict:
@@ -1018,14 +1029,20 @@ def push() -> dict:
 
 def record(data) -> dict:
     """Log a build-loop run in runs.jsonl, once: {started, agents, tasks, repairs, flakes} as the workflow
-    counted them (agents of the build loop itself; the review loop it calls logs its own run)."""
+    counted them (agents of the build loop itself; the review loop it calls logs its own run), and a line
+    per agent step in `steps` (`review.step_row`), written with the run and only with it."""
     if not isinstance(data, dict):
-        raise BuildError("record takes a JSON object: {started, agents, tasks, repairs, flakes}")
+        raise BuildError("record takes a JSON object: {started, agents, tasks, repairs, flakes, steps}")
     try:
         row = review.run_row("build", data.get("started"), data, "tasks")
     except ValueError as e:
         raise BuildError(f"bad run: {e}") from e
-    return {**row, "logged": review.append_run(row)}
+    try:
+        lines = review.step_rows(row["run"], data.get("steps"), run_started=row["started"])
+    except ValueError as e:
+        raise BuildError(f"bad step: {e}") from e
+    logged = review.append_run(row, lines)
+    return {**row, "logged": logged, "stepsLogged": len(lines) if logged else 0}
 
 
 def cleanup() -> list[str]:
@@ -1082,7 +1099,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="why nothing ran: `Verified: none (REASON)` when the records show no check ran on this tree")
     sub.add_parser("push")
     sub.add_parser("cleanup")
-    sub.add_parser("record").add_argument("file", help="JSON: {started, agents, tasks, repairs, flakes}")
+    sub.add_parser("record").add_argument("file", help="JSON: {started, agents, tasks, repairs, flakes, steps}")
     a = p.parse_args(argv)
     try:
         if a.cmd == "plan":

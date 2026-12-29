@@ -15,6 +15,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_tasks import TaskRepo  # noqa: E402
+from test_prompt import reviewed  # noqa: E402
 
 
 class ContextRepo(TaskRepo):
@@ -366,7 +367,10 @@ class WorkflowPromptTest(unittest.TestCase):
         stdin = json.dumps({"script": str(PLUGIN / "workflows" / "review-loop.js"), "args": {}, "responses": responses})
         out = subprocess.run(["node", str(PLUGIN / "tests" / "run_workflow.js")], input=stdin, capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stderr)
-        return json.loads(out.stdout)["prompts"]
+        prompts = json.loads(out.stdout)["prompts"]
+        # Each agent runs `discipline prompt <role>` and follows it (task harness-independence/01 moved the text
+        # there from review-loop.js): what it acts on, from the plan's run.json and the inputs the workflow wrote.
+        return reviewed(prompts, plan)
 
     def test_reviewer_skeptic_and_delta_reviewer_know_why_the_code_changed(self):
         prompts = self.run_loop([{"unit": "core", "lenses": ["behaviour"], "reason": "changed", "since": "t", "changed": ["src/a.py"],

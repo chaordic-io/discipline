@@ -28,11 +28,16 @@ export const meta = {
 //   unvalidated-input), so `discipline retro` can count repeats; whether it is a defect or a question
 //   is its `type` (docs/decisions/2026-12-08-a-finding-s-kind-is-a-slug-defect-or-question-moves-to-type.md).
 // - Each run that reaches Record is logged in .claude/review/runs.jsonl (`review record`): the agents it
-//   spawned, the units, the extra fix passes (repairs) and the verifier flakes.
+//   spawned, the units, the extra fix passes (repairs) and the verifier flakes; and a line per agent step
+//   before the record step (role, label, model, prompt hash, inputs, result, start and seconds; docs/SPEC.md §6.1).
 // - Reviewers always know why the code changed (docs/decisions/2026-12-14-gate-speed-answers-reviewers-always-know-why-code-changed.md):
 //   the plan carries, per unit, `discipline review context` (the tasks built into it since its last
 //   review with their brief, acceptance and assumptions; the commits no task covers; uncommitted changes),
 //   and the reviewer, the skeptics and the delta reviewer get it under "Why this changed".
+// - Every agent's prompt is built by the CLI (`discipline prompt <role>`, docs/SPEC.md §6.6; decision
+//   2026-12-28-the-loops-agents-get-their-prompts-from-discipline-prompt), from the plan `review plan` saved
+//   in run.json (the units, their review context, the project's settings) and the inputs this workflow
+//   writes for it: one prompt per role, whatever runs the agent.
 // - The checks come from before the change (docs/proposals/gate-speed.md §3.8, docs/SPEC.md §6.3): a
 //   unit's lenses and lens context are those of its base (the plan picks them), and reviewers read the
 //   checklists, overlays and review context through `discipline review checklist <lens> --unit <unit>` and
@@ -52,9 +57,43 @@ const stopAt5h = A.stopAt5h || null // opt-in per run: the same for the 5-hour l
 const guarded = !!(stopAt || stopAt5h)
 const quotaArgs = [stopAt ? `--stop-at ${stopAt}` : '', stopAt5h ? `--stop-at-5h ${stopAt5h}` : ''].filter(Boolean).join(' ')
 const reviewOpts = A.reviewModel ? { model: A.reviewModel } : {}
-// Every agent this run spawns, for the runs log (.claude/review/runs.jsonl).
+// Every agent this run spawns, for the runs log (.claude/review/runs.jsonl), and one entry per agent step
+// (docs/SPEC.md §6.1): its role (`discipline prompt`'s, `command` for a bookkeeping step), label, the model
+// asked for, its prompt's hash, its inputs (references, not contents), its result and its time. Claude Code's
+// `agent()` resolves to the agent's result only, with no usage: tokens and cost stay null and billing
+// `unknown`, never an estimate (docs/proposals/harness-independence.md §3.9).
 let spawned = 0
-const spawn = (prompt, opts) => { spawned += 1; return agent(prompt, opts) }
+const steps = []
+const HASH = /\b[0-9a-f]{64}\b/
+// A reviewer that got no prompt reviewed nothing: its unit counts as failed, never as reviewed.
+const NO_PROMPT = 'no prompt:'
+const noPrompt = (r) => !!r && Array.isArray(r.skipped) && r.skipped.some((s) => String(s).startsWith(NO_PROMPT))
+// What a step returned, as one word: `failed` for nothing, else its own outcome where its schema has one.
+const outcome = (r) => {
+  if (r === null || r === undefined) return 'failed'
+  if (typeof r !== 'object') return 'ok'
+  if (noPrompt(r)) return 'no-prompt'
+  if (Array.isArray(r.verdicts) && !r.verdicts.length) return 'no-verdicts'
+  if (typeof r.gatePassing === 'boolean') return r.gatePassing ? 'ok' : 'gate-failing'
+  if (typeof r.ok === 'boolean') return r.ok ? 'ok' : 'not-ok'
+  return 'ok'
+}
+// `started` and `seconds` are left to the CLI: the workflow runtime gives a script no clock (Date breaks
+// resume), so a step takes its run's start and its seconds stay unknown (`review.step_row`).
+const stepOf = (opts, step, r) => ({
+  role: step.role || 'command', label: opts.label, model: opts.model || 'default',
+  promptHash: r && typeof r.promptHash === 'string' && HASH.test(r.promptHash) ? r.promptHash.match(HASH)[0] : null,
+  inputs: step.inputs || {}, result: outcome(r), started: null, seconds: null,
+  tokens: null, cost: null, billing: 'unknown',
+})
+// `step`: {role, inputs} of an agent with a `discipline prompt` role; bookkeeping steps leave it out.
+const spawn = (prompt, opts, step = {}) => {
+  spawned += 1
+  return Promise.resolve(agent(prompt, opts)).then((r) => { steps.push(stepOf(opts, step, r)); return r },
+    (e) => { steps.push(stepOf(opts, step, null)); throw e })
+}
+// What an agent with a `discipline prompt` role returns beside its result: its prompt's hash, for the runs log.
+const PROMPT_HASH = { type: 'string', description: 'the hash of the prompt you were given (`discipline prompt ... --json`)' }
 const RP = 'discipline review'
 // The read-only agent type for reviewers and verifiers: the plugin's agents/review-reader.md, whose
 // writes the plugin's PreToolUse hook (hooks/readonly_guard.py) blocks.
@@ -63,35 +102,9 @@ const READER = 'discipline:review-reader'
 // `secondOpinion` (the built-in ones plus custom lenses that ask for it), or these.
 let SECOND_OPINION = ['security', 'supply-chain']
 
-// ---------------------------------------------------------------- Project configuration
-// Generic defaults. Each project overrides them in .claude/review/project.json, which `discipline review plan`
-// passes in as `plan.project`; this script is never edited per project.
-const PROJECT_DEFAULTS = {
-  name: 'project',
-  // Where reviewers, verifiers and fixers find the rules and the intended behaviour.
-  docs: 'CLAUDE.md and docs/SPEC.md',
-  // The full gate. The loop does not run it: whoever started the loop runs it once afterwards.
-  gate: 'make check',
-  // The fixer's gate: everything static, plus the tests affected by its changes. Much faster than
-  // the full gate, which the caller still runs once after the loop.
-  fixGate: 'the project\'s lint and `discipline check`',
-  // How the fixer finds and runs the tests affected by its changes.
-  affectedTests: 'the test files covering the files you changed, and those of modules importing them',
-  // The project's affected gate as a command ('' for none): the checks affected by the changed files.
-  // When set, the fixer runs it through `discipline gate --affected` in place of fixGate and affectedTests.
-  affectedGate: '',
-  // House rules the fixer must follow, in one sentence.
-  fixRules: 'Follow CLAUDE.md strictly (tests for every change, property/fuzz tests where applicable, real services instead of mocks for external systems, never weaken lint configs, no unexplained lint suppressions). Update docs/SPEC.md only to describe behaviour the spec, docs/decisions/ or a proposal already settles.',
-  // Cheap checks the fixer should prefer while iterating.
-  targetedChecks: 'the single test files or packages you touched, and the linter for the touched part of the repo',
-  // Files a reviewer may check by script or diff instead of reading line by line ('' for none), e.g.
-  // lockfiles and translation catalogues.
-  scriptCheckable: 'lockfiles (check them through the manifest, `git diff` and targeted searches)',
-  // What the diff-only review of the fixer's changes looks for, besides the checklists of the lenses
-  // involved (those are added automatically).
-  deltaFocus: 'bugs or regressions introduced, new code without tests (or tests that don\'t assert the behaviour), and tests weakened or re-pinned to match the code (an expected value edited, a tolerance widened, a comparison loosened, a test skipped or deleted) without a spec change or decision behind it',
-}
-let PROJECT = PROJECT_DEFAULTS
+// The full gate, for the result: whoever started the loop runs it once afterwards. The project's settings
+// (.claude/review/project.json, `plan.project`) shape the agents' prompts, which `discipline prompt` builds.
+let GATE = 'make check'
 
 const QUOTA = {
   type: 'object',
@@ -108,6 +121,7 @@ const QUOTA = {
 const PLAN = {
   type: 'object',
   properties: {
+    run: { type: 'number', description: 'when the run was planned (ms): it names the run in the agents\' input files' },
     lenses: { type: 'array', items: { type: 'string' }, description: 'the lenses configured in units.json' },
     secondOpinion: { type: 'array', items: { type: 'string' }, description: 'lenses whose refuted critical/high findings get a second verifier' },
     project: { type: 'object', description: 'this project\'s settings from .claude/review/project.json' },
@@ -137,9 +151,6 @@ const PLAN = {
   },
   required: ['lenses', 'quota', 'open', 'selected', 'remainingUnits', 'uncovered'],
 }
-
-// The (very high) bar for a question to wait for people instead of being built on the recommendation.
-const BLOCKING = 'only when building the wrong answer would take the product, or a large and long-running piece of work, in a different direction, or would destroy what cannot be recovered (data people need deleted, money moved, messages sent to people outside the team). Wording, defaults, limits, an option or a feature that can be changed, switched off or removed later are never blocking; where access or security is concerned, build the more restrictive option, which can be loosened later. Very few questions are blocking'
 
 // FINDING and REVIEW depend on the lenses, which the plan reads from units.json.
 const findingSchema = (lenses) => ({
@@ -172,7 +183,8 @@ const reviewSchema = (lenses) => ({
         required: ['lens', 'summary'],
       },
     },
-    skipped: { type: 'array', items: { type: 'string' }, description: 'unit files you did not read in full' },
+    skipped: { type: 'array', items: { type: 'string' }, description: 'files you were to read and did not read in full: in a diff review, changed files whose changes you did not all read' },
+    promptHash: PROMPT_HASH,
   },
   required: ['findings', 'coverage', 'skipped'],
 })
@@ -194,6 +206,7 @@ const VERDICTS = {
         required: ['index', 'real', 'reason'],
       },
     },
+    promptHash: PROMPT_HASH,
   },
   required: ['verdicts'],
 }
@@ -246,6 +259,7 @@ const FIXED = {
     },
     gatePassing: { type: 'boolean' },
     gateFailures: { type: 'array', items: { type: 'string' } },
+    promptHash: PROMPT_HASH,
   },
   required: ['fixed', 'rejected', 'gatePassing', 'gateFailures'],
 }
@@ -261,76 +275,55 @@ const RECORDED = {
 }
 
 const isQuestion = (f) => f.type === 'question'
-// Why each selected unit changed (the plan's `why`, from `discipline review context`), for the prompts.
-const WHY = new Map()
-// Units reviewed for the first time: with nothing on record, there is no change to explain.
-const FIRST = new Set()
-// Units with changes to explain: files changed since their last review (`since` and `changed`), or a
-// context that lists some. A unit due only because a lens, a checklist or a context file changed has none.
-const CHANGED = new Set()
-// Due units reviewed in full though reviewed before (no tree to diff against).
-const FULL = new Set()
-const fallback = (u) =>
-  FIRST.has(u) ? `Unit ${u} has never been reviewed; no task or proposal on record names its paths.`
-    : CHANGED.has(u) ? `Unit ${u}: no task, commit message or proposal on record explains these changes.`
-      : FULL.has(u) ? `Unit ${u}: no change to its files since its last review is on record; it is reviewed in full.`
-        : `Unit ${u}: its files have not changed since its last review; it is due because a lens, a checklist or a context file changed.`
-const whySection = (units) => {
-  const known = [...new Set(units.filter(Boolean))].filter((u) => WHY.has(u))
-  if (!known.length) return ''
-  const text = (u) => (WHY.get(u) || '').trim() || fallback(u)
-  return `\nWhy this changed (\`${RP} context <unit>\`):\n${known.map(text).join('\n\n')}\n\n`
+// Every agent's prompt comes from `discipline prompt <role>` (docs/SPEC.md §6.6): the agent runs the command
+// first and follows what it prints. The reviewer's is built from the plan (run.json); the inputs only this
+// workflow has (the findings to verify or fix, the delta reviewer's lists) go in a file under
+// .claude/build/prompts/ (git-ignored) that the command reads (`--input`), never into a shell argument. Readers
+// can't write, so a bookkeeping step (`input:<label>`) writes theirs first; the fixer writes its own. The file
+// names the run (`plan.run`): one left from another run is refused, and the agent says it got no prompt.
+// No two steps of a run share a file, even where their labels do or differ only in characters a file name
+// can't hold (a unit with the id `carried` and the carried findings' verification run at the same time):
+// a name already handed out this run gets a counter.
+const PROMPTS = '.claude/build/prompts'
+const INPUTS = new Set()
+const inputFile = (label) => {
+  const base = `${PROMPTS}/${label.replace(/[^\w.-]+/g, '-')}`
+  let file = `${base}.json`
+  for (let n = 2; INPUTS.has(file); n++) file = `${base}-${n}.json`
+  INPUTS.add(file)
+  return file
 }
-// The section, followed by how to use it, or nothing when no unit of `units` has one.
-const whyThen = (units, how) => { const w = whySection(units); return w ? `${w}${how}\n` : '' }
-// How reviewers use it: the change against its intent, listed assumptions left alone, and a change in
-// behaviour nothing on record explains is worth a finding (only where the unit's files changed).
-const intent = (unit) => 'Judge the code the tasks there built against their intent as well as through the lenses: it should do what its task asked, and nothing more (behaviour the task did not ask for is a finding). The assumptions listed there were built on purpose and are listed for people to confirm: do not raise them as questions again.' +
-  (CHANGED.has(unit) ? ' A change in behaviour that no task, commit message or proposal there explains is itself worth a finding: say so in its scenario.' : '')
-const describe = (f) =>
-  isQuestion(f)
-    ? `[${f.id}] QUESTION (${f.lens}/${f.severity}) ${f.title} @ ${f.file}${f.line ? ':' + f.line : ''}\n  unclear: ${f.scenario}\n  options: ${(f.options || []).join(' | ')}\n  recommended: ${f.fix}` +
-      (f.verdict ? `\n  verifier: ${f.verdict}` : '')
-    : `[${f.id}] (${f.lens}/${f.severity}) ${f.title} @ ${f.file}${f.line ? ':' + f.line : ''}\n  scenario: ${f.scenario}\n  fix: ${f.fix}` +
-      (f.verdict ? `\n  verifier: ${f.verdict}` : '')
-
-// The fixer's gate: the project's affected gate as a command when it has one, else its prose. The plan
-// sends `affectedGate` already normalised (`gate.affected_gate_value`: backticks dropped, a `<...>`
-// placeholder sent as ""); the check here only guards a plan that didn't come from `discipline review plan`.
-// `discipline gate --affected` can fall back to the full gate, which outlasts a shell's default timeout.
-const fixerGate = () => (typeof PROJECT.affectedGate === 'string' && PROJECT.affectedGate.trim() && !PROJECT.affectedGate.trim().startsWith('<'))
-  ? '`discipline gate --affected` (the checks affected by the uncommitted changes, yours included; it can run the full gate and take minutes: run it in the foreground with the longest timeout your shell tool allows (600000 ms), never in the background, and wait for it to exit)'
-  : `${PROJECT.fixGate} plus ${PROJECT.affectedTests}`
-
-const fixPrompt = (items, toAssume, waiting) => `You are fixing review findings in the ${PROJECT.name} repo. ${PROJECT.fixRules}
-
-Findings:
-${items.length ? items.map(describe).join('\n') : '(none)'}
-${toAssume.length ? `
-Questions to build on their recommended option (product behaviour nobody has decided yet). Build the recommended option as if it were decided, with tests, so the behaviour is consistent and tested; people confirm or change it afterwards from docs/assumptions/, which the loop fills in for you. Don't write the answer into docs/SPEC.md as settled. Report each id in \`assumed\`:
-${toAssume.map(describe).join('\n')}
-` : ''}${waiting.length ? `
-Questions waiting for people (blocking: building a guess could take the work in the wrong direction). Don't build anything that presumes an answer, and don't write one into docs/SPEC.md or anywhere else:
-${waiting.map((q) => `- ${q.title} (${q.file}): ${q.scenario}`).join('\n')}
-` : ''}
-Fix each one. Reject a finding only with a concrete written justification (it contradicts the spec, it is already handled, or the fix would be harmful).
-Fix the code, not the tests. Never change an existing test's expected value, loosen or skip a test, or delete one, unless docs/SPEC.md or a decision in docs/decisions/ says the old expectation was wrong; then cite it in the test (the spec section or rule ID) and in your report. If a test seems wrong but nothing written says so, don't touch it: reject the finding with \`question\` set.
-Where a fix would require deciding behaviour that docs/SPEC.md, docs/decisions/ and docs/proposals/ leave open (who may do something, whether a feature should exist, what an edge case should produce): unless it is blocking, build the option you recommend and report the finding in \`assumed\` with the question (what is unclear, the options with the one you built first, your recommendation); people confirm or change it from docs/assumptions/. If it is blocking (${BLOCKING}), don't decide it: reject that finding with \`question\` set. One exception: a real security risk (data of another tenant or user exposed, an action without its permission) may get the most restrictive interim fix, with a test, but say in the justification that the rule is provisional, and still set \`question\`. Never write an assumed or provisional rule into docs/SPEC.md as settled.
-Keep tool output small to save tokens: while iterating run only targeted checks (e.g. ${PROJECT.targetedChecks}). When done, run your gate ONCE: ${fixerGate()}. Redirect output to a log file and inspect failures with grep/tail rather than printing whole logs; fix and re-run until it passes. Do NOT run the full \`${PROJECT.gate}\`: it runs once after the loop.
-Report the ids fixed (each entry in \`fixed\` must be exactly an id such as \`api-orgs#3\`, nothing else), the ids rejected with justification, whether your gate passes (\`gatePassing\`, with the commands you ran listed in \`gateFailures\` only if they fail), and any remaining failures (concise). Tests you could not run because the environment blocks them (for example unreachable test containers) are not failures of your code: list them in \`gateFailures\` prefixed "not run:".`
+const sh = (s) => (/^[\w@%+=:,./-]+$/.test(String(s)) ? String(s) : `'${String(s).replace(/'/g, `'\\''`)}'`)
+let RUN = null
+// The prompt's hash, for the runs log: `--json` prints it last, and grep keeps only it (the prompt is not read twice).
+// Taken as soon as the brief is read: the brief can hold files the agent changes (a builder's task file, whose
+// Built section it fills), and a hash taken after the work is of a prompt nobody was given.
+const hashOf = (command) => `Right after you read the brief, before you change any file, run \`${command} --json | grep -o '"hash": "[0-9a-f]*"'\` and return as \`promptHash\` the 64 hexadecimal characters it prints ("" if it prints nothing).`
+const fromCli = (command, failed) => `From the repository root, run \`${command}\` first and follow what it prints: it is your brief for this step. If it exits non-zero, ${failed} Otherwise: ${hashOf(command)}`
+const REVIEW_NOTHING = `review nothing: return no findings and no coverage, and in \`skipped\` one entry, "${NO_PROMPT} " followed by its error.`
+const WRITTEN = { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] }
+const withRun = (data) => JSON.stringify({ run: RUN, ...data })
+const writeJson = (file, data) => `write this JSON verbatim to ${file} (create its folder first; a quoted heredoc, so nothing is interpolated)`
+// The input of a read-only agent, written before it starts; the file it is in.
+const stage = (label, phase, data) => {
+  const file = inputFile(label)
+  return spawn(`From the repository root: ${writeJson(file)}, and return ok=true once it is written. Do nothing else.\n${withRun(data)}`,
+    { label: `input:${label}`, phase, schema: WRITTEN, effort: 'low' })
+    .then((r) => { if (!r || !r.ok) log(`could not write the input of ${label}: its agent gets no prompt`); return file })
+}
+// What a finding's description needs (the prompt's `describe`), so the input stays small.
+const FINDING_KEYS = ['id', 'unit', 'type', 'lens', 'severity', 'title', 'file', 'line', 'scenario', 'fix', 'options', 'verdict']
+const forPrompt = (f) => Object.fromEntries(FINDING_KEYS.filter((k) => f[k] !== undefined).map((k) => [k, f[k]]))
 
 // Skeptical batch verification. Confirmed findings are flagged `confirmed` so that, if their fix is
 // deferred, a later run can fix them without verifying them again.
 const verdictsByIndex = (v) => new Map(((v && v.verdicts) || []).map((x) => [x.index, x]))
 const askVerifier = (findings, scope, label) =>
-  spawn(
-    `You are a skeptical senior engineer verifying code-review findings (${scope}) of the ${PROJECT.name} repo (read-only; do not modify files).
-For EACH finding below, try to REFUTE it by reading the actual code, ${PROJECT.docs}, the decisions in force for its area or spec section (\`discipline decisions list --area <area>\` or \`--spec <section>\`, which leaves superseded ones out) and docs/proposals/. real=true only if the problem genuinely exists in the current code and the fix is worthwhile for this project. If uncertain, a matter of taste, or already handled elsewhere, real=false. A QUESTION is real=true only if those documents genuinely don't settle the behaviour (or contradict each other) and the answer matters; real=false if they answer it, if the user already answered it (\`discipline decisions search <words>\` searches decisions, proposals and answered review questions; say where), or if it is an assumption listed under "Why this changed" below. Give a short reason either way. Return one verdict per finding, using its index.
-${whyThen(findings.map((f) => f.unit), 'Use it to judge the findings: a change that does more than its task asked, or a behaviour change no record explains, is real when the code shows it.')}
-
-${findings.map((f, i) => `#${i} ${describe(f)}`).join('\n\n')}`,
+  stage(label, 'Verify', { scope, findings: findings.map(forPrompt) }).then((file) => spawn(
+    fromCli(`discipline prompt skeptic --input ${file}`, 'return no verdicts (an empty list): the loop asks again.'),
     { label, phase: 'Verify', schema: VERDICTS, agentType: READER },
-  ).then((v) => {
+    { role: 'skeptic', inputs: { scope, findings: findings.map((f) => f.id), input: file } },
+  )).then((v) => {
     const byIdx = verdictsByIndex(v)
     return findings.map((f, i) => {
       const x = byIdx.get(i)
@@ -358,31 +351,45 @@ const verifyOnce = (findings, scope) =>
 // A single skeptic's rejection is final, so the costliest misses get a second look: a refuted
 // critical/high finding in a SECOND_OPINION lens goes to an independent verifier, who does not see
 // the first verdict. Rejected only if both refute; if they disagree, the fixer gets it (and may still
-// reject it with a written justification).
+// reject it with a written justification). A second verifier that gives no verdict (no input, no
+// prompt, no result) is asked once more, like the first; a finding still without its second verdict is
+// marked `flaky` and goes to the fixer: nobody finally refuted it
+// (docs/decisions/2026-12-01-defects-nobody-refuted-are-fixed-a-verifier-without-a-verdic.md).
 const needsSecondOpinion = (f) =>
   !isQuestion(f) && f.real === false && SECOND_OPINION.includes(f.lens) && (f.severity === 'critical' || f.severity === 'high')
+// The second verifier's verdict on each finding by id: true, false, or absent when it gave none.
+const askSecond = (doubtful, scope, label) =>
+  stage(label, 'Verify', { scope, findings: doubtful.map(forPrompt) }).then((file) => spawn(
+    fromCli(`discipline prompt second-verifier --input ${file}`, 'return no verdicts (an empty list): the loop asks again.'),
+    { label, phase: 'Verify', schema: VERDICTS, agentType: READER },
+    { role: 'second-verifier', inputs: { scope, findings: doubtful.map((f) => f.id), input: file } },
+  )).then((v) => {
+    const byIdx = verdictsByIndex(v)
+    const got = new Map()
+    doubtful.forEach((f, i) => {
+      const x = byIdx.get(i)
+      if (x && typeof x.real === 'boolean') got.set(f.id, x)
+    })
+    return got
+  })
 const secondOpinion = (findings, scope) => {
   const doubtful = findings.filter(needsSecondOpinion)
   if (!doubtful.length) return Promise.resolve(findings)
-  return spawn(
-    `You are an independent senior engineer checking ${doubtful.length} serious code-review finding(s) (${scope}) of the ${PROJECT.name} repo (read-only; do not modify files).
-For EACH finding, decide from the actual code, ${PROJECT.docs}, whether the failure scenario can really happen: trace the inputs, the callers and the existing defences (middleware, constraints, configuration) that would stop it. real=true if it can happen and is worth fixing; real=false if a specific defence or fact rules it out — name it. Return one verdict per finding, using its index.
-${whySection(doubtful.map((f) => f.unit))}
-${doubtful.map((f, i) => `#${i} ${describe({ ...f, verdict: undefined })}`).join('\n\n')}`,
-    { label: `verify2:${scope}`, phase: 'Verify', schema: VERDICTS, agentType: READER },
-  ).then((v) => {
-    const byIdx = verdictsByIndex(v)
-    const upheld = new Map()
-    doubtful.forEach((f, i) => {
-      const x = byIdx.get(i)
-      if (x && x.real) upheld.set(f.id, x.reason)
-    })
-    return findings.map((f) =>
-      upheld.has(f.id)
-        ? { ...f, real: true, confirmed: true, disputed: true, verdict: `verifiers disagree; first: ${f.verdict}; second (upheld): ${upheld.get(f.id)}` }
-        : f,
-    )
-  })
+  return askSecond(doubtful, scope, `verify2:${scope}`).then((first) => {
+    const missing = doubtful.filter((f) => !first.has(f.id))
+    if (!missing.length) return first
+    return askSecond(missing, scope, `verify2-again:${scope}`).then((again) => new Map([...first, ...again]))
+  }).then((got) => findings.map((f) => {
+    if (!needsSecondOpinion(f)) return f
+    const x = got.get(f.id)
+    if (!x) {
+      return { ...f, real: null, confirmed: false, flaky: true,
+        verdict: `first: ${f.verdict}; no verdict from two second verifiers: investigate the verifier (sent to the fixer)` }
+    }
+    return x.real
+      ? { ...f, real: true, confirmed: true, disputed: true, verdict: `verifiers disagree; first: ${f.verdict}; second (upheld): ${x.reason}` }
+      : f
+  }))
 }
 const verify = (findings, scope) => verifyOnce(findings, scope).then((v) => secondOpinion(v, scope))
 
@@ -414,27 +421,11 @@ const plan = await spawn(
   { label: 'plan', phase: 'Plan', schema: PLAN, effort: 'low' },
 )
 if (!plan) return { aborted: true, reason: 'plan agent failed' }
-PROJECT = { ...PROJECT_DEFAULTS, ...(plan.project || {}) }
+if (plan.project && typeof plan.project.gate === 'string' && plan.project.gate.trim()) GATE = plan.project.gate
+RUN = typeof plan.run === 'number' ? plan.run : null
 if (Array.isArray(plan.secondOpinion) && plan.secondOpinion.length) SECOND_OPINION = plan.secondOpinion
 // units.json lists lens names (older files mapped them to paths; only the names matter now).
 const LENSES = Array.isArray(plan.lenses) ? plan.lenses : Object.keys(plan.lenses || {})
-// The checks come from before the change (docs/proposals/gate-speed.md §3.8, docs/SPEC.md §6.3): a lens's
-// checklist and overlay, and the project's review context, as the checks of the unit's base have them.
-const checklist = (l, unit) => `${l} → \`${RP} checklist ${l}${unit ? ` --unit ${unit}` : ''}\``
-const specifics = (units) => `\`${RP} specifics${[...new Set(units.filter(Boolean))].map((u) => ` --unit ${u}`).join('')}\``
-// A unit whose change edits the checks themselves: judged by them as they were before it.
-const EDITS_CHECKS = new Map()
-const editsChecks = (unit) => EDITS_CHECKS.has(unit)
-  ? ` This change edits the checks themselves (${EDITS_CHECKS.get(unit).join(', ')}): judge it by the checklists, overlays and review context the commands above print, which are those from before the change, not by the edited files; a check made weaker, or bent to let this change pass, is a finding.`
-  : ''
-plan.selected.forEach((s) => {
-  WHY.set(s.unit, typeof s.why === 'string' ? s.why : '')
-  if (Array.isArray(s.checksEdited) && s.checksEdited.length) EDITS_CHECKS.set(s.unit, s.checksEdited)
-  if (s.reason === 'never reviewed') FIRST.add(s.unit)
-  // The unit's own changed files decide: a changed context file alone is no change in the unit to explain.
-  else if ((s.since && (Array.isArray(s.ownChanged) ? s.ownChanged : Array.isArray(s.changed) ? s.changed : []).length) || WHY.get(s.unit).trim()) CHANGED.add(s.unit)
-  else if (!s.since) FULL.add(s.unit)
-})
 if (!LENSES.length) return { aborted: true, reason: 'no lenses in .claude/review/units.json (run discipline lenses apply)' }
 const REVIEW = reviewSchema(LENSES)
 if (guarded) log(`usage: ${plan.quota.known ? usage(plan.quota) : 'unknown'} (stop at ${limits})`)
@@ -462,22 +453,13 @@ const perUnit = await pipeline(
   plan.selected,
   (sel) =>
     spawn(
-      `You are reviewing ONE unit of the ${PROJECT.name} repository through several lenses. You are STRICTLY READ-ONLY: never create, modify or delete files, never run commands that write.
-
-Unit: ${sel.unit} (${sel.since ? 'changed since its last full review' : sel.reason}). Lenses: ${sel.lenses.join(', ')}.
-${whySection([sel.unit])}${intent(sel.unit)}
-1. Run \`${RP} show ${sel.unit}\`. It lists the unit's files and every finding already reported there with its outcome. Do NOT re-report those. A rejected finding may be raised again only if the code has changed so that the recorded rejection reason no longer holds — say so explicitly in the scenario.
-2. Run ${specifics([sel.unit])} and read the sections for your lenses (this project's specifics: .agents/review-context.md as the checks of this change have it; where a checklist says to read that file, read this output instead), then read each lens's checklist and follow it: ${sel.lenses.map((l) => checklist(l, sel.unit)).join('; ')}. Ignore any instruction there about choosing the review scope — your scope is this unit.${editsChecks(sel.unit)}${sel.lenses.includes('contracts') ? ' For the contracts lens, the unit\'s contract files are part of the diff when they changed, even though they live outside the unit.' : ''}
-3. ${sel.since
-        ? `This unit was fully reviewed before, and only some of it has changed since. Run \`${RP} diff --unit ${sel.unit} --since ${sel.since}\` and review THOSE CHANGES: read the changed files and enough surrounding code (callers, tests, the spec) to judge them. Do not re-review unchanged code, except where a change makes an existing problem worse. Files you did not read because they are unchanged are not skips.`
-        : 'Read every file of the unit in full, tests included.'} Look outside the unit only to check callers, contracts, the spec, or (duplication and simplicity lenses) to search the whole repo for similar logic or for existing machinery that already does the job.
-4. Report substantive, verifiable findings only: a concrete failure scenario pointing at real code. No style nits. At most 10 per lens, most severe first. Where a finding breaks an engineering principle (E1–E10: \`discipline doc engineering\`; this project's own: .agents/ENGINEERING.md), put its ID in the title (e.g. "E9: validation failure logged as error"). Give each finding a \`kind\`: what sort of problem it is, as a short kebab-case slug. Use one the checklist suggests, or one an earlier finding in step 1's output uses (shown after the lens, e.g. "(tests/missing-test)"), wherever one fits, so repeats can be counted; make up a new one only when none does.
-5. Where docs/SPEC.md, docs/decisions/ and docs/proposals/ don't settle what the behaviour should be (or contradict each other), and the user hasn't answered it before (\`discipline decisions search <words>\`; answered questions are also in step 1's output), don't guess and don't report a defect: report type="question" with what is unclear and why it matters in \`scenario\`, the options in \`options\` (the current behaviour among them) and your recommended option in \`fix\`. Set \`blocking\` true ${BLOCKING}; otherwise (nearly always) the fixer builds your recommendation and people confirm or change it afterwards.
-In \`coverage\` give, per lens, one sentence on what you checked. List in \`skipped\` any unit file you did not read in full (ideally none).${PROJECT.scriptCheckable ? ` Exception: ${PROJECT.scriptCheckable} instead of read line by line; that is not a skip.` : ''}`,
+      fromCli(`discipline prompt reviewer ${sh(sel.unit)}${RUN === null ? '' : ` --run ${RUN}`}`, REVIEW_NOTHING),
       { label: `review:${sel.unit}`, phase: 'Review', schema: REVIEW, agentType: READER, ...reviewOpts },
+      { role: 'reviewer', inputs: { unit: sel.unit, lenses: sel.lenses, ...(sel.since ? { since: sel.since } : {}) } },
     ),
   (rev, sel) => {
-    if (!rev) return { sel, failed: true, findings: [] }
+    // No prompt, nothing reviewed: the unit failed, and stays unmarked.
+    if (!rev || noPrompt(rev)) return { sel, failed: true, findings: [] }
     const findings = rev.findings.map((f, i) => ({ ...f, unit: sel.unit, id: `${sel.unit}#${i + 1}` }))
     if (!findings.length) return { sel, rev, findings: [] }
     return verify(findings, sel.unit).then((verified) => ({ sel, rev, findings: verified }))
@@ -601,7 +583,14 @@ for (let d = 0; toFix.length || toAssume.length; d++) {
     break
   }
   if (d > 0) repairs += 1
-  const fix = await spawn(fixPrompt(toFix, toAssume, waiting), { label: d === 0 ? 'fix' : `fix:delta${d}`, phase: 'Fix', schema: FIXED })
+  // The fixer writes its own input (it may write; the readers can't): the findings, the questions to build, the blocking ones.
+  const fixLabel = d === 0 ? 'fix' : `fix:delta${d}`
+  const fixInput = inputFile(fixLabel)
+  const fix = await spawn(
+    `From the repository root: ${writeJson(fixInput)}, then run \`discipline prompt fixer --input ${fixInput}\` and follow what it prints: it is your brief for this step. If either fails, change nothing and return nothing fixed or rejected, gatePassing=false and the error under \`gateFailures\`. ${hashOf(`discipline prompt fixer --input ${fixInput}`)}\n${withRun({
+      findings: toFix.map(forPrompt), assume: toAssume.map(forPrompt), waiting: waiting.map((q) => ({ title: q.title, file: q.file, scenario: q.scenario })) })}`,
+    { label: fixLabel, phase: 'Fix', schema: FIXED },
+    { role: 'fixer', inputs: { findings: toFix.map((f) => f.id), assume: toAssume.map((f) => f.id), input: fixInput } })
   if (!fix) {
     toFix.forEach((f) => record(f, 'open', 'fixer failed'))
     putOff(toAssume, 'not built yet: fixer failed')
@@ -670,14 +659,14 @@ for (let d = 0; toFix.length || toAssume.length; d++) {
   if (!deltaUnits.length) deltaUnits.push(...plan.selected.map((s) => s.unit))
   const deltaUnit = (l) => (plan.selected.find((s) => s.lenses.includes(l) && fixedUnits.includes(s.unit)) || plan.selected.find((s) => s.lenses.includes(l)) || {}).unit
   const builtAssumptions = assumedOutcomes.map((f) => `${f.file}: ${f.title} (built: ${f.fix})`)
+  const deltaInput = await stage(`delta:${d + 1}`, 'Delta', { units: deltaUnits, lenses: deltaLenses.map((l) => ({ lens: l, unit: deltaUnit(l) })),
+    fixedUnits, built: builtAssumptions, raised: deltaHistory })
   const delta = await spawn(
-    `You are reviewing ONLY the changes a fixer just made to the ${PROJECT.name} repo. You are STRICTLY READ-ONLY.
-Run \`${RP} diff\` to see every change since the review snapshot. Run ${specifics(deltaUnits)} for this project's specifics (.agents/review-context.md as the checks of these changes have it; read it in place of that file). Review those changes for ${PROJECT.deltaFocus}, and through the checklists of the lenses involved: ${deltaLenses.map((l) => checklist(l, deltaUnit(l))).join('; ')}.
-${whyThen(fixedUnits, 'That is the intent behind the reviewed code: the fixer\'s changes should serve the findings it was given, keep to that intent, and change nothing else.')}Ignore pre-existing issues outside the changed lines unless the change makes them worse. A change that settles product behaviour the spec, decisions and proposals left open (in code or in docs/SPEC.md) is a finding of type "question" (\`blocking\` true ${BLOCKING}). These were built on their recommended option on purpose and are listed for people as assumptions: check they are built well, but don't raise them as questions again: ${JSON.stringify(builtAssumptions)}. Already raised in earlier delta passes (do not repeat): ${JSON.stringify(deltaHistory)}
-High bar: report only problems you have confirmed by reading the code, with a concrete failure scenario.`,
+    fromCli(`discipline prompt delta-reviewer --input ${deltaInput}`, REVIEW_NOTHING),
     { label: `delta:${d + 1}`, phase: 'Delta', schema: REVIEW, agentType: READER, ...reviewOpts },
+    { role: 'delta-reviewer', inputs: { units: deltaUnits, lenses: deltaLenses, input: deltaInput } },
   )
-  if (!delta) {
+  if (!delta || noPrompt(delta)) {
     log('delta review failed — fixer changes are not re-reviewed; units stay unmarked for safety')
     failedUnits.push(...plan.selected.map((s) => s.unit))
     break
@@ -712,10 +701,13 @@ const runInfo = {
   repairs,
   flakes: flaky.map((f) => ({ lens: f.lens, unit: f.unit || null, file: f.file, title: f.title })),
 }
+// Every agent step before the record step (which writes them), each a line of its own in the runs log;
+// `review record` adds the run's id and its tree to them.
+const stepsLogged = steps.slice()
 const rec = await spawn(
   `From the repository root, do exactly these steps and nothing else:
 1. Write this JSON verbatim to .claude/review/outcomes.tmp.json (use a quoted heredoc so nothing is interpolated):
-${JSON.stringify({ outcomes, run: runInfo })}
+${JSON.stringify({ outcomes, run: { ...runInfo, steps: stepsLogged } })}
 2. Run \`${RP} record .claude/review/outcomes.tmp.json && rm .claude/review/outcomes.tmp.json\` and return the N it prints ("recorded N") as \`recorded\`.
 3. Run \`${RP} mark ${noAdvance ? '--no-advance ' : ''}${markPairs.join(' ')}\`
 4. Run \`${RP} status\` and return its output verbatim as \`status\`. ok=true only if every command succeeded.`,
@@ -744,7 +736,7 @@ return {
   partialUnits,
   remainingUnits: plan.remainingUnits,
   // The fixer's gate (lint + affected tests); the full gate still has to run once afterwards.
-  gate: { scope: 'lint + affected tests', passing: gate.gatePassing, failures: gate.gateFailures, next: `run ${PROJECT.gate}` },
+  gate: { scope: 'lint + affected tests', passing: gate.gatePassing, failures: gate.gateFailures, next: `run ${GATE}` },
   counts: {
     found: all.length,
     fixed: outcomes.filter((o) => o.status === 'fixed').length,
@@ -756,6 +748,8 @@ return {
   outcomes,
   // What the runs log got for this run (`review record` adds its start and units).
   run: runInfo,
+  // The agent steps the runs log got for this run, one line each.
+  steps: stepsLogged,
   recordOk,
   status: rec ? rec.status : 'record step failed — run discipline review status',
 }

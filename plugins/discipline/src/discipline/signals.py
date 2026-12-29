@@ -54,7 +54,14 @@ Times are milliseconds since the epoch (UTC), durations in days (one decimal); `
                count their agents are left out of the agent figures, and so are the findings fixed and
                tasks built while such a run ran; ratios need `minimum` runs of
                that loop; weeks:
-               {week, reviewAgents, reviewMinutes, fixed, buildAgents, buildMinutes, built}.
+               {week, reviewAgents, reviewMinutes, fixed, buildAgents, buildMinutes, built}; steps: the
+               agent steps of the runs log (`kind: step`), judged on their own like a signal (`title`,
+               `status`, `n`, `minimum`...): failed (steps whose agent returned nothing), noTokens,
+               noCost (steps the runtime reported no tokens or cost for), untimed (steps with no time:
+               Claude Code's workflow runtime gives a script no clock), roles: {role, steps, seconds,
+               medianSeconds, p90Seconds, failed, tokens, noTokens, cost, noCost, untimed} per role, most
+               steps first; the median and the 90th percentile (nearest rank) need `minimum` timed steps of the role,
+               tokens and cost are sums of what was reported (null when nothing was).
   gates        the gate runs of the runs log (`kind: gate`): runs, passed, failed (full gate runs);
                median (seconds, of the passing full runs: a failing run stops early); firstMedian,
                lastMedian (the earlier and later half of those runs), change (later over earlier),
@@ -87,6 +94,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import re
 import statistics
 import subprocess
@@ -102,7 +110,7 @@ RECORDS = ("docs/", ".agents/", ".claude/review/")  # rework counts code, not th
 
 # The data points a signal needs before its ratios mean anything.
 MINIMUM = {"findings": 10, "kinds": 5, "assumptions": 3, "tasks": 3, "flakes": 3, "rework": 1, "flow": 1,
-           "coverage": 1, "cost": 2, "gates": 6, "quality": 3, "verified": 5}
+           "coverage": 1, "cost": 2, "steps": 5, "gates": 6, "quality": 3, "verified": 5}
 # Gate time: the full gate is growing when the median of its later half of passing runs is this many
 # times the median of its earlier half.
 GATE_GROWTH = 1.25
@@ -130,6 +138,8 @@ ABOUT = {
     "coverage": ("Review coverage", "review ledger, units", "Where the risk is now"),
     "cost": ("Cost per run, fixed finding and built task", "runs log, review history, tasks",
              "What a change costs"),
+    "steps": ("Time and cost per agent step", "runs log (step lines)",
+              "The roles that take longest or fail most: their prompts, their inputs, their model"),
     "gates": ("Gate time", "runs log (gate runs)",
               "A full gate that keeps getting slower (its later runs' median 25% above its earlier ones'): run "
               "only the affected checks while building, make the gate itself faster"),
@@ -389,11 +399,54 @@ def cost(runs: list[dict], history: list[dict], built_at: list[int], since: int 
                                                          "buildMinutes", "built")))
 
 
+def _p90(values: list[float]) -> float | None:
+    """The 90th percentile by nearest rank: the smallest value at least 90% of the values are at or under."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    return round(ordered[max(0, math.ceil(0.9 * len(ordered)) - 1)], 1)
+
+
+def _measure(value, whole: bool = False) -> float | None:
+    """`value` if it is a non-negative number (a whole one when `whole`), else None: the one such check of
+    this module (`_seconds` reads with it too)."""
+    ok = isinstance(value, int if whole else (int, float)) and not isinstance(value, bool) and value >= 0
+    return value if ok else None
+
+
+def steps_signal(steps: list[dict], since: int = 0) -> dict:
+    """`steps`: the agent steps of the runs log (`review.steps()`): per role, how many, how long (median and
+    90th percentile, from MINIMUM["steps"] timed steps of the role; null with fewer, as under Claude Code's
+    workflow runtime, which gives a script no clock, with how many steps have no time: `untimed`), how many
+    failed (no result: the flakes), and the tokens and cost the runtime reported, with how many steps it
+    reported none for (never estimated)."""
+    kept = [s for s in steps if _started(s) is not None and s["started"] >= since]
+    by_role: dict[str, list[dict]] = {}
+    for s in kept:
+        by_role.setdefault(str(s.get("role") or "unknown"), []).append(s)
+    rows = []
+    for role, mine in by_role.items():
+        secs = [x for x in (_seconds(s) for s in mine) if x is not None]
+        enough = len(secs) >= MINIMUM["steps"]
+        tokens = [t for t in (_measure(s.get("tokens"), whole=True) for s in mine) if t is not None]
+        costs = [c for c in (_measure(s.get("cost")) for s in mine) if c is not None]
+        rows.append({"role": role, "steps": len(mine), "seconds": round(sum(secs), 1) if secs else None,
+                     "medianSeconds": _median(secs) if enough else None, "p90Seconds": _p90(secs) if enough else None,
+                     "failed": sum(1 for s in mine if s.get("result") == "failed"),
+                     "tokens": sum(tokens) if tokens else None, "noTokens": len(mine) - len(tokens),
+                     "cost": round(sum(costs), 4) if costs else None, "noCost": len(mine) - len(costs),
+                     "untimed": len(mine) - len(secs)})
+    rows.sort(key=lambda r: (-r["steps"], r["role"]))
+    return judged("steps", len(kept), "no agent step logged yet (the loops log one per agent from this release)",
+                  failed=sum(r["failed"] for r in rows), noTokens=sum(r["noTokens"] for r in rows),
+                  noCost=sum(r["noCost"] for r in rows), untimed=sum(r["untimed"] for r in rows), roles=rows)
+
+
 # ---------------------------------------------------------------- gates: time and first-time quality
 
 def _seconds(g: dict) -> float | None:
-    s = g.get("seconds")
-    return float(s) if isinstance(s, (int, float)) and not isinstance(s, bool) and s >= 0 else None
+    s = _measure(g.get("seconds"))
+    return None if s is None else float(s)
 
 
 def _started(g: dict) -> int | None:
@@ -894,7 +947,9 @@ def retro(since: str | None = None, now: int | None = None) -> dict:
         "rework": rework(reworked, sum(1 for c in commits if c["tasks"] and c["at"] >= since_ms), window),
         "flow": flow(task_rows, ledger, lenses_of, since_ms),
         "coverage": coverage(coverage_pairs(), now),
-        "cost": cost(runs, history, [r["built"] for r in task_rows if r["built"]], since_ms),
+        # The cost per agent step beside it (harness-independence/02): judged on its own, cost keeps its meaning.
+        "cost": {**cost(runs, history, [r["built"] for r in task_rows if r["built"]], since_ms),
+                 "steps": steps_signal(review.steps(), since_ms)},
         "gates": gate_time(gates, since_ms),
         "quality": quality(gates, task_rows, history, reworked, since_ms),
         "verified": verified(commits, since_ms),
@@ -927,12 +982,50 @@ def markdown(data: dict) -> str:
     for name, sig in s.items():
         out += [f"## {sig['title']}", "", f"From: {sig['from']}. Points at: {sig['action']}.", ""]
         if sig["status"] == "none":
-            out += [f"No data: {sig['note']}.", ""]
+            out += [f"No data: {sig['note']}."] + _logged_steps(sig) + [""]
             continue
         if sig["status"] == "little":
             out += [f"Too little data to read a trend ({sig['n']} of at least {sig['minimum']}); ratios are left out.", ""]
         out += _section(name, sig, data) + [""]
     return "\n".join(out).rstrip("\n") + "\n"
+
+
+def _logged_steps(sig: dict) -> list[str]:
+    """The per-step part of a cost signal that has no loop run in its window: still drawn when steps are
+    (each step is filtered by its own start, so a step can fall inside `--since` while its run does not)."""
+    steps = sig.get("steps")
+    return _steps_section(steps) if steps and steps.get("status") != "none" else []
+
+
+def steps_time_note(sig: dict) -> str:
+    """Why a role of the steps signal has no median, said only where it applies: steps with no time (their
+    time is unknown, never zero), and roles with some timed steps but fewer than `minimum`."""
+    roles = sig.get("roles") or []
+    untimed = sum(r.get("untimed", 0) for r in roles)
+    parts = []
+    if untimed:
+        parts.append(f"No time recorded for {untimed} of them (the runtime gives no clock): their time is unknown.")
+    if any(r["medianSeconds"] is None and r["steps"] - r.get("untimed", 0) > 0 for r in roles):
+        parts.append(f"Median and 90th percentile need at least {sig['minimum']} timed steps of a role.")
+    return " ".join(parts)
+
+
+def _steps_section(sig: dict | None) -> list[str]:
+    """The cost signal's per-step part: a sub-heading, then its data or why there is none."""
+    if not sig:
+        return []
+    out = ["", f"### {sig['title']}", ""]
+    if sig["status"] == "none":
+        return out + [f"No data: {sig['note']}."]
+    if sig["status"] == "little":
+        out += [f"Too little data to read a trend ({sig['n']} of at least {sig['minimum']}); ratios are left out.", ""]
+    out += [f"Steps: {sig['n']}, {sig['failed']} failed (no result); the runtime reported no tokens for {sig['noTokens']} "
+            f"and no cost for {sig['noCost']}{' (their cost unknown, never estimated)' if sig['noCost'] else ''}. "
+            f"{steps_time_note(sig)}", ""]
+    return out + _table(["Role", "Steps", "Seconds", "Median s", "90th percentile s", "Failed", "Tokens", "No tokens",
+                         "Cost", "No cost"],
+                        [[r["role"], r["steps"], r["seconds"], r["medianSeconds"], r["p90Seconds"], r["failed"], r["tokens"],
+                          r["noTokens"], r["cost"], r["noCost"]] for r in sig["roles"]])
 
 
 def _section(name: str, sig: dict, data: dict) -> list[str]:
@@ -994,7 +1087,7 @@ def _section(name: str, sig: dict, data: dict) -> list[str]:
                 f"per run {_fmt(r['agentsPerRun'])} agents and {_fmt(r['minutesPerRun'])} minutes; per fixed finding "
                 f"{_fmt(r['agentsPerFixed'])} agents and {_fmt(r['minutesPerFixed'])} minutes.",
                 f"Build: {b['runs']} runs, {_fmt(b['agents'])} agents, {b['minutes']} minutes, {b['built']} tasks built; "
-                f"per built task {_fmt(b['agentsPerTask'])} agents and {_fmt(b['minutesPerTask'])} minutes."]
+                f"per built task {_fmt(b['agentsPerTask'])} agents and {_fmt(b['minutesPerTask'])} minutes."] + _steps_section(sig.get("steps"))
     if name == "gates":
         lines = [f"Full gate runs: {sig['runs']}, {sig['passed']} passed, {sig['failed']} failed. Median of the passing "
                  f"runs: {_fmt(sig['median'])} s; earlier half {_fmt(sig['firstMedian'])} s, later half "

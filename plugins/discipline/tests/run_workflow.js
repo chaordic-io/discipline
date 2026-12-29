@@ -17,7 +17,12 @@ const agent = async (prompt, opts) => {
 }
 const pipeline = (items, first, then) => Promise.all(items.map(async (x) => then(await first(x), x)))
 const parallel = (fns) => Promise.all(fns.map((f) => f()))
-const run = new Function('agent', 'args', 'log', 'phase', 'parallel', 'pipeline', 'workflow', 'budget', `return (async () => {${body}\n})`)
+// As in Claude Code's workflow runtime, a script has no clock: Date.now() and new Date() throw there (they
+// would break resume), so they throw here too.
+const NO_CLOCK = 'Date.now() / new Date() are unavailable in workflow scripts (breaks resume)'
+const NoDate = function () { throw new Error(NO_CLOCK) }
+NoDate.now = () => { throw new Error(NO_CLOCK) }
+const run = new Function('agent', 'args', 'log', 'phase', 'parallel', 'pipeline', 'workflow', 'budget', 'Date', `return (async () => {${body}\n})`)
 // A nested workflow returns what `workflows` scripts for its name, or fails as an unknown one would; a list
 // scripts its calls in order, the last result repeating.
 const calls = []
@@ -31,6 +36,6 @@ const workflow = async (name, a) => {
   throw new Error(`unknown workflow ${name}`)
 }
 const logs = []
-run(agent, input.args || {}, (m) => logs.push(m), () => {}, parallel, pipeline, workflow, null)()
+run(agent, input.args || {}, (m) => logs.push(m), () => {}, parallel, pipeline, workflow, null, NoDate)()
   .then((result) => process.stdout.write(JSON.stringify({ result, prompts, types, calls, logs })))
   .catch((e) => { console.error(e.stack || String(e)); process.exit(1) })

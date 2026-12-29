@@ -1,6 +1,6 @@
 ---
 title: Harness independence - a DAG runner in the CLI, any agent CLI as a runner, evidence and cost at every step
-status: accepted             # proposal | accepted | building | built | dropped
+status: building             # proposal | accepted | building | built | dropped
 date: 2026-12-28
 accepted-by: [maintainer]    # who accepted it (names or roles); set by `discipline proposals accept`
 accepted: 2026-12-28         # the date it was accepted

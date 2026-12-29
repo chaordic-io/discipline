@@ -22,9 +22,13 @@ export const meta = {
 //   docs/ and the branch work files, and review state for the task's own units. `build integrate`
 //   refuses a worktree task when the repository changed meanwhile outside the records and the other
 //   tasks' paths. What a shell command writes into docs/ or a work file is left to the review.
-// - The builder's brief is the plan's `brief`: the task file, then the project's builder overlay
-//   (.agents/overlays/builder.md) under "## This project", added by `discipline build plan`; the loop passes
-//   it on unchanged, to the repair builder too.
+// - Every agent's prompt is built by the CLI (`discipline prompt <role>`, docs/SPEC.md §6.6; decision
+//   2026-12-28-the-loops-agents-get-their-prompts-from-discipline-prompt): the agent runs it first and follows
+//   what it prints, so any runner gives the same text. The builder's brief in it is the one `discipline build
+//   plan` gives: the task file, then the project's builder overlay (.agents/overlays/builder.md) under "## This
+//   project"; the repair builder gets it too. What only this workflow has (a failed check's output) is written by
+//   the bookkeeping step just before the agent (`resume:`, `confine:`) to a file under .claude/build/prompts/
+//   (git-ignored) that `discipline prompt ... --input` reads, never pasted into a shell argument.
 // - Builders report their assumptions instead of listing them; the loop lists them in the repository,
 //   so parallel builders never number items in the same checklist at once.
 // - Nothing failing the gate is committed: `discipline build commit` runs the gate first. Nothing
@@ -85,7 +89,8 @@ export const meta = {
 //   once per run.
 // - Every run ends by logging itself in .claude/review/runs.jsonl (`discipline build record`): when it
 //   started, the agents it spawned (the review loop it calls logs its own run), the tasks it started,
-//   the repair attempts, and the steps whose agent returned nothing (flakes).
+//   the repair attempts, and the steps whose agent returned nothing (flakes); and a line per agent step before
+//   it (role, label, model, prompt hash, inputs, result, start and seconds; docs/SPEC.md §6.1).
 
 const A = args || {}
 const RP = 'discipline'
@@ -94,16 +99,47 @@ const stopAt = A.stopAt || null
 const stopAt5h = A.stopAt5h || null
 const quotaArgs = [stopAt ? `--stop-at ${stopAt}` : '', stopAt5h ? `--stop-at-5h ${stopAt5h}` : ''].filter(Boolean).join(' ')
 const doReview = A.review !== false
-// What the runs log records: every agent spawned, and the steps whose agent returned nothing.
+// What the runs log records: every agent spawned, the steps whose agent returned nothing, and one entry per
+// agent step (docs/SPEC.md §6.1): its role (`discipline prompt`'s, `command` for a bookkeeping step), label,
+// the model asked for, its prompt's hash, its inputs (references, not contents), its result and its time.
+// Claude Code's `agent()` resolves to the agent's result only, with no usage: tokens and cost stay null and
+// billing `unknown`, never an estimate (docs/proposals/harness-independence.md §3.9).
 let spawned = 0
 const flakes = []
-const spawn = (prompt, opts) => {
+const steps = []
+const HASH = /\b[0-9a-f]{64}\b/
+// What a step returned, as one word: `failed` for nothing, else its own outcome where its schema has one.
+const outcome = (r) => {
+  if (r === null || r === undefined) return 'failed'
+  if (typeof r !== 'object') return 'ok'
+  if (r.blocking && typeof r.blocking === 'object' && r.blocking.question) return 'blocking'
+  if (typeof r.finished === 'boolean') return !r.finished ? 'unfinished' : (r.outcome === 'tasks' || r.outcome === 'returned' ? r.outcome : 'finished')
+  if (typeof r.ok === 'boolean') return r.ok ? 'ok' : 'not-ok'
+  return 'ok'
+}
+// `started` and `seconds` are left to the CLI: the workflow runtime gives a script no clock (Date breaks
+// resume), so a step takes its run's start and its seconds stay unknown (`review.step_row`).
+const stepOf = (opts, step, r) => ({
+  role: step.role || 'command', label: opts.label, model: opts.model || 'default',
+  promptHash: r && typeof r.promptHash === 'string' && HASH.test(r.promptHash) ? r.promptHash.match(HASH)[0] : null,
+  inputs: step.inputs || {}, result: outcome(r), started: null, seconds: null,
+  tokens: null, cost: null, billing: 'unknown',
+})
+// `step`: {role, inputs} of an agent with a `discipline prompt` role; bookkeeping steps leave it out.
+const spawn = (prompt, opts, step = {}) => {
   spawned += 1
   return Promise.resolve(agent(prompt, opts)).then((r) => {
     if (r === null || r === undefined) flakes.push({ step: opts.label })
+    steps.push(stepOf(opts, step, r))
     return r
+  }, (e) => {
+    steps.push(stepOf(opts, step, null))
+    throw e
   })
 }
+
+// What an agent with a `discipline prompt` role returns beside its result: its prompt's hash, for the runs log.
+const PROMPT_HASH = { type: 'string', description: 'the hash of the prompt you were given (`discipline prompt ... --json`)' }
 
 const TASK = {
   type: 'object',
@@ -156,6 +192,7 @@ const BUILT = {
     assumptions: { type: 'array', items: ASSUMPTION },
     summary: { type: 'string', description: 'what you changed and the tests you added, in a few lines' },
     problems: { type: 'array', items: { type: 'string' }, description: 'anything you could not finish or verify' },
+    promptHash: PROMPT_HASH,
   },
   required: ['finished', 'assumptions', 'summary', 'problems'],
 }
@@ -179,6 +216,7 @@ const SLICED = {
     reasons: { type: 'array', items: { type: 'string' }, description: 'for a return: why it is back' },
     summary: { type: 'string' },
     problems: { type: 'array', items: { type: 'string' }, description: 'anything you could not do' },
+    promptHash: PROMPT_HASH,
   },
   required: ['finished', 'summary'],
 }
@@ -196,47 +234,23 @@ const run = (label, phase, command, extra = '') => spawn(
   { label, phase, schema: STEP, effort: 'low' },
 )
 
-// The builder's fast gate: the project's affected gate as a command when it has one (`affectedGate`,
-// run over the files changed since the task's base), else the project's prose.
-// `discipline gate --affected` runs the full gate when it has to (only deletions, no usable affectedGate),
-// so the builder gets the same timeout lesson as LONG_RUN.
-const fastGate = (settings) => settings.affectedGate
-  ? '`discipline gate --affected` (the checks affected by the files you changed since the task started; it can run the full gate and take minutes: run it in the foreground with the longest timeout your shell tool allows (600000 ms), never in the background, and wait for it to exit)'
-  : (settings.fixGate || 'the project’s lint and the affected tests')
-
-const builderPrompt = (task, settings, where, fixing) =>`You are building task ${task.id} ("${task.title}") of an accepted proposal.
-${where ? `Work in ${where} (a git worktree of the repository): cd there first; every path below is relative to it.` : 'Work in the repository root.'}
-
-The task file (${task.file}), your brief:
------
-${task.brief}
------
-
-It owns: ${task.owns.join(', ')} (and you may update docs/). Stay inside those paths.
-${fixing ? `\nThe task is not verified yet (\`discipline tasks built --strict\`, or the first builder stopped before finishing). Finish or fix what is reported below, then stop:\n${fixing}\n` : ''}
-Follow the builder's rules (CLAUDE.md and /discipline:working: spec first, tests in the same change, assumptions built on and reported, never commit). While iterating run targeted checks (${settings.targetedChecks || 'the tests of what you touched'}); before you finish, run the fast gate: ${fastGate(settings)}. The loop runs the full gate (${settings.gate || 'the project gate'})${settings.smoke ? ` and then the project's smoke command (${settings.smoke}), which starts the product and checks it from outside,` : ''} itself.
-Return finished=true only when the task is built and your fast gate passes. Report every assumption (question, options with the built one first, where it shows, a line of context). If the brief leaves a blocking question (a very high bar: its wrong answer would take the product or a large piece of work in a different direction, or destroy what can't be recovered), change nothing and return it under \`blocking\`.`
-
-// The one repair of a batch whose full gate fails before its commit: every task's brief, their joint paths.
-const batchRepairPrompt = (batch, settings, output) => {
-  const owns = [...new Set(batch.flatMap((t) => t.owns))]
-  // The commit was refused by the smoke command, not the gate: the repair is told so, and to run it.
-  const smoke = Boolean(settings.smoke) && smokeFailed(output)
-  return `You are repairing a batch of tasks of accepted proposals, built, verified and reviewed together: the project's full gate (${settings.gate || 'the project gate'})${settings.smoke ? `, or the smoke command run after it (${settings.smoke}),` : ''} fails on them, so nothing is committed.
-Work in the repository root.
-
-The tasks, each with its brief:
-${batch.map((t) => `----- ${t.id} ("${t.title}"), ${t.file}\n${t.brief}`).join('\n')}
------
-
-Together they own: ${owns.join(', ')} (and you may update docs/). Stay inside those paths.
-
-${smoke ? `The full gate passed; the smoke command (${settings.smoke}) fails. Its output:` : "The gate's output:"}
-${output}
-
-${smoke ? 'Find why the smoke command fails' : 'Find why the gate fails'} and fix it within what the briefs ask for: fix the code, not the tests or the checks. Follow the builder's rules (CLAUDE.md and /discipline:working: spec first, tests in the same change, assumptions built on and reported, never commit). While iterating run the checks that failed (${settings.targetedChecks || 'the tests of what you touched'}); before you finish, run the fast gate: ${fastGate(settings)}${smoke ? `, and then the smoke command itself (${settings.smoke})` : ''}. The loop runs the full gate${settings.smoke ? ' and the smoke command' : ''} again itself.
-Return finished=true only when the failure is fixed and your fast gate passes${smoke ? ', and the smoke command passes too' : ''}. Report every assumption (question, options with the built one first, where it shows, a line of context, and in \`task\` the id of the task above it belongs to).`
-}
+// Every agent's prompt comes from `discipline prompt <role>` (see the design notes): the agent runs the
+// command first and follows what it prints. An agent that can't get it changes nothing and says so.
+const PROMPTS = '.claude/build/prompts'
+const inputFile = (label) => `${PROMPTS}/${label.replace(/[^\w.-]+/g, '-')}.json`
+// One shell word: as it is when it needs no quoting, else single-quoted.
+const sh = (s) => (/^[\w@%+=:,./-]+$/.test(String(s)) ? String(s) : `'${String(s).replace(/'/g, `'\\''`)}'`)
+const NO_BRIEF = 'change nothing and return finished=false with its error under `problems`.'
+// The prompt's hash, for the runs log: `--json` prints it last, and grep keeps only it (the prompt is not read twice).
+// Taken as soon as the brief is read: the brief can hold files the agent changes (a builder's task file, whose
+// Built section it fills), and a hash taken after the work is of a prompt nobody was given.
+const hashOf = (command) => `Right after you read the brief, before you change any file, run \`${command} --json | grep -o '"hash": "[0-9a-f]*"'\` and return as \`promptHash\` the 64 hexadecimal characters it prints ("" if it prints nothing).`
+const fromCli = (command) => `From the repository root, run \`${command}\` first and follow what it prints: it is your brief for this step. If it exits non-zero, ${NO_BRIEF} Otherwise: ${hashOf(command)}`
+// A bookkeeping step that first writes the input the next agent's prompt reads (`discipline prompt ... --input`).
+const runWith = (label, phase, command, file, data) => spawn(
+  `From the repository root: write this JSON verbatim to ${file} (create its folder first; a quoted heredoc, so nothing is interpolated), then run exactly \`${command}\` and nothing else. ${LONG_RUN}Return ok=true only if the file is written and the command exited 0, and the command's output verbatim (the last 40 lines) as \`output\`.\n${JSON.stringify(data)}`,
+  { label, phase, schema: STEP, effort: 'low' },
+)
 
 // Whether the open batch is full after a verification: the first three rules of build.py `batch_closes`,
 // with its words (a task in it stands alone, N tasks, M changed lines); "" while another task may join.
@@ -337,10 +351,12 @@ const ownerOf = (batch, x) => batch.find((t) => t.id === x.task) || batch[0]
 // or null when the review didn't complete. The review covers the batch's units and those the repair
 // changed (`build repair --end` prints them, and adds them to the tasks, so `--reviewed` waits for them).
 const repairBatch = async (round, batch, units, command, failed) => {
-  const confined = await run(`confine:${round}`, 'Commit', `${RP} build repair ${ids(batch)}`)
+  const input = inputFile(`batch-repair:${round}`)
+  const confined = await runWith(`confine:${round}`, 'Commit', `${RP} build repair ${ids(batch)}`, input, { output: failed.output })
   if (!confined || !confined.ok) return { ok: false, output: `could not confine the repair to the batch: ${confined ? confined.output : 'the step failed'}` }
   repairs += 1
-  const fix = await spawn(batchRepairPrompt(batch, settings, failed.output), { label: `batch-repair:${round}`, phase: 'Commit', schema: BATCH_BUILT, agentType: BUILDER })
+  const fix = await spawn(fromCli(`${RP} prompt batch-repairer ${ids(batch)} --input ${input}`), { label: `batch-repair:${round}`, phase: 'Commit', schema: BATCH_BUILT, agentType: BUILDER },
+    { role: 'batch-repairer', inputs: { tasks: batch.map((t) => t.id), input } })
   const ended = await run(`unconfine:${round}`, 'Commit', `${RP} build repair --end`)
   if (!fix || fix.finished === false) return { ok: false, output: `the repair did not finish: ${fix ? (fix.problems || []).join('; ') : 'the step failed'}` }
   const items = (fix.assumptions || []).map((x) => { const t = ownerOf(batch, x); return { ...x, proposal: t.proposal, task: t.id } })
@@ -448,14 +464,6 @@ const closeBatch = async (round, why, unverified = [], quota = false, approvedOn
 }
 
 // ---------------------------------------------------------------- Writing an accepted proposal's tasks
-const slicePrompt = (s) => `You are writing the tasks of the accepted proposal ${s.proposal} (${s.file}${(s.acceptedBy || []).length ? `, accepted by ${s.acceptedBy.join(', ')}` : ''}) inside the build-loop workflow. This step writes tasks; it builds nothing.
-Work in the repository root.
-
-Run \`discipline doc tasks\` and follow that guide for this proposal: read it and what it rests on, run its substance check, then either write its tasks (\`discipline tasks new "<title>" --proposal ${s.proposal} ...\`, filling in each brief; a step you can't slice with confidence becomes a \`--draft\` task with the reason), or, when the proposal fails the check as a whole, return it (\`discipline proposals return ${s.proposal} --reason ... --question ...\`) and write no task.
-
-Change only docs/tasks/${s.proposal}/ and, for a return, ${s.file}: the plugin's hook refuses edits anywhere else, and the loop refuses the slicing if anything else changed. In this step \`discipline tasks new\` and \`discipline proposals return\` for this proposal are the commands you run that change the records; your agent instructions forbid \`discipline tasks\` commands otherwise, and that still holds for every other one. Never commit: the loop commits the tasks, or the return, on their own.
-Return finished=true with outcome "tasks" and the ids written (drafts named in \`drafts\` with their reasons), or outcome "returned" with the reasons; finished=false with the problems when you could do neither.`
-
 // What `discipline build integrate --slice` printed (its JSON line), null when there is none.
 const slicedJson = (output) => {
   const j = builtJson(output)
@@ -472,7 +480,8 @@ const sliceProposal = async (s) => {
     return `the tasks of ${name} are not written: ${why}`
   }
   const agentsCommit = settings.commits && settings.commits.by === 'agent'
-  const r = await spawn(slicePrompt(s), { label: `slice:${name}`, phase: 'Plan', schema: SLICED, agentType: BUILDER })
+  const r = await spawn(fromCli(`${RP} prompt slicer ${sh(name)}`), { label: `slice:${name}`, phase: 'Plan', schema: SLICED, agentType: BUILDER },
+    { role: 'slicer', inputs: { proposal: name } })
   if (!r || r.finished === false) {
     // Released, and whatever it wrote held back as drafts: nothing is built from a half-written set.
     const end = await run(`sliced:${name}`, 'Plan', `${RP} build integrate --slice ${name} --failed`)
@@ -635,8 +644,8 @@ for (let round = 1; ; round++) {
     ),
     (prep, task) => {
       if (!prep || !prep.ok) return { task, failed: `could not prepare: ${prep ? prep.error : 'the step failed'}` }
-      return spawn(builderPrompt(task, settings, parallel ? prep.path : null, null),
-        { label: `build:${task.id}`, phase: 'Build', schema: BUILT, agentType: BUILDER })
+      return spawn(fromCli(`${RP} prompt builder ${task.id}${parallel ? ` --where ${sh(prep.path)}` : ''}`),
+        { label: `build:${task.id}`, phase: 'Build', schema: BUILT, agentType: BUILDER }, { role: 'builder', inputs: { task: task.id } })
         .then((b) => ({ task, prep, b }))
     },
   )
@@ -675,10 +684,12 @@ for (let round = 1; ; round++) {
       : await run(`built:${task.id}`, 'Verify', `${RP} tasks built ${task.id} --strict${scope} --json`)
     if (check && !check.ok) {
       // One repair, in the repository itself (the work is integrated by now), confined to the task again.
-      const resumed = await run(`resume:${task.id}`, 'Verify', `${RP} build prepare ${task.id} --resume`)
+      const input = inputFile(`repair:${task.id}`)
+      const resumed = await runWith(`resume:${task.id}`, 'Verify', `${RP} build prepare ${task.id} --resume`, input, { fixing: check.output })
       if (resumed && resumed.ok) repairs += 1
       const repair = resumed && resumed.ok
-        ? await spawn(builderPrompt(task, settings, null, check.output), { label: `repair:${task.id}`, phase: 'Verify', schema: BUILT, agentType: BUILDER })
+        ? await spawn(fromCli(`${RP} prompt repairer ${task.id} --input ${input}`), { label: `repair:${task.id}`, phase: 'Verify', schema: BUILT, agentType: BUILDER },
+          { role: 'repairer', inputs: { task: task.id, input } })
         : null
       if (repair && repair.finished !== false) check = await run(`built-again:${task.id}`, 'Verify', `${RP} build integrate ${task.id} && ${RP} tasks built ${task.id} --strict${scope} --json`)
       else if (repair) check = { ok: false, output: `the repair did not finish either: ${(repair.problems || []).join('; ')}` }
@@ -735,13 +746,15 @@ if (recheckPending.size) {
 }
 
 // ---------------------------------------------------------------- Record
-// The run for the runs log; `agents` counts this record step too.
+// The run for the runs log; `agents` counts this record step too. Its steps are every agent step before this
+// one (the record step writes them, so it is not among them), each a line of its own in the log.
 phase('Record')
 const runInfo = { started: runStarted, agents: spawned + 1, tasks: tasksStarted, repairs, flakes: flakes.slice() }
+const stepsLogged = steps.slice()
 const logged = await spawn(
-  `From the repository root: write this JSON verbatim to .claude/build/run.json (a quoted heredoc, so nothing is interpolated), run \`${RP} build record .claude/build/run.json && rm .claude/build/run.json\`, and return ok=true if it exited 0 with its output.\n${JSON.stringify(runInfo)}`,
+  `From the repository root: write this JSON verbatim to .claude/build/run.json (a quoted heredoc, so nothing is interpolated), run \`${RP} build record .claude/build/run.json && rm .claude/build/run.json\`, and return ok=true if it exited 0 with its output.\n${JSON.stringify({ ...runInfo, steps: stepsLogged })}`,
   { label: 'record', phase: 'Record', schema: STEP, effort: 'low' },
 )
 if (!logged || !logged.ok) log('could not log this run in .claude/review/runs.jsonl')
 
-return { stopped, ...results, run: runInfo }
+return { stopped, ...results, run: runInfo, steps: stepsLogged }

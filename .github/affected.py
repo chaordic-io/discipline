@@ -30,18 +30,25 @@ SRC = f"{PLUGIN}/src/discipline/"
 TESTS = f"{PLUGIN}/tests/"
 ENTRY = {"cli", "__main__", "__init__"}
 FULL = ("Makefile", ".github/affected.py", ".github/workflows/", f"{PLUGIN}/pyproject.toml")
-IMPORT = re.compile(r"^\s*from (?:discipline|\.) import ([\w, ]+)|^\s*from (?:discipline)?\.(\w+) import", re.M)
+# The names list is either parenthesised (and may span lines) or runs to the end of the line; comments are
+# stripped first (`COMMENT`), so a `)` inside one doesn't end a parenthesised list.
+COMMENT = re.compile(r"#[^\n]*")
+IMPORT = re.compile(r"^\s*from (?:discipline|\.) import (\([^)]*\)|[^\n]+)|^\s*from (?:discipline)?\.(\w+) import", re.M)
+NAME = re.compile(r"\s*(\w+)(?:\s+as\s+\w+)?\s*$")
 
 
 def imports(text: str) -> set[str]:
     """The discipline modules a source file imports (`from discipline import a, b`, `from . import a`,
-    `from .a import x`, `from discipline.a import x`)."""
+    `from .a import x`, `from discipline.a import x`), a names list in parentheses over several lines and
+    a name imported under an alias (`a as b`) included. A regex, not `ast`: it reads text that need not
+    parse (a file with a syntax error, which `make lint` then reports, or a fragment in a test)."""
     found: set[str] = set()
-    for names, module in IMPORT.findall(text):
-        if names:
-            found.update(n.strip() for n in names.split(",") if n.strip())
-        else:
+    for names, module in IMPORT.findall(COMMENT.sub("", text)):
+        if not names:
             found.add(module)
+            continue
+        listed = names.strip("()").replace("\\", " ").replace("\n", " ")
+        found.update(m.group(1) for m in map(NAME.match, listed.split(",")) if m)
     return found
 
 

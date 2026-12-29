@@ -1,13 +1,19 @@
 ---
 title: 'The prompt command: both workflows'' prompts built by the CLI'
 proposal: docs/proposals/harness-independence.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/prompt.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/src/discipline/review.py, plugins/discipline/src/discipline/build.py, plugins/discipline/workflows/build-loop.js, plugins/discipline/workflows/review-loop.js, plugins/discipline/tests/test_prompt.py, plugins/discipline/tests/test_build_loop.py, plugins/discipline/tests/test_review.py, plugins/discipline/tests/test_review_context.py, plugins/discipline/tests/test_checks_from_base.py, plugins/discipline/tests/test_plugin.py, README.md, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
 depends-on: []               # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [§6, §6.2, §6.3]       # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_prompt.py, plugins/discipline/tests/test_build_loop.py, plugins/discipline/tests/test_review.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-28T14:15:27.553Z'
+base: 06839bee136c461f92d6aa488de11966ce5d857f
+built: '2026-12-28T14:48:14.969Z'
+built-tree: 82c7e83a144726946c8e8f8cabe6cdeae99b300d
+units: [cli, method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -72,3 +78,23 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+- `discipline prompt <role>` (`src/discipline/prompt.py`, docs/SPEC.md §6.6): builder, repairer,
+  batch-repairer, slicer, reviewer, skeptic, second-verifier, fixer, delta-reviewer; `--json` with the
+  SHA-256 (`prompt.prompt_hash`). How the workflows get it: technical decision
+  docs/decisions/2026-12-28-the-loops-agents-get-their-prompts-from-discipline-prompt.md.
+- **Moved into the CLI:** every agent prompt of both workflows: `builderPrompt` (builder and repairer),
+  `batchRepairPrompt`, `slicePrompt`; the reviewer's, skeptic's (`askVerifier`, also its retry), second
+  verifier's, `fixPrompt` (also its delta rounds) and the delta reviewer's, with `PROJECT_DEFAULTS`,
+  `BLOCKING`, the "Why this changed" section and its fallbacks. **Left in the workflows:** the bookkeeping
+  steps that run one command and return its output: in the build loop plan, prepare, integrate, built,
+  resume, confine, unconfine, reopen, commit, push, record, answers and listing assumptions (resume and
+  confine now also write the repair's input); in the review loop plan, quota, touched and record, plus the
+  new `input:<step>` steps that write a read-only agent's input.
+- Same wording: before the templates were removed, the CLI's text was compared with theirs on 98 prompts
+  (every role, smoke and affected gates, worktrees, repairs, edited checks, carried findings): all
+  identical. `tests/test_prompt.py` `TemplateTest` pins two of them in full.
+- `review plan` saves the project's settings with the run (`run.json` `project`) and prints `run` (its
+  start); `build.loop_settings` is the settings `build plan` gives, shared with the builders' prompts.
+- Assumptions (docs/assumptions/harness-independence.md): a1 the input step before each read-only agent
+  (one more low-effort agent per verifier and delta call); a2 the builder's brief read when it starts
+  (front matter shows `building`, `started`, `base`); a3 the role names.

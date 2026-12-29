@@ -14,8 +14,10 @@ PLUGIN = Path(__file__).resolve().parents[1]
 REPO = PLUGIN.parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from discipline import __version__, build, init, lenses, overlays, plugin, tasks  # noqa: E402
+from discipline import __version__, build, init, lenses, overlays, plugin, prompt, tasks  # noqa: E402
 from test_team import clean_env  # noqa: E402
+from test_build_loop import rendered  # noqa: E402
+from test_prompt import reviewed  # noqa: E402
 
 DISCIPLINE = str(PLUGIN / "bin" / "discipline")
 
@@ -302,13 +304,18 @@ class TextTest(unittest.TestCase):
         self.assertIn("const READER = 'discipline:review-reader'", workflow)
         self.assertIn("const RP = 'discipline review'", workflow)
         self.assertTrue((PLUGIN / "agents" / "review-reader.md").exists())
-        for label in ("review:", "verify2:", "delta:"):
+        for label in ("review:", "delta:"):
             call = workflow[workflow.index(f"label: `{label}"):]
             self.assertIn("agentType: READER", call[: call.index("\n")], label)
-        # Every verifier (the first and the retry of a silent one) goes through askVerifier, which runs read-only.
-        self.assertIn("{ label, phase: 'Verify', schema: VERDICTS, agentType: READER }", workflow)
-        for label in ("verify:", "verify-again:"):
-            self.assertIn(f"askVerifier(", workflow[: workflow.index(f"`{label}")].rsplit("\n", 1)[-1] + workflow[workflow.index(f"`{label}") - 40: workflow.index(f"`{label}")], label)
+        # Every verifier (the first and the retry of a silent one) goes through askVerifier, which runs read-only;
+        # every second verifier (and, since review finding review-loop#1, its retry) through askSecond, likewise.
+        for ask in ("askVerifier", "askSecond"):
+            body = workflow[workflow.index(f"const {ask} = "):]
+            body = body[: body.index("\nconst ", 1)]
+            self.assertIn("{ label, phase: 'Verify', schema: VERDICTS, agentType: READER }", body, ask)
+        for ask, label in (("askVerifier", "verify:"), ("askVerifier", "verify-again:"),
+                           ("askSecond", "verify2:"), ("askSecond", "verify2-again:")):
+            self.assertIn(f"{ask}(", workflow[: workflow.index(f"`{label}")].rsplit("\n", 1)[-1] + workflow[workflow.index(f"`{label}") - 40: workflow.index(f"`{label}")], label)
         self.assertIn("name: 'review-loop'", workflow)
 
 
@@ -330,6 +337,14 @@ class AffectedGatePromptTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         return json.loads(out.stdout)["prompts"]
 
+    # The agents run `discipline prompt <role>` and follow it (task harness-independence/01 moved the text
+    # there from the workflows): what they act on, built from the plan's settings in a temporary repository.
+    def built(self, prompts: dict, label: str, settings: dict) -> str:
+        return rendered({"prompts": prompts}, label, settings)
+
+    def reviewed(self, prompts: dict, label: str, plan: dict) -> str:
+        return reviewed(prompts, plan, [label])[label]
+
     def builder(self, **settings) -> str:
         t = {"id": "invoicing/01", "title": "Numbers", "file": "docs/tasks/invoicing/01-numbers.md",
              "proposal": "docs/proposals/invoicing.md", "owns": ["src/billing/"], "units": ["billing"], "brief": "## Brief\n"}
@@ -344,7 +359,8 @@ class AffectedGatePromptTest(unittest.TestCase):
                      "integrate:invoicing/01": ok, "built:invoicing/01": ok,
                      "plan:2": {**plan, "selected": []}}
         review = {"reviewed": ["billing"], "failedUnits": [], "stoppedForQuota": False}
-        return self.prompts("build-loop.js", responses, {"discipline:review-loop": review})["build:invoicing/01"]
+        prompts = self.prompts("build-loop.js", responses, {"discipline:review-loop": review})
+        return self.built(prompts, "build:invoicing/01", plan["settings"])
 
     def fixer(self, **project) -> str:
         finding = {"lens": "behaviour", "severity": "medium", "file": "src/a.py", "title": "D1", "type": "defect",
@@ -356,7 +372,7 @@ class AffectedGatePromptTest(unittest.TestCase):
                      "verify:core": {"verdicts": [{"index": 0, "real": True, "reason": "yes"}]},
                      "fix": {"fixed": ["core#1"], "rejected": [], "assumed": [], "gatePassing": True, "gateFailures": []},
                      "delta:1": {"findings": [], "coverage": [], "skipped": []}}
-        return self.prompts("review-loop.js", responses)["fix"]
+        return self.reviewed(self.prompts("review-loop.js", responses), "fix", plan)
 
     def test_the_builder_runs_the_affected_gate_when_there_is_one(self):
         prompt = self.builder(affectedGate="go test {files}")
@@ -396,7 +412,7 @@ class AffectedGatePromptTest(unittest.TestCase):
         review = {"reviewed": ["billing"], "failedUnits": [], "stoppedForQuota": False}
         prompts = self.prompts("build-loop.js", responses, {"discipline:review-loop": review})
         self.assertIn("batch-repair:1", prompts)
-        repair = prompts["batch-repair:1"]
+        repair = self.built(prompts, "batch-repair:1", plan["settings"])
         self.assertIn("the project's full gate (make check), or the smoke command run after it (make smoke), fails on them", repair)
         self.assertIn("GET /health: 503", repair)
         self.assertIn("commit-again:1", prompts)
@@ -1287,6 +1303,21 @@ class AffectedGateScriptTest(unittest.TestCase):
                 "from discipline.e import y\n    from discipline import f  # noqa: PLC0415\nimport json\n")
         self.assertEqual(self.affected["imports"](text), {"a", "b", "c", "d", "e", "f"})
 
+    def test_imports_reads_parenthesised_lists_and_aliases(self) -> None:
+        """Review finding packaging#1: a names list in parentheses over several lines (src/discipline/check.py)
+        and a name under an alias (`gate as gates`) were missed, and their edges lost from the graph."""
+        imports = self.affected["imports"]
+        text = ("from . import (__version__, ai_evals,  # the first\n    build as builds,\n    gate,\n)\n"
+                "from . import gate as gates, overlays\n    from discipline import lenses as lens_rules  # noqa: PLC0415\n"
+                "from . import (x)  # noqa\n")
+        self.assertEqual(imports(text), {"__version__", "ai_evals", "build", "gate", "overlays", "lenses", "x"})
+        # Review finding delta1#1: a `)` inside a comment ended the parenthesised list, dropping `c`.
+        self.assertEqual(imports("from . import (a,  # see (b)\n    c,\n)\n"), {"a", "c"})
+        src = PLUGIN / "src/discipline"
+        self.assertLessEqual({"ai_evals", "assumptions", "build"}, imports((src / "check.py").read_text()))
+        self.assertLessEqual({"gate", "overlays"}, imports((src / "build.py").read_text()))
+        self.assertIn("lenses", imports((src / "review.py").read_text()))
+
     def test_this_repository_uses_it_as_its_affected_gate(self) -> None:
         settings = json.loads((REPO / ".claude/review/project.json").read_text())
         self.assertEqual(settings["affectedGate"], "python3 .github/affected.py {files}")
@@ -1333,12 +1364,13 @@ class BuilderSliceExceptionTest(unittest.TestCase):
         guard = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(guard)
         builder = " ".join((PLUGIN / "agents/builder.md").read_text().split())
-        loop = (PLUGIN / "workflows/build-loop.js").read_text()
+        # The slicing prompt is built by `discipline prompt slicer` (task harness-independence/01), no longer in build-loop.js.
+        loop = prompt.slice_prompt({"proposal": "invoicing", "file": "docs/proposals/invoicing.md"})
         commands = sorted(f"`discipline {group} {verb}`" for group, verb in guard.SLICE_COMMANDS)
         self.assertTrue(commands)
         for command in commands:
             self.assertIn(command, builder)
-            self.assertIn(command.replace("`", "\\`"), loop)
+            self.assertIn(command, loop)
         self.assertIn("slicing step", builder)
 
 

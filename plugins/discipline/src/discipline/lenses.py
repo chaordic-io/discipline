@@ -8,15 +8,17 @@
                               # add a project's own lens: its checklist, profile entry and context section
 
 The profile records what kind of product this is: its kinds, its languages, the interfaces that
-separately built or released parts depend on, and how much performance matters. The rules in
-`decide` turn that into lenses, so reviewers run only where they can find something: no localisation
-review for a product in one language, no contract review without an interface. `overrides` adds or
-removes a lens by hand, with the reason written next to it.
+separately built or released parts depend on, and how much performance matters. The rules in the
+plugin's lens registry (lenses.json, next to this module) turn that into lenses, so reviewers run only
+where they can find something: no localisation review for a product in one language, no contract
+review without an interface. `overrides` adds or removes a lens by hand, with the reason written next
+to it; `overrides.rules` replaces a built-in lens's rule: {lens: {when, why}}, `when` in the rule
+language described above REGISTRY_FILE.
 
 `customLenses` adds the project's own lenses next to the plugin's: {name: {checklist, why,
-secondOpinion?}}. The checklist is a file in the repository, written like the plugin's (by default
+secondOpinion?, when?}}. The checklist is a file in the repository, written like the plugin's (by default
 `.claude/agents/<name>-reviewer.md`, so it also works as a project agent by hand). A custom lens is on
-while it is declared; `overrides.remove` turns it off like any other. With `secondOpinion`, a refuted
+while it is declared, or with a `when` rule while that holds; `overrides.remove` turns it off like any other. With `secondOpinion`, a refuted
 critical/high finding of the lens gets a second verifier, as security and supply-chain findings do.
 Editing a custom checklist does not re-queue earlier reviews; `discipline review requeue` does.
 
@@ -30,6 +32,7 @@ import argparse
 import json
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import ai_evals, frontmatter, plugin, review, spec_rules
@@ -37,22 +40,6 @@ from . import ai_evals, frontmatter, plugin, review, spec_rules
 ROOT = review.ROOT
 PROFILE = ROOT / ".agents" / "profile.json"
 UNITS_FILE = review.UNITS_FILE
-
-# Every lens the plugin knows, with its checklist (an agent in the plugin's agents/ folder, also usable
-# by hand as `discipline:<name>`). The order is the column order of `discipline review status`.
-CATALOGUE: dict[str, str] = {
-    "security": "security-auditor.md",
-    "behaviour": "behaviour-reviewer.md",
-    "tests": "test-coverage-reviewer.md",
-    "architecture": "architecture-reviewer.md",
-    "duplication": "duplication-reviewer.md",
-    "simplicity": "simplicity-reviewer.md",
-    "performance": "performance-reviewer.md",
-    "supply-chain": "supply-chain-reviewer.md",
-    "contracts": "contract-reviewer.md",
-    "ai": "ai-reviewer.md",
-    "localisation": "localisation-reviewer.md",
-}
 
 KINDS = {
     "web-app": "an application used in a browser",
@@ -66,9 +53,6 @@ KINDS = {
     "cli": "a command-line tool",
     "data-pipeline": "batch or streaming data processing, ML",
 }
-# Kinds whose users read text the product shows them.
-UI_KINDS = {"web-app", "mobile-app", "desktop-app", "internal-tool", "static-site"}
-
 INTERFACES = {
     "frontend-backend": "a browser client and its backend, built from the same repository or not",
     "mobile-backend": "a mobile app and its backend; old app versions stay in use",
@@ -83,20 +67,6 @@ PERFORMANCE = {
     "minor": "small data, few users, or nothing on a hot path",
 }
 
-CORE = {
-    "security": "every project",
-    "behaviour": "every project has intended behaviour",
-    "tests": "every project",
-    "architecture": "every project",
-    "duplication": "every project",
-    "simplicity": "every project (agents tend to build more structure than the code needs)",
-    "supply-chain": "every project has dependencies, a build or CI",
-}
-
-
-# Built-in lenses whose refuted critical/high findings get a second, independent verifier.
-SECOND_OPINION = ["security", "supply-chain"]
-
 # A custom lens name: it becomes a status column, a CLI argument and a review-context heading.
 LENS_NAME = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 
@@ -106,6 +76,226 @@ PLACEHOLDER = "<" + "PROJECT>"
 
 class ProfileError(ValueError):
     pass
+
+
+# The lens registry (lenses.json, shipped inside the package): the built-in lenses and the rules that turn
+# them on, as data. A rule ("when") is one of:
+#   "always"
+#   {"nonEmpty": FIELD}                  a list field has an entry
+#   {"notEqual": [FIELD, VALUE]}         a single-valued field is not VALUE
+#   {"intersects": [FIELD, SET]}         a list field has an entry in SET (a set name in "sets", or a list)
+#   {"countAbove": [FIELD, N]}           a list field has more than N entries
+#   {"allOf": [RULE, ...]}               every rule holds
+# over the profile's fields below. A lens has "cases", [{when, on, why}, ...]: the first whose rule holds
+# decides it, and the last is "always", so every profile gets an answer. A built-in reason may name the
+# profile's values: {field} (a list joined with ", "), {field.count}, {field.about} (the value's
+# description) and {field&SET} (the list's entries in SET, sorted). Decision:
+# docs/decisions/2026-12-28-the-lens-rules-are-a-small-json-rule-language-in-a-registry.md.
+REGISTRY_FILE = Path(__file__).with_name("lenses.json")
+
+# The profile fields a rule may read: whether each holds a list, and its allowed values (None: any).
+FIELDS: dict[str, tuple[bool, object]] = {
+    "kinds": (True, KINDS),
+    "interfaces": (True, INTERFACES),
+    "languages": (True, None),
+    "ai": (True, ai_evals.MODES),
+    "performance": (False, PERFORMANCE),
+}
+OPERATORS = ("always", "nonEmpty", "notEqual", "intersects", "countAbove", "allOf")
+PLACEHOLDER_RE = re.compile(r"\{([^{}]*)\}")
+
+
+@dataclass(frozen=True)
+class Case:
+    when: object
+    on: bool
+    why: str
+
+
+@dataclass(frozen=True)
+class Lens:
+    name: str
+    checklist: str
+    cases: tuple[Case, ...]
+    second_opinion: bool = False
+
+
+@dataclass(frozen=True)
+class Registry:
+    sets: dict
+    lenses: tuple[Lens, ...]
+
+
+def _field_problems(field, where: str, want_list: bool | None = None) -> list[str]:
+    if not isinstance(field, str) or field not in FIELDS:
+        return [f"{where}: unknown field {field!r} (one of {', '.join(FIELDS)})"]
+    if want_list is not None and FIELDS[field][0] != want_list:
+        return [f"{where}: {field} is {'a list' if FIELDS[field][0] else 'a single value'}"]
+    return []
+
+
+def rule_problems(rule, where: str, sets: dict) -> list[str]:
+    """What is wrong with the rule `rule` ([] when it is well formed); `where` names the lens in each."""
+    if rule == "always":
+        return []
+    if not isinstance(rule, dict) or len(rule) != 1:
+        return [f"{where}: malformed rule {rule!r} (\"always\" or one operator: {{{', '.join(OPERATORS[1:])}}})"]
+    (op, arg), = rule.items()
+    if op not in OPERATORS[1:]:
+        return [f"{where}: unknown operator {op!r} (one of {', '.join(OPERATORS)})"]
+    if op == "nonEmpty":
+        return _field_problems(arg, f"{where}.nonEmpty", want_list=True)
+    if op == "allOf":
+        if not isinstance(arg, list) or not arg:
+            return [f"{where}.allOf: give a list of rules"]
+        return [p for i, r in enumerate(arg) for p in rule_problems(r, f"{where}.allOf[{i}]", sets)]
+    if not isinstance(arg, list) or len(arg) != 2:
+        return [f"{where}.{op}: give [field, {'value' if op == 'notEqual' else 'set' if op == 'intersects' else 'n'}]"]
+    field, value = arg
+    problems = _field_problems(field, f"{where}.{op}", want_list=op != "notEqual")
+    if problems:
+        return problems
+    allowed = FIELDS[field][1]
+    if op == "notEqual":
+        if not isinstance(value, str) or (allowed is not None and value not in allowed):
+            return [f"{where}.notEqual: {value!r} is no value of {field}"]
+    elif op == "countAbove":
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            return [f"{where}.countAbove: {value!r} is not a count (0 or more)"]
+    else:
+        values = sets.get(value) if isinstance(value, str) else value
+        if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+            return [f"{where}.intersects: {value!r} is neither a set name ({', '.join(sets) or 'none'}) nor a list of values"]
+        stray = [v for v in values if allowed is not None and v not in allowed]
+        if stray:
+            return [f"{where}.intersects: unknown values of {field} {stray}"]
+    return []
+
+
+def holds(rule, profile: dict, sets: dict) -> bool:
+    """Whether the (well-formed) rule holds for the (valid) profile."""
+    if rule == "always":
+        return True
+    (op, arg), = rule.items()
+    if op == "nonEmpty":
+        return bool(profile.get(arg))
+    if op == "allOf":
+        return all(holds(r, profile, sets) for r in arg)
+    field, value = arg
+    if op == "notEqual":
+        return profile.get(field) != value
+    if op == "countAbove":
+        return len(profile.get(field) or []) > value
+    values = sets[value] if isinstance(value, str) else value
+    return bool(set(profile.get(field) or []) & set(values))
+
+
+def _placeholder_problems(why: str, where: str, sets: dict) -> list[str]:
+    problems = []
+    for name in PLACEHOLDER_RE.findall(why):
+        field, _, rest = name.partition("&")
+        if rest:
+            ok = field in FIELDS and FIELDS[field][0] and rest in sets
+        else:
+            field, _, part = name.partition(".")
+            ok = field in FIELDS and (not part or (part == "count" and FIELDS[field][0])
+                                      or (part == "about" and isinstance(FIELDS[field][1], dict) and not FIELDS[field][0]))
+        if not ok:
+            problems.append(f"{where}: unknown placeholder {{{name}}}")
+    return problems
+
+
+def _fill(why: str, profile: dict, sets: dict) -> str:
+    def value(m: re.Match) -> str:
+        name = m.group(1)
+        field, _, rest = name.partition("&")
+        if rest:
+            return ", ".join(sorted(set(profile.get(field) or []) & set(sets[rest])))
+        field, _, part = name.partition(".")
+        v = profile.get(field, [] if FIELDS[field][0] else "")
+        if part == "count":
+            return str(len(v))
+        if part == "about":
+            return FIELDS[field][1].get(v, "")
+        return ", ".join(v) if isinstance(v, list) else str(v)
+    return PLACEHOLDER_RE.sub(value, why)
+
+
+def parse_registry(data) -> Registry:
+    """The registry from its JSON value; ValueError naming the lens for anything malformed."""
+    if not isinstance(data, dict) or not isinstance(data.get("lenses"), list):
+        raise ValueError("lens registry: give {sets, lenses: [...]}")
+    sets = data.get("sets", {})
+    if not isinstance(sets, dict) or not all(isinstance(v, list) and all(isinstance(x, str) for x in v) for v in sets.values()):
+        raise ValueError("lens registry: sets must map a name to a list of values")
+    problems, lenses, seen = [], [], set()
+    for i, entry in enumerate(data["lenses"]):
+        name = entry.get("name") if isinstance(entry, dict) else None
+        where = f"lens {name}" if isinstance(name, str) else f"lens #{i}"
+        if not isinstance(entry, dict) or not isinstance(name, str) or not LENS_NAME.match(name):
+            problems.append(f"{where}: give a name (lowercase letters, digits and hyphens)")
+            continue
+        if name in seen:
+            problems.append(f"{where}: listed twice")
+        seen.add(name)
+        stray = sorted(set(entry) - {"name", "checklist", "cases", "secondOpinion"})
+        if stray:
+            problems.append(f"{where}: unknown fields {stray}")
+        if not isinstance(entry.get("checklist"), str) or not entry["checklist"].strip():
+            problems.append(f"{where}: give its checklist file")
+        if not isinstance(entry.get("secondOpinion", False), bool):
+            problems.append(f"{where}: secondOpinion must be true or false")
+        cases = entry.get("cases")
+        if not isinstance(cases, list) or not cases:
+            problems.append(f"{where}: give its cases, [{{when, on, why}}, ...]")
+            continue
+        parsed = []
+        for j, case in enumerate(cases):
+            at = f"{where} case {j + 1}"
+            if not isinstance(case, dict) or set(case) != {"when", "on", "why"}:
+                problems.append(f"{at}: give exactly {{when, on, why}}")
+                continue
+            problems.extend(rule_problems(case["when"], f"{at} when", sets))
+            if not isinstance(case["on"], bool):
+                problems.append(f"{at}: on must be true or false")
+            if not isinstance(case["why"], str) or not case["why"].strip():
+                problems.append(f"{at}: give the reason")
+            else:
+                problems.extend(_placeholder_problems(case["why"], f"{at} why", sets))
+            parsed.append(Case(case["when"], case["on"], case["why"]))
+        if not isinstance(cases[-1], dict) or cases[-1].get("when") != "always":
+            problems.append(f"{where}: its last case must be \"always\", so every profile decides it")
+        lenses.append(Lens(name, entry.get("checklist"), tuple(parsed), entry.get("secondOpinion", False)))
+    if problems:
+        raise ValueError("lens registry: " + "; ".join(problems))
+    return Registry(sets, tuple(lenses))
+
+
+def dump_registry(registry: Registry) -> dict:
+    """The registry as its JSON value (parse_registry reads it back equal)."""
+    def lens(l: Lens) -> dict:
+        out = {"name": l.name, "checklist": l.checklist}
+        if l.second_opinion:
+            out["secondOpinion"] = True
+        return {**out, "cases": [{"when": c.when, "on": c.on, "why": c.why} for c in l.cases]}
+    return {"sets": registry.sets, "lenses": [lens(l) for l in registry.lenses]}
+
+
+REGISTRY = parse_registry(json.loads(REGISTRY_FILE.read_text(encoding="utf-8")))
+
+# Every lens the plugin knows, with its checklist (an agent in the plugin's agents/ folder, also usable
+# by hand as `discipline:<name>`). The order is the column order of `discipline review status`.
+CATALOGUE: dict[str, str] = {l.name: l.checklist for l in REGISTRY.lenses}
+
+# Built-in lenses whose refuted critical/high findings get a second, independent verifier.
+SECOND_OPINION = [l.name for l in REGISTRY.lenses if l.second_opinion]
+
+
+def _decide_cases(cases, profile: dict, sets: dict) -> tuple[bool, str]:
+    for case in cases:
+        if holds(case.when, profile, sets):
+            return case.on, _fill(case.why, profile, sets)
+    raise AssertionError("the last case is always")  # parse_registry guarantees it
 
 
 def load_profile(path: Path = PROFILE) -> dict:
@@ -221,10 +411,30 @@ def validate(profile: dict) -> None:
             problems.append(f"customLenses.{lens}.why: give the reason")
         if not isinstance(entry.get("secondOpinion", False), bool):
             problems.append(f"customLenses.{lens}.secondOpinion must be true or false")
-        stray = sorted(set(entry) - {"checklist", "why", "secondOpinion"})
+        if "when" in entry:
+            problems.extend(rule_problems(entry["when"], f"customLenses.{lens}.when", REGISTRY.sets))
+        stray = sorted(set(entry) - {"checklist", "why", "secondOpinion", "when"})
         if stray:
             problems.append(f"customLenses.{lens}: unknown fields {stray}")
     overrides = profile.get("overrides", {})
+    rules = overrides.get("rules", {})
+    if not isinstance(rules, dict):
+        problems.append("overrides.rules must map a built-in lens to {when, why}")
+        rules = {}
+    for lens, entry in rules.items():
+        if lens not in CATALOGUE:
+            hint = f" (set customLenses.{lens}.when instead)" if lens in own else ""
+            problems.append(f"overrides.rules: {lens!r} is no built-in lens{hint}")
+            continue
+        if not isinstance(entry, dict) or "when" not in entry:
+            problems.append(f"overrides.rules.{lens} must be {{when, why}}")
+            continue
+        problems.extend(rule_problems(entry["when"], f"overrides.rules.{lens}.when", REGISTRY.sets))
+        if not isinstance(entry.get("why"), str) or not entry["why"].strip():
+            problems.append(f"overrides.rules.{lens}.why: give the reason")
+        stray = sorted(set(entry) - {"when", "why"})
+        if stray:
+            problems.append(f"overrides.rules.{lens}: unknown fields {stray}")
     for side in ("add", "remove"):
         entries = overrides.get(side, {})
         if not isinstance(entries, dict):
@@ -255,35 +465,26 @@ def validate(profile: dict) -> None:
 
 def decide(profile: dict) -> list[tuple[str, bool, str]]:
     """(lens, on, reason) for every lens in the catalogue, in catalogue order, then the profile's own
-    lenses in the order they are declared."""
+    lenses in the order they are declared: each built-in lens by its cases in the registry (or the
+    profile's `overrides.rules`), each custom lens by its `when` (on without one), then `overrides.add`
+    and `overrides.remove` win."""
     validate(profile)
-    kinds, interfaces, langs = set(profile["kinds"]), profile.get("interfaces", []), profile["languages"]
-    out: dict[str, tuple[bool, str]] = {lens: (True, why) for lens, why in CORE.items()}
-
-    perf = profile["performance"]
-    out["performance"] = (perf != "minor", f"performance: {perf} ({PERFORMANCE[perf]})")
-
-    if interfaces:
-        out["contracts"] = (True, "interfaces: " + ", ".join(interfaces))
-    else:
-        out["contracts"] = (False, "no interface that a separately built or released part depends on")
-
-    ai = profile.get("ai", [])
-    out["ai"] = (bool(ai), "calls models: " + ", ".join(ai) if ai else "calls no models")
-
-    ui = sorted(kinds & UI_KINDS)
-    if len(langs) > 1 and ui:
-        out["localisation"] = (True, f"{len(langs)} languages ({', '.join(langs)}) shown in {', '.join(ui)}")
-    elif not ui:
-        out["localisation"] = (False, "no user interface")
-    else:
-        out["localisation"] = (False, f"one language ({langs[0]})")
+    overrides = profile.get("overrides", {})
+    rules, sets = overrides.get("rules", {}), REGISTRY.sets
+    out: dict[str, tuple[bool, str]] = {}
+    for lens in REGISTRY.lenses:
+        if lens.name in rules:
+            rule = rules[lens.name]
+            on = holds(rule["when"], profile, sets)
+            out[lens.name] = (on, f"project rule: {rule['why']}" + ("" if on else " (its rule does not hold)"))
+        else:
+            out[lens.name] = _decide_cases(lens.cases, profile, sets)
 
     own = custom(profile)
     for lens, entry in own.items():
-        out[lens] = (True, f"custom: {entry['why']}")
+        on = holds(entry.get("when", "always"), profile, sets)
+        out[lens] = (on, f"custom: {entry['why']}" + ("" if on else " (its rule does not hold)"))
 
-    overrides = profile.get("overrides", {})
     for lens, reason in overrides.get("add", {}).items():
         out[lens] = (True, f"override: {reason}")
     for lens, reason in overrides.get("remove", {}).items():

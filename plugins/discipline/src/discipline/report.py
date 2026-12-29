@@ -5,8 +5,9 @@
 The same data as `discipline retro --json` (`signals.retro`), drawn with CSS and inline SVG written by
 the standard library: bar and line charts over weeks, the findings funnel, a units x lenses coverage
 grid (docs/proposals/feedback-loop.md §3), the full gate's time as a trend and first-time quality by
-batch size (docs/proposals/gate-speed.md §3.1), and the share of commits verified by their `Verified:`
-line (§3.8). No JavaScript, no external URL, nothing fetched: the file
+batch size (docs/proposals/gate-speed.md §3.1), the share of commits verified by their `Verified:`
+line (§3.8), and, beside the cost, the time and cost per agent step by role
+(docs/proposals/harness-independence.md §3.9). No JavaScript, no external URL, nothing fetched: the file
 reads offline and can be attached to a pull request. Each section has a title, its charts, one line on
 what it is computed from and one on the action it points at, and says so when there is no data.
 Printable, legible in light and dark (prefers-color-scheme), and every chart has an SVG title with the
@@ -260,6 +261,36 @@ def _list(values: list) -> str:
 
 # ---------------------------------------------------------------- sections
 
+def steps_part(sig: dict | None, ids: Ids) -> list[str]:
+    """The cost signal's per-step part (`signals.steps_signal`), drawn beside it: time per role (median and
+    90th percentile), failures, and tokens and cost where the runtime reported them."""
+    if not sig:
+        return []
+    out = [f"<h3>{esc(sig['title'])}</h3>"]
+    if sig["status"] == "none":
+        return out + [_p(f"No data: {esc(sig['note'])}.", "empty")]
+    if sig["status"] == "little":
+        out.append(_p(f"Too little data to read a trend ({num(sig['n'])} of at least {num(sig['minimum'])}); "
+                      "ratios are left out.", "little"))
+    rows = sig["roles"]
+    out.append(_p(f"Steps: {num(sig['n'])}, {num(sig['failed'])} failed (no result). The runtime reported no tokens for "
+                  f"{num(sig['noTokens'])} and no cost for {num(sig['noCost'])} of them"
+                  + (": their cost is unknown, never estimated." if sig["noCost"] else ".")
+                  + (f" {esc(note)}" if (note := signals.steps_time_note(sig)) else "")))
+    timed = [(r["role"], [r["medianSeconds"], round((r["p90Seconds"] or 0) - r["medianSeconds"], 1)]) for r in rows
+             if r["medianSeconds"] is not None]
+    if timed:
+        out.append(bars(ids, "Seconds per step by role: median, and up to the 90th percentile", timed,
+                        ["median", "to the 90th percentile"]))
+    head = "".join(f"<th>{esc(h)}</th>" for h in ("Role", "Steps", "Seconds", "Median s", "90th percentile s", "Failed",
+                                                   "Tokens", "No tokens", "Cost", "No cost"))
+    cells = "".join(f"<tr><td>{esc(r['role'])}</td><td>{num(r['steps'])}</td><td>{num(r['seconds'])}</td>"
+                    f"<td>{num(r['medianSeconds'])}</td><td>{num(r['p90Seconds'])}</td><td>{num(r['failed'])}</td>"
+                    f"<td>{num(r['tokens'])}</td><td>{num(r['noTokens'])}</td><td>{num(r['cost'])}</td>"
+                    f"<td>{num(r['noCost'])}</td></tr>" for r in rows)
+    return out + [f'<table><caption class="meta">Agent steps per role</caption><tr>{head}</tr>{cells}</table>',
+                  _p(f"Computed from: {esc(sig['from'])}. Points at: {esc(sig['action'])}.", "from")]
+
 def body(name: str, sig: dict, ids: Ids, pairs: list[dict] | None, now: int) -> list[str]:
     """The charts and figures of one signal with data."""
     if name == "findings":
@@ -353,7 +384,7 @@ def body(name: str, sig: dict, ids: Ids, pairs: list[dict] | None, now: int) -> 
                 "<h3>Agents and results per week</h3>",
                 lines(ids, "Agents, findings fixed and tasks built per week", sig["weeks"],
                       ["reviewAgents", "buildAgents", "fixed", "built"],
-                      ["review agents", "build agents", "findings fixed", "tasks built"])]
+                      ["review agents", "build agents", "findings fixed", "tasks built"])] + steps_part(sig.get("steps"), ids)
     if name == "gates":
         a = sig["affected"]
         out = [_p(f"Full gate runs: {num(sig['runs'])}, {num(sig['passed'])} passed, {num(sig['failed'])} failed. Median "
@@ -418,6 +449,9 @@ def section(name: str, sig: dict, ids: Ids, pairs: list[dict] | None = None, now
     out = [f'<section id="sig-{esc(name)}" aria-labelledby="h-{esc(name)}">', f'<h2 id="h-{esc(name)}">{esc(sig["title"])}</h2>']
     if sig["status"] == "none":
         out.append(_p(f"No data: {esc(sig['note'])}.", "empty"))
+        steps = sig.get("steps") if name == "cost" else None
+        if steps and steps.get("status") != "none":  # steps in the window whose runs are not (signals._logged_steps)
+            out += steps_part(steps, ids)
     else:
         if sig["status"] == "little":
             out.append(_p(f"Too little data to read a trend ({num(sig['n'])} of at least {num(sig['minimum'])}); "

@@ -16,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discipline import ai_evals, handover, review, spec_rules  # noqa: E402
 from discipline import lenses as lens_profile  # noqa: E402
 from test_team import clean_env  # noqa: E402
+from test_prompt import command_of, input_of, plan_run, reviewed  # noqa: E402
+from test_tasks import TaskRepo  # noqa: E402
 
 PLUGIN = Path(__file__).resolve().parents[1]
 
@@ -356,6 +358,20 @@ class StateTest(unittest.TestCase):
             review.cmd_plan(args)
         self.assertNotIn("affectedGate", json.loads(out.getvalue())["project"], "an absent key stays absent")
 
+    def test_plans_in_progress_keeps_unfinished_recent_runs_once_each(self):
+        now = review.now_ms()
+        old = now - review.ACTIVE_FOR_MS - 1
+        live = {"started": now - 5, "selected": [{"unit": "a"}], "project": {"name": "p"}, "tree": "t", "hashes": {}}
+        run = {"started": now - 1, "selected": [{"unit": "b"}], "otherRuns": [
+            live, {**live, "started": now - 1}, {"started": now - 2, "finished": now}, {"started": old},
+            {"started": True}, {"started": "x"}, "junk", {**live}]}
+        self.assertEqual(review.plans_in_progress(run), [
+            {"started": now - 1, "selected": [{"unit": "b"}]},
+            {"started": now - 5, "selected": [{"unit": "a"}], "project": {"name": "p"}}])
+        self.assertEqual(review.plans_in_progress({**run, "finished": now})[0]["started"], now - 5)
+        for nothing in (None, [], {}, {"started": old}, {"started": now, "finished": now, "otherRuns": "x"}):
+            self.assertEqual(review.plans_in_progress(nothing), [], nothing)
+
     def test_a_plan_stopped_at_the_usage_limit_holds_no_units(self):
         import json
         import time
@@ -599,6 +615,65 @@ class StateTest(unittest.TestCase):
         self.assertEqual(review.HISTORY.read_text(), before)
         self.assertFalse(review.RUNS.exists())
 
+    STEP = {"role": "reviewer", "label": "review:core", "model": "opus", "promptHash": "a1" * 32, "inputs": {"unit": "core"},
+            "result": "ok", "started": 1765211000200, "seconds": 42, "tokens": None, "cost": None, "billing": "unknown"}
+
+    def test_record_writes_the_run_s_steps_with_its_id_and_tree_once(self):
+        """Task harness-independence/02 (docs/SPEC.md §6.1)."""
+        import json
+        self.plan_run(review.now_ms() - 60_000)
+        src = self.tmp / "o.json"
+        verifier = {**self.STEP, "role": "skeptic", "label": "verify:core", "model": "default", "promptHash": None,
+                    "inputs": {"scope": "core", "findings": ["core#1"], "tree": "mine"}, "result": "no-verdicts"}
+        src.write_text(json.dumps({"outcomes": [{"unit": "core", "file": "f", "title": "T", "status": "fixed"}],
+                                   "run": {"agents": 3, "steps": [self.STEP, verifier]}}))
+        with redirect_stdout(io.StringIO()) as out:
+            review.cmd_record(argparse.Namespace(file=str(src)))
+        [run] = review.runs()
+        self.assertIn(f"logged run {run['run']} in runs.jsonl with 2 steps", out.getvalue())
+        self.assertNotIn("steps", run)  # the run's line is as before
+        steps = review.steps()
+        self.assertEqual(steps[0], {"kind": "step", "run": run["run"], **self.STEP, "seconds": 42.0,
+                                    "inputs": {"unit": "core", "tree": "t"}})  # the plan's tree
+        self.assertEqual(steps[1]["inputs"]["tree"], "mine")  # a step's own tree is kept
+        with redirect_stdout(io.StringIO()):
+            review.cmd_record(argparse.Namespace(file=str(src)))
+        self.assertEqual((len(review.runs()), len(review.steps())), (1, 2))  # recording again writes nothing twice
+
+    def test_a_malformed_step_is_refused_and_nothing_is_recorded(self):
+        import json
+        src = self.tmp / "o.json"
+        for planned in (False, True):  # refused whether or not there is a run to log
+            if planned:
+                self.plan_run(review.now_ms())
+            for bad in ({"role": ""}, {"label": 1}, {"promptHash": "x"}, {"inputs": []}, {"result": "OK!"},
+                        {"started": -1}, {"seconds": False}, {"tokens": "many"}, {"cost": -0.5}, {"billing": "card"}):
+                src.write_text(json.dumps({"outcomes": [{"unit": "core", "file": "f", "title": "U", "status": "fixed"}],
+                                           "run": {"agents": 2, "steps": [{**self.STEP, **bad}]}}))
+                with self.assertRaises(SystemExit, msg=repr(bad)) as e, redirect_stdout(io.StringIO()):
+                    review.cmd_record(argparse.Namespace(file=str(src)))
+                self.assertIn("bad step in", str(e.exception.code), bad)
+        self.assertFalse(review.HISTORY.exists())
+        self.assertFalse(review.RUNS.exists())
+
+    def test_a_log_from_before_steps_and_one_mixing_every_line_read_as_before(self):
+        import json
+        loop = {"run": "review-a", "loop": "review", "started": 100, "finished": 160, "agents": 4, "units": ["core"],
+                "repairs": 0, "flakes": []}
+        gate = {"kind": "gate", "started": 120, "seconds": 9.5, "passed": True, "scope": "full", "tree": "t", "tasks": [], "step": "commit"}
+        review.RUNS.write_text(json.dumps(loop) + "\n" + json.dumps(gate) + "\n")
+        before = (review.runs(), review.gates())
+        self.assertEqual((before, review.steps()), (([loop], [gate]), []))
+        step = review.step_row("review-a", self.STEP)
+        with review.RUNS.open("a") as fh:  # a union merge may put a run's steps anywhere
+            fh.write(json.dumps(step) + "\n")
+        review.RUNS.write_text(json.dumps(step) + "\n" + review.RUNS.read_text())
+        self.assertEqual((review.runs(), review.gates()), before)
+        self.assertEqual(review.steps(), [step, step])
+        # A step line names its run, yet a run with that id is still logged (only a loop run's line counts).
+        self.assertTrue(review.append_run({**loop, "run": "review-b"}, [{**step, "run": "review-b"}]))
+        self.assertFalse(review.append_run(loop, [step]))
+
     def test_runs_read_in_start_order_whatever_the_file_order(self):
         import json
         rows = [{"run": "review-b", "loop": "review", "started": 200}, {"run": "build-a", "loop": "build", "started": 100}]
@@ -743,6 +818,25 @@ class ContextTest(GitRepoCase):
         after = review.all_hashes(review.repo_files())["u"]
         self.assertEqual(after["tests"], before["tests"])
         self.assertNotEqual(after["contracts"], before["contracts"])
+
+    def test_a_lost_base_is_recovered_with_its_context_files(self):
+        # A unit with lens context whose recorded base is gone (made in another clone: the pins are local)
+        # used to get a full review every run, too large for one reviewer to finish, so its tasks never
+        # committed (build loop, 2026-12-29). Every pending lens's hash, context included, must match.
+        reviewed_tree = self.commit({"a/x.txt": b"1", "api/openapi.yaml": b"v1"})
+        reviewed = review.all_hashes(review.repo_files())["u"]
+        self.assertEqual(review.unit_hash_at(self.UNIT, review.tree_entries(reviewed_tree), ["api/**"]),
+                         reviewed["contracts"])
+        self.commit({"a/x.txt": b"2"})
+        self.commit({"a/x.txt": b"1", "api/openapi.yaml": b"v2"})  # the unit as reviewed, its contract not
+        wanted = {"u": {"tests": {reviewed["tests"]}, "contracts": {reviewed["contracts"]}}}
+        self.assertEqual(review.recover_bases(wanted), {"u": reviewed_tree})
+        # The unit's own content alone is not enough: no commit has the reviewed contract with another unit.
+        self.assertEqual(review.recover_bases({"u": {"contracts": {"0" * 16}, "tests": {reviewed["tests"]}}}), {})
+        self.assertEqual(review.recover_bases({"u": {}}), {})
+        # The hashes are matched under the definitions the review is judged by, not units.json's.
+        elsewhere = {**self.UNIT, "include": ["c/**"]}  # under it, the unit's content never matched the review
+        self.assertEqual(review.recover_bases(wanted, units=[elsewhere]), {})
 
     def test_a_snapshot_never_records_its_own_index_or_lock(self):
         # Regression: `git add -A` with the private index saw that index's own `.lock` (the ignore line
@@ -1057,6 +1151,12 @@ class WorkflowBookkeepingTest(unittest.TestCase):
         res = json.loads(out.stdout)
         return {o["title"]: o for o in res["result"]["outcomes"]}, res["prompts"], res["result"]
 
+    def cli(self, prompts: dict, label: str, plan: dict | None = None) -> str:
+        """The prompt the agent of step `label` acts on: the `discipline prompt` command it runs (task
+        harness-independence/01 moved the text there from review-loop.js), with the plan's run.json and the
+        input the workflow wrote, in a temporary repository."""
+        return reviewed(prompts, plan or self.PLAN, [label])[label]
+
     def build_section(self, prompt: str) -> str:
         return prompt.split("Questions to build on their recommended option", 1)[1].split("\nFix each one.", 1)[0] \
             if "Questions to build on their recommended option" in prompt else ""
@@ -1067,17 +1167,154 @@ class WorkflowBookkeepingTest(unittest.TestCase):
         outcomes, prompts, result = self.run_loop(fix=fix)
         self.assertEqual({t: (o["kind"], o["type"]) for t, o in outcomes.items()},
                          {"D1": ("off-by-one", "defect"), "Q1": ("unwritten-default", "question"), "Q2": ("unwritten-default", "question")})
-        self.assertIn("Give each finding a `kind`", prompts["review:core"])
-        self.assertIn('report type="question"', prompts["review:core"])
+        review = self.cli(prompts, "review:core")
+        self.assertIn("Give each finding a `kind`", review)
+        self.assertIn('report type="question"', review)
         # The record step writes the outcomes and the run in one file for `review record`.
         written = json.loads(prompts["record"].split("is interpolated):\n", 1)[1].split("\n2. Run", 1)[0])
         self.assertEqual([o["title"] for o in written["outcomes"]], [o["title"] for o in result["outcomes"]])
-        self.assertEqual(written["run"], result["run"])
+        # The run and its agent steps (docs/SPEC.md §6.1, task harness-independence/02).
+        self.assertEqual(written["run"], {**result["run"], "steps": result["steps"]})
         self.assertIn("discipline review record .claude/review/outcomes.tmp.json", prompts["record"])
         # Every agent the run spawned is counted, the record step included; Q2 got no verdict from two verifiers.
         self.assertEqual(result["run"], {"agents": len(prompts), "repairs": 0,
                                          "flakes": [{"lens": "behaviour", "unit": "core", "file": "src/a.py", "title": "Q2"}]})
         self.assertIn("verify-again:core", prompts)
+
+    def test_every_agent_gets_its_prompt_from_the_cli_with_the_inputs_only_the_loop_has(self):
+        """Task harness-independence/01: each agent runs `discipline prompt <role>` first; the findings and the
+        delta reviewer's lists reach the command through a file named for the run, written by the fixer itself
+        or, for a read-only agent, by an `input:` step before it, never in a shell argument."""
+        import json
+        security = {**self.DEFECT, "lens": "security", "severity": "high", "title": "S1"}
+        plan = {**self.PLAN, "run": 1765211000123, "secondOpinion": ["security"]}
+        fix = {"fixed": ["core#1"], "rejected": [], "assumed": [{"id": "core#2"}], "gatePassing": True, "gateFailures": []}
+        verdicts = [{"index": 0, "real": True, "reason": "yes"}, {"index": 1, "real": True, "reason": "open"},
+                    {"index": 2, "real": True, "reason": "open"}, {"index": 3, "real": False, "reason": "guarded"}]
+        _, prompts, result = self.run_loop(fix=fix, plan=plan, findings=[self.DEFECT, self.QUESTION, {**self.QUESTION, "title": "Q2"}, security],
+                                           verdicts=verdicts, extra={"verify2:core": {"verdicts": [{"index": 0, "real": False, "reason": "no"}]}})
+        file = ".claude/build/prompts/{}.json".format
+        # The reviewer names its run (docs/SPEC.md §6.6: a nested run's plan never gives this run's prompts; review-loop#1).
+        self.assertEqual(command_of(prompts["review:core"]), ["reviewer", "core", "--run", "1765211000123"])
+        expected = {"verify:core": ["skeptic", "--input", file("verify-core")], "verify2:core": ["second-verifier", "--input", file("verify2-core")],
+                    "fix": ["fixer", "--input", file("fix")], "delta:1": ["delta-reviewer", "--input", file("delta-1")]}
+        for label, args in expected.items():
+            self.assertEqual(command_of(prompts[label]), args, label)
+            written = input_of(prompts, label, args[-1])
+            self.assertEqual(json.loads(written)["run"], plan["run"], label)  # another run's file is refused
+            # A reader can't write: its input is in the step before it, not in its own prompt; the fixer writes its own.
+            self.assertEqual(written in prompts[label], label == "fix", label)
+        self.assertEqual([f["title"] for f in json.loads(input_of(prompts, "verify:core", file("verify-core")))["findings"]], ["D1", "Q1", "Q2", "S1"])
+        self.assertEqual([f["title"] for f in json.loads(input_of(prompts, "verify2:core", file("verify2-core")))["findings"]], ["S1"])
+        fixed = json.loads(input_of(prompts, "fix", file("fix")))
+        self.assertEqual(([f["title"] for f in fixed["findings"]], [f["title"] for f in fixed["assume"]], fixed["waiting"]), (["D1"], ["Q1", "Q2"], []))
+        delta = json.loads(input_of(prompts, "delta:1", file("delta-1")))
+        self.assertEqual((delta["units"], delta["fixedUnits"], delta["lenses"]), (["core"], ["core"], [{"lens": "behaviour", "unit": "core"}]))
+        for label in ("verify:core", "verify2:core", "delta:1"):
+            self.assertIn(f"input:{label}", prompts)
+        self.assertEqual(result["run"]["agents"], len(prompts))  # the input steps are counted too
+
+    def test_a_second_verifier_without_a_verdict_is_asked_again_and_then_the_finding_goes_to_the_fixer(self):
+        """Review finding review-loop#1: a refuted high security finding whose second verifier got no prompt
+        (its input not written, `discipline prompt second-verifier` failing, no result) is asked once more and,
+        still without a second verdict, marked flaky and sent to the fixer, never recorded as rejected
+        (docs/decisions/2026-12-01-defects-nobody-refuted-are-fixed-a-verifier-without-a-verdic.md)."""
+        import json
+        security = {**self.DEFECT, "lens": "security", "severity": "high", "title": "S1"}
+        plan = {**self.PLAN, "run": 1765211000123, "secondOpinion": ["security"]}
+        fix = {"fixed": ["core#1"], "rejected": [], "assumed": [], "gatePassing": True, "gateFailures": []}
+        for second in ({"verdicts": []}, None, {"verdicts": [{"index": 3, "real": True, "reason": "wrong index"}]}):
+            with self.subTest(second=second):
+                outcomes, prompts, result = self.run_loop(
+                    fix=fix, plan=plan, findings=[security], verdicts=[{"index": 0, "real": False, "reason": "guarded"}],
+                    extra={"verify2:core": second, "verify2-again:core": second})
+                self.assertIn("verify2-again:core", prompts)
+                self.assertEqual(command_of(prompts["verify2-again:core"]), ["second-verifier", "--input", ".claude/build/prompts/verify2-again-core.json"])
+                self.assertNotEqual(outcomes["S1"]["status"], "rejected", outcomes["S1"])
+                written = json.loads(input_of(prompts, "fix", ".claude/build/prompts/fix.json"))
+                self.assertEqual([f["title"] for f in written["findings"]], ["S1"])
+                self.assertEqual(result["run"]["flakes"], [{"lens": "security", "unit": "core", "file": "src/a.py", "title": "S1"}])
+        # A second verifier that answers the retry decides: refuted by both, the finding is rejected.
+        outcomes, prompts, _ = self.run_loop(
+            fix=fix, plan=plan, findings=[security], verdicts=[{"index": 0, "real": False, "reason": "guarded"}],
+            extra={"verify2:core": {"verdicts": []}, "verify2-again:core": {"verdicts": [{"index": 0, "real": False, "reason": "no"}]}})
+        self.assertEqual(outcomes["S1"]["status"], "rejected")
+        self.assertNotIn("fix", prompts)
+
+    def test_steps_whose_labels_match_never_share_an_input_file(self):
+        """Review finding review-loop#2: a unit with the id `carried` is verified alongside the carried open
+        findings, under the same label `verify:carried`; each skeptic still reads a file of its own, holding
+        its own findings."""
+        plan = {**self.PLAN, "selected": [{"unit": "carried", "lenses": ["behaviour"], "reason": "never reviewed"}],
+                "open": [{**self.DEFECT, "unit": "core", "title": "Old", "confirmed": False}]}
+        fix = {"fixed": [], "rejected": [], "assumed": [], "gatePassing": True, "gateFailures": []}
+        _, _, result = self.run_loop(fix=fix, plan=plan, findings=[self.DEFECT], verdicts=[{"index": 0, "real": False, "reason": "no"}],
+                                     extra={"review:carried": {"findings": [self.DEFECT], "coverage": [], "skipped": []}})
+        skeptics = [s["inputs"] for s in result["steps"] if s["label"] == "verify:carried"]
+        self.assertEqual(sorted(i["findings"][0] for i in skeptics), ["carried#1", "open#1"])
+        self.assertEqual(len({i["input"] for i in skeptics}), 2, skeptics)
+        writers = [s["label"] for s in result["steps"] if s["label"] == "input:verify:carried"]
+        self.assertEqual(len(writers), 2)
+
+    def test_every_agent_step_is_recorded_with_its_role_model_hash_inputs_and_result(self):
+        """Task harness-independence/02 (docs/SPEC.md §6.1): one step per spawned agent, the record step aside;
+        the reviewers get the model asked for; a reader without a prompt, a verifier without verdicts and a
+        fixer without a passing gate say so in their result; tokens and cost unknown."""
+        import json
+        digest = "cd" * 32
+        fix = {"fixed": ["core#1"], "rejected": [], "assumed": [{"id": "core#2"}], "gatePassing": False, "gateFailures": ["x"],
+               "promptHash": digest}
+        plan = {**self.PLAN, "run": 1765211000123}
+        _, prompts, result = self.run_loop(fix=fix, plan=plan, args={"reviewModel": "opus"}, extra={
+            "review:core": {"findings": [self.DEFECT, self.QUESTION, {**self.QUESTION, "title": "Q2"}], "coverage": [], "skipped": [],
+                            "promptHash": digest},
+            "verify-again:core": {"verdicts": []}})
+        steps = result["steps"]
+        self.assertEqual(sorted(s["label"] for s in steps), sorted(p for p in prompts if p != "record"))
+        self.assertEqual(len(steps), result["run"]["agents"] - 1)
+        by = {s["label"]: s for s in steps}
+        self.assertEqual({k: by["review:core"][k] for k in ("role", "model", "promptHash", "inputs", "result")},
+                         {"role": "reviewer", "model": "opus", "promptHash": digest,
+                          "inputs": {"unit": "core", "lenses": ["behaviour"]}, "result": "ok"})
+        self.assertEqual({k: by["verify:core"][k] for k in ("role", "model", "promptHash", "inputs")},
+                         {"role": "skeptic", "model": "default", "promptHash": None,
+                          "inputs": {"scope": "core", "findings": ["core#1", "core#2", "core#3"], "input": ".claude/build/prompts/verify-core.json"}})
+        self.assertEqual((by["verify-again:core"]["inputs"]["findings"], by["verify-again:core"]["result"]), (["core#3"], "no-verdicts"))
+        self.assertEqual({k: by["fix"][k] for k in ("role", "promptHash", "inputs", "result")},
+                         {"role": "fixer", "promptHash": digest, "result": "gate-failing",
+                          "inputs": {"findings": ["core#1"], "assume": ["core#2"], "input": ".claude/build/prompts/fix.json"}})
+        self.assertEqual((by["delta:1"]["role"], by["delta:1"]["model"], by["delta:1"]["inputs"]["units"]), ("delta-reviewer", "opus", ["core"]))
+        self.assertEqual((by["input:verify:core"]["role"], by["plan"]["role"], by["plan"]["result"]), ("command", "command", "ok"))
+        for s in steps:
+            self.assertEqual((s["tokens"], s["cost"], s["billing"]), (None, None, "unknown"), s["label"])
+        for label in ("review:core", "verify:core", "fix", "delta:1"):
+            self.assertIn("--json | grep -o '\"hash\": \"[0-9a-f]*\"'", prompts[label], label)
+        # What the workflow sends, the real record command takes: each step a line of its own with the run's
+        # id and tree; recording again writes nothing twice (round trip).
+        repo = TaskRepo()
+        try:
+            repo.write(".claude/review/run.json", json.dumps({"started": plan["run"], "tree": "t" * 40, "selected": plan["selected"]}))
+            repo.write("o.json", prompts["record"].split("is interpolated):\n", 1)[1].split("\n2. Run", 1)[0])
+            for _ in range(2):
+                r = repo.run("review", "record", "o.json")
+                self.assertEqual(r.returncode, 0, r.stderr)
+            lines = [json.loads(x) for x in (repo.root / ".claude/review/runs.jsonl").read_text().splitlines()]
+            logged = [x for x in lines if x.get("kind") == "step"]
+            self.assertEqual([x["label"] for x in logged], [s["label"] for s in steps])
+            self.assertEqual({(x["run"], x["inputs"]["tree"]) for x in logged}, {(lines[0]["run"], "t" * 40)})
+        finally:
+            repo.close()
+
+    def test_a_reviewer_or_delta_reviewer_that_got_no_prompt_reviewed_nothing(self):
+        no_prompt = {"findings": [], "coverage": [], "skipped": ["no prompt: unit core is not in the review run's plan"]}
+        _, prompts, result = self.run_loop(fix=None, extra={"review:core": no_prompt})
+        self.assertEqual((result["failedUnits"], result["marked"]), (["core"], 0))
+        self.assertEqual([s["result"] for s in result["steps"] if s["label"] == "review:core"], ["no-prompt"])  # harness-independence/02
+        self.assertNotIn("verify:core", prompts)
+        self.assertIn('in `skipped` one entry, "no prompt: " followed by its error', prompts["review:core"])
+        fix = {"fixed": ["core#1"], "rejected": [], "assumed": [], "gatePassing": True, "gateFailures": []}
+        _, prompts, result = self.run_loop(fix=fix, findings=[self.DEFECT], extra={"delta:1": no_prompt})
+        self.assertEqual((result["failedUnits"], result["marked"]), (["core"], 0))  # the fix is not delta-reviewed
 
     def test_the_schema_asks_every_finding_for_a_kind(self):
         text = (PLUGIN / "workflows" / "review-loop.js").read_text()
@@ -1110,14 +1347,15 @@ class WorkflowBookkeepingTest(unittest.TestCase):
         plan = {**self.PLAN, "selected": [], "open": [carried]}
         outcomes, prompts, _ = self.run_loop(fix={"fixed": [], "rejected": [], "assumed": [{"id": "open#1"}], "gatePassing": True,
                                                   "gateFailures": []}, plan=plan)
-        self.assertIn("Q1", self.build_section(prompts["fix"]))
+        self.assertIn("Q1", self.build_section(self.cli(prompts, "fix", plan)))
         self.assertEqual(outcomes["Q1"]["status"], "assumed")
 
     def test_an_unverified_question_is_not_built_but_kept_open_to_verify_again(self):
         outcomes, prompts, result = self.run_loop(fix={"fixed": ["core#1"], "rejected": [], "assumed": [{"id": "core#2"}],
                                                        "gatePassing": True, "gateFailures": []})
-        self.assertNotIn("Q2", self.build_section(prompts["fix"]))
-        self.assertIn("Q1", self.build_section(prompts["fix"]))
+        fixer = self.build_section(self.cli(prompts, "fix"))
+        self.assertNotIn("Q2", fixer)
+        self.assertIn("Q1", fixer)
         q2 = outcomes["Q2"]
         self.assertEqual((q2["status"], q2["type"], q2["confirmed"]), ("open", "question", False))
         self.assertEqual((outcomes["Q1"]["status"], outcomes["D1"]["status"]), ("assumed", "fixed"))
@@ -1129,7 +1367,7 @@ class WorkflowBookkeepingTest(unittest.TestCase):
         outcomes, prompts, result = self.run_loop(fix=fix, findings=[self.DEFECT, self.QUESTION], verdicts=[],
                                                   extra={"verify-again:core": {"verdicts": [{"index": 0, "real": True, "reason": "yes"},
                                                                                             {"index": 1, "real": True, "reason": "open"}]}})
-        self.assertIn("#0", prompts["verify-again:core"])
+        self.assertIn("#0", self.cli(prompts, "verify-again:core"))
         self.assertEqual((outcomes["D1"]["status"], outcomes["Q1"]["status"]), ("fixed", "assumed"))
         self.assertEqual(result["verifierFlakes"], [])
 
@@ -1138,10 +1376,11 @@ class WorkflowBookkeepingTest(unittest.TestCase):
         # should be fixed, always, if we believe it is a defect. Flakes need to be investigated."
         fix = {"fixed": ["core#1"], "rejected": [], "assumed": [], "gatePassing": True, "gateFailures": []}
         outcomes, prompts, result = self.run_loop(fix=fix, findings=[self.DEFECT, self.QUESTION], verdicts=[])
-        self.assertIn("D1", prompts["fix"].split("Findings:", 1)[1].split("Questions", 1)[0])
+        fixer = self.cli(prompts, "fix")
+        self.assertIn("D1", fixer.split("Findings:", 1)[1].split("Questions", 1)[0])
         self.assertEqual(outcomes["D1"]["status"], "fixed")
         self.assertEqual((outcomes["Q1"]["status"], outcomes["Q1"]["confirmed"]), ("open", False))  # questions still wait
-        self.assertNotIn("Q1", self.build_section(prompts["fix"]))
+        self.assertNotIn("Q1", self.build_section(fixer))
         self.assertEqual(sorted(f["title"] for f in result["verifierFlakes"]), ["D1", "Q1"])
 
     def test_a_question_the_fixer_judges_blocking_is_recorded_blocking(self):
