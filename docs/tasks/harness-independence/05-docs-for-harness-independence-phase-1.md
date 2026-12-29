@@ -1,13 +1,19 @@
 ---
 title: Docs for harness independence phase 1
 proposal: docs/proposals/harness-independence.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [README.md, CHANGELOG.md, .agents/STATUS.md, plugins/discipline/skills/, plugins/discipline/README.md, plugins/discipline/tests/test_plugin.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [harness-independence/01, harness-independence/02, harness-independence/03, harness-independence/04] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [§0, §6, §6.1]         # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_plugin.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-29T13:43:11.451Z'
+base: 550222278a10a441ea6a7302a410e096845ae942
+built: '2026-12-29T13:53:58.557Z'
+built-tree: 486e09098bfbc25b190a6c1396dd8d4a2d63b97d
+units: [cli, feedback, gate, method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -58,3 +64,28 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+- **SPEC:** a new §6.8 (the boundary, where things stand, what phase 1 built), linking §6.1, §6.6 and
+  §6.7 rather than repeating them, appended rather than inserted so the decisions citing "6.6" and
+  "6.7" keep their numbers; §6 intro points to it; a sentence of §6.1's step lines that repeated what the
+  same bullet said (the prompt hash, the role `command`) removed. No contradiction found between 01-04.
+  §0 is unchanged: its users line ("teams ... using Claude Code") still reads true for what is built.
+- **README:** "Not included" no longer says "hosting or scheduling agents outside Claude Code" (§0's
+  non-goal changed); a "Which agents run it." paragraph says plainly that Claude Code is the only
+  harness the loops run on and that the CLI runner and the Codex, Copilot and Pi harnesses are later
+  phases, not built; the `Fixes:` trailer under Traceability; "The rules are data." (the registry, the
+  rule operators, an `overrides.rules` example) and `when` for custom lenses; the runs log's step lines;
+  the Cost row and the `retro`/`lenses` command rows; "Changing the method" names `lenses.json`
+  instead of `CATALOGUE` and `decide`. The plugin README lists every command, `prompt` among them.
+- **Prompt change (E10):** the retro skill's `cost` row now tells the retro agent to read `cost.steps`
+  (a role whose `failed`, `medianSeconds` or `p90Seconds` stand out), to propose a `builder` or lens
+  overlay for such a role or an upstream lesson where the role has no overlay, and never to treat
+  `untimed`, `noTokens` or `noCost` as a cost to cut. The working skill already names `Fixes:` (task 04).
+- **CHANGELOG:** "## Unreleased" (no version or tag) with the four changes and their migration notes.
+- **STATUS:** roadmap item 10 with phase 1 done and phases 2-8 next, in §7's order (122 lines).
+- **Tests:** `tests/test_plugin.py` `HarnessIndependenceDocsTest`: the Unreleased section (above the
+  current release, every prompt role, each migration note, every command and flag it names exists, the
+  `.claude/build/` ignore line); the README's harness paragraph and `Fixes:` claims (the workflows call
+  `discipline prompt`, `build.message` writes the trailer); the README's lens table equals the
+  registry's lenses, its operator list equals `lenses.OPERATORS`, and its `overrides.rules` example
+  decides as it says; the retro guide's per-step keys are the ones `signals.steps_signal` returns; SPEC
+  §6.8 links the decision and the sections it ties together.

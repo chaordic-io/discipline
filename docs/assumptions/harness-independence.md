@@ -58,6 +58,36 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Other:
   <!-- review: {"file": "plugins/discipline/src/discipline/signals.py", "lens": "behaviour", "title": "A batch commit with one fix task counts as a fix for every line the other tasks in the batch changed", "unit": "feedback"} -->
 
+- [ ] **A20. Should SPEC §0's users line, "teams (and solo developers) using Claude Code", change with this phase?** — built (task harness-independence/05 · docs/SPEC.md §0; README.md "Which agents run it.")
+  The brief asked whether the line still reads true. It does, so the README says plainly that Claude Code is the only harness for now.
+  - [x] Leave §0 unchanged: it still reads true while Claude Code is the only harness, and §0 changes only with the user _(recommended, built)_
+  - [ ] Widen it to any agent CLI now
+  - [ ] Other:
+
+- [ ] **A21. Where does the new SPEC subsection go?** — built (task harness-independence/05 · docs/SPEC.md §6.8)
+  Decisions and tests cite "6.6" and "6.7"; renumbering would break those references.
+  - [x] Append it as §6.8, so §6.6 and §6.7 keep their numbers _(recommended, built)_
+  - [ ] Insert it before §6.6 and renumber
+  - [ ] Other:
+
+- [ ] **A22. What does the migration promise a project that runs its own copy of a workflow?** — built (task harness-independence/05 · CHANGELOG.md Unreleased, Migration, "The prompts.")
+  Checked in the code: `review.step_rows` returns nothing when `steps` is absent, and `build plan` still gives the briefs.
+  - [x] Its copy keeps working (the commands take what they took before; steps are optional), but its agents keep the copy's prompts and its runs log no steps; to get the CLI's prompts and step records, take the plugin's new workflow again _(recommended, built)_
+  - [ ] Require such projects to re-copy the workflow
+  - [ ] Other:
+
+- [ ] **A23. Should the CHANGELOG say that `overrides.rules` may be replaced before release?** — built (task harness-independence/05 · CHANGELOG.md Unreleased, "The lens registry.")
+  Decision 2026-12-29-the-next-release-is-0-9-0-with-no-intermediate-releases says a feature replaced before 0.9.0 never ships.
+  - [x] Yes, one line: docs/proposals/project-owned-lenses.md may still replace it, and that proposal is not yet accepted _(recommended, built)_
+  - [ ] Leave it out
+  - [ ] Other:
+
+- [ ] **A24. Is the STATUS roadmap item marked "phase 1 done" before this task is reviewed and committed?** — built (task harness-independence/05 · .agents/STATUS.md roadmap item 10)
+  STATUS is a snapshot meant to be right once this change is committed.
+  - [x] Mark it done now, since this task completes phase 1 and the loop commits it _(recommended, built)_
+  - [ ] Write "in review" and leave it for a later handover
+  - [ ] Other:
+
 ## Settled
 
 - A1. How do read-only agents (skeptic, second verifier, delta reviewer) get the inputs only the workflow has? → An `input:<step>` low-effort agent writes a JSON file before each read-only agent, which then runs `discipline prompt <role> --input FILE` (about one extra cheap agent per verifier or delta call) (maintainer, 2026-12-28) → docs/decisions/2026-12-28-read-only-agents-get-their-inputs-from-an-input-writer-step.md (task harness-independence/01)

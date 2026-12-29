@@ -102,8 +102,18 @@ Each step of the factory, and what your project brings to it:
 | **Improvement** | Signals from the records (`discipline retro`, `discipline report`); `/discipline:retro` proposes changes to the method | Which changes to accept; overlays with your own checklist, brief and skill text |
 | **Delivery** | Nothing that fails the gate is committed | **How code reaches production:** your deployment pipeline |
 
-Not included: hosting or scheduling agents outside Claude Code, choosing your stack, replacing your
-tracker or deployment pipeline, or syncing with a tracker by itself.
+Not included: an agent harness of its own (discipline calls no model API and runs no agent's tool
+loop), choosing your stack, replacing your tracker or deployment pipeline, or syncing with a tracker by
+itself.
+
+**Which agents run it.** discipline orchestrates and verifies; the agent harness acts. Today that
+harness is Claude Code: the build and review loops run on its workflow runtime, and Claude Code is the
+only harness they run on. What the loops keep is already harness-neutral and lives in the CLI: every
+role's prompt (builder, reviewer, fixer and the rest) comes from `discipline prompt`, every agent step is
+logged, a role's with the hash of the prompt it got, the lenses' rules are data, and fixes are traced
+back to the review they got past. Running the loops from the CLI, and with Codex, Copilot or Pi as the
+harness, are later phases of [harness independence](docs/proposals/harness-independence.md), each a
+proposal of its own; they are not built yet.
 
 ## What it costs
 
@@ -115,7 +125,9 @@ discipline trades some speed for trust:
 - **Reviews cost tokens and time.** As an illustration (this repository, not a benchmark): reviewing a
   release's changes across six units took 17 agent calls and about 18 minutes; a later run over one
   changed unit took 7 calls and under three minutes. `discipline report` shows the agents and minutes
-  per run, per fixed finding and per built task.
+  per run, per fixed finding and per built task, and the agent steps per role. (Claude Code's workflow
+  runtime reports no tokens or cost per agent and gives the workflow script no clock, so a step's time,
+  tokens and cost show as unknown, never estimated.)
 - **Tokens go into verified work, not volume.** Code is never reviewed twice unchanged, one reviewer
   applies every lens to a unit, reviewers see one unit rather than the repository, and handover files
   have line budgets. Much of an unattended run is tests and the gate, which cost no tokens.
@@ -520,6 +532,11 @@ Every record points at the ones it came from, and commits name what they cover:
   commit, and the retro counts commits by it.
 - **A person's approval** of a task in a unit that always needs one is an `Approved-by:` trailer
   (`discipline build approve`, then `discipline build commit`).
+- **A fix says what it fixes** in a `Fixes: <commit | task id>` trailer (several comma separated, in the
+  same final paragraph). `discipline build commit` writes it for a fix task (one that names what it
+  fixes, `discipline tasks new --fixes <ref>`, or builds an answer that changed what was built); add it
+  yourself to a fix you commit by hand. `discipline trace` shows it per commit, flagging a value that is
+  neither a commit nor a task id, and the retro counts the defects that got past review from it.
 - **Decisions** say where they came from (`from:` a proposal, a task or an assumption, empty for one
   that came from nowhere in particular), and the gate fails on a `from:` that names something that
   doesn't exist; tasks built from an answer say which (`from:`).
@@ -678,6 +695,18 @@ flowchart TD
 The checklists are generic. Each starts by reading its section of `.agents/review-context.md`, which holds
 the project's specifics (layering, expected sizes, contracts, languages, test commands).
 
+**The rules are data.** The rules above are the plugin's lens registry (`lenses.json` in the CLI's
+package): for each lens its checklist, whether it gets a second verifier, and cases of a small rule
+language over the profile (`"always"`, `nonEmpty`, `notEqual`, `intersects`, `countAbove`, `allOf`).
+`discipline lenses show` prints each lens on or off with its reason. Where a built-in lens should follow
+another rule for good, the profile's `overrides.rules` replaces its rule, with the reason:
+
+```json
+"overrides": { "rules": { "performance": { "when": { "intersects": ["kinds", ["web-app"]] }, "why": "every page load counts" } } }
+```
+
+A malformed rule is refused, naming the lens.
+
 **Turning a lens off.** Name it in the profile's `overrides.remove`, with the reason, and run
 `discipline lenses apply`. Any lens can be turned off this way, the always-on ones included:
 
@@ -697,7 +726,8 @@ it also works by hand as an agent), declares the lens in the profile's `customLe
 to `.agents/review-context.md`. Then `discipline lenses apply` and add it to the units where it applies.
 From there it runs like any other lens: its own status column, verifiers, fixes and evidence.
 `--second-opinion` gives its refuted critical/high findings a second verifier, as security and supply
-chain have. A lens can't be named `builder` or after one of the plugin's skills (`working`, `retro`,
+chain have. A `when` rule in its `customLenses` entry (for example `{"countAbove": ["languages", 1]}`)
+keeps it on only while the rule holds. A lens can't be named `builder` or after one of the plugin's skills (`working`, `retro`,
 ...): its [overlay](#project-overlays) would add to those too. Editing a checklist doesn't re-queue earlier reviews; when its rules really change,
 `discipline review requeue --lens gdpr --reason "..."` makes the lens due again on every unit, in full.
 
@@ -707,7 +737,8 @@ Every project teaches the method something: a lens that keeps raising things nob
 kind of bug the reviewers keep catching that a lint rule could catch for free, a spec area where the
 agents' guesses keep being overturned. The repository already records all of it: every finding with
 its outcome and its `kind` (a short slug such as `missing-test`), every run of either loop in
-`.claude/review/runs.jsonl` (agents spawned, minutes, repairs, flakes), tasks, assumptions and their
+`.claude/review/runs.jsonl` (agents spawned, minutes, repairs, flakes, and a line per agent step with
+its role, the hash of its prompt, its inputs and its result), tasks, assumptions and their
 answers, decisions and commits. The feedback loop reads those records back, so the method changes
 where the project shows it should, and only with your approval.
 
@@ -737,7 +768,7 @@ computed from and what it points at:
 | **Rework of agents' lines** | What did people change soon after an agent's commit? | Lines a commit without a `Task:` trailer changed within 14 days (`retro.reworkDays`): what the whole process missed. |
 | **Flow** | How long from accepted to built to reviewed? | Review lagging behind building. |
 | **Review coverage** | Which units and lenses are stale, and for how long? | Where the risk is now. |
-| **Cost** | Agents and minutes per run, per fixed finding, per built task. | What a change costs, and whether it is getting cheaper. |
+| **Cost** | Agents and minutes per run, per fixed finding, per built task; per agent step, by role, the steps, their time (median and 90th percentile), the ones that failed, and the tokens and cost where the runtime reports them. | What a change costs, and whether it is getting cheaper; the role whose steps cost or fail the most. |
 | **Gate time** | Is the gate getting slower as the code grows? | The median time of the passing full gates keeps growing (the later runs' median 1.25 times the earlier runs' or more, over at least 6 runs): run only the affected checks while building (`affectedGate`), make the gate faster. |
 | **Escaped defects** | What got past review? | Fixes (a `Fixes:` trailer, or a fix task's commit) whose changed lines blame to a reviewed commit within the rework window (`retro.reworkDays`), and confirmed findings in lines a review of the same lens had passed: add the cheapest check that would have stopped it (a gate check, the builder's brief or a principle, a checklist overlay for the lens that passed it). |
 | **First-time quality** | Does building in batches cost quality? | Per batch size: tasks passing their first verification, confirmed findings per task, batch gates passing first time, reworked lines. Worse than one task at a time: a smaller `build.batch`; 10 batches with nothing worse: a larger one. |
@@ -1014,10 +1045,10 @@ trailers or without a `Verified:` line, over-budget handover files.
 | `discipline review status · open · questions · answer` | Coverage per unit and lens; open findings; the review questions still open (each also listed in `docs/assumptions/`). |
 | `discipline review baseline --reason R` | Accept existing code without reviewing it; from then on only changes are reviewed. |
 | `discipline review evidence [--since DATE]` | The review's evidence as Markdown: coverage with dates, and every finding with its scenario, fix and verifier's reasoning. |
-| `discipline retro [--since DATE] [--json]` | The method's signals from the records: findings per lens, kinds, assumptions, failing tasks, flakes, rework, flow, coverage, cost, gate time, first-time quality per batch size, commits verified. |
+| `discipline retro [--since DATE] [--json]` | The method's signals from the records: findings per lens, kinds, assumptions, failing tasks, flakes, rework, flow, coverage, cost (with time and cost per agent step), gate time, first-time quality per batch size, escaped defects, commits verified. |
 | `discipline report [--since DATE] [--out PATH]` | The same signals as one self-contained HTML file with charts (default `.claude/report.html`); no scripts, nothing fetched. |
 | `discipline overlays [--json]` | The project's overlays and what each adds to. |
-| `discipline lenses show · apply · check` | The lenses the profile selects, and why. |
+| `discipline lenses show · apply · check` | The lenses the profile selects, and why, from the plugin's lens registry and the profile's own rules (`customLenses` with `when`, `overrides.rules`). |
 | `discipline lenses new NAME --why R` | Add a lens of the project's own: its checklist, profile entry and review-context section. |
 | `discipline work [--list]` | This branch's work file, created if missing; or every branch in flight, from git. |
 | `discipline spec-rules` · `ai-evals` · `handover` | The individual checks, with details. |
@@ -1058,8 +1089,8 @@ with its migration notes, and tag the commit `v<version>` (the pinned `uvx` line
 
 Changing the method: a lesson that applies beyond one project goes into `/discipline:working`; a new
 engineering principle or stack criterion gets the next number (never renumber: decisions cite them); a
-new built-in lens needs a checklist in `agents/`, an entry in `CATALOGUE` and a rule in `decide`
-(`src/discipline/lenses.py`), tests, and a row in the tables above. A lens only one project needs is
+new built-in lens needs a checklist in `agents/`, an entry with its rule in the lens registry
+(`src/discipline/lenses.json`), tests, and a row in the tables above. A lens only one project needs is
 that project's own (`discipline lenses new`), not a built-in one.
 
 ## License

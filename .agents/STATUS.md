@@ -1,4 +1,4 @@
-# Status (last updated 2026-12-14)
+# Status (last updated 2026-12-29)
 
 <!-- What everyone shares: the roadmap and the shared open questions. A snapshot of
 now, not a log: rewrite sections in place, never append history. Each branch's own continuation point
@@ -41,12 +41,21 @@ proposal and decisions, and who ordered it, with the date. -->
    repository has `build.batch` 3 (§Q-a 3) and, since 2026-12-17, an `affectedGate`
    (`.github/affected.py`: tests chosen from the import graph), so batches of 3 are in effect. 0.7.1 (2026-12-16) fixed build-loop commit stalls a user reported; a pushed v* tag now drafts the GitHub release.
 
-10. **Harness independence: a DAG runner in the CLI, any agent CLI as a runner** — proposal written
-   2026-12-28 (`docs/proposals/harness-independence.md`; maintainer: work must also run with Codex
-   and/or Copilot; Pi added later), §Q answered (recommendations), waiting for acceptance; SPEC §0 changed (decision
-   2026-12-28-discipline-orchestrates-any-agent-cli-and-builds-no-harness). Phase 1 is in it; phases
-   2-8 (runner, benchmark, adapters, worktrees and delivery, renames, retro autonomy, starting on
-   acceptance) each get a proposal of their own.
+10. **Harness independence: a DAG runner in the CLI, any agent CLI as a runner** — phase 1 done
+   (unreleased; goes into 0.9.0 with what follows, decision 2026-12-29-the-next-release-is-0-9-0-with-no-intermediate-releases):
+   `discipline prompt`, the per-step evidence, the lens registry, `Fixes:` and escaped defects, the docs
+   (tasks `docs/tasks/harness-independence/01`-`05`, SPEC §6.8). Proposal
+   `docs/proposals/harness-independence.md`, accepted 2026-12-28 (maintainer: work must also run with
+   Codex and/or Copilot; Pi added later); SPEC §0 changed (decision
+   2026-12-28-discipline-orchestrates-any-agent-cli-and-builds-no-harness). The loops still run only on
+   Claude Code. Next, each a proposal of its own, in this order (its §7):
+   1. phase 2: the DAG runner, pipeline files, `run status` with ETA, the Claude Code adapter;
+   2. phase 3: the benchmark of the workflows against the runner, then the workflows deprecated;
+   3. phase 4: the Codex, Copilot and Pi adapters, roles mapped to runners, cost and billing per step;
+   4. phase 5: worktrees for every node and the run, run branches, delivery, detect then ask;
+   5. phase 6: `AGENTS.md` and `.discipline/`, with the migration;
+   6. phase 7: the retro's triggers and self-sizing, loop-time signals, the shift-left ladder, autonomy;
+   7. phase 8: starting on acceptance (local watcher, CI job); later, removing the workflows.
 
 ## Branches in flight
 

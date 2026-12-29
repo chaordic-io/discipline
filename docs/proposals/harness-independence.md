@@ -516,3 +516,31 @@ The maintainer, 2026-12-28, in the conversation this proposal came from:
 - Accepted by maintainer, 2026-12-28.
 
 ## Built
+
+Phase 1 (§6, build steps 1-5), built 2026-12-28 and 2026-12-29; what it adds up to is docs/SPEC.md §6.8.
+The loops still run only on Claude Code; phases 2-8 (§7) are each a proposal of their own, not written yet.
+
+- **Step 1, `discipline prompt <role>`** (docs/tasks/harness-independence/01-the-prompt-command-both-workflows-prompts-built-by.md;
+  SPEC §6.6): every role's prompt (builder, reviewer, fixer and the rest) in both workflows built by the
+  CLI, the role agents pointed at it; the bookkeeping steps run their commands as before (SPEC §6.6);
+  the text compared with the former templates on 98 prompts, all identical. Decision
+  docs/decisions/2026-12-28-the-loops-agents-get-their-prompts-from-discipline-prompt.md.
+- **Step 2, evidence per agent step** (docs/tasks/harness-independence/02-evidence-per-agent-step-in-runs-jsonl-cost-and-tim.md;
+  SPEC §6.1): a `kind: step` line per agent in `runs.jsonl` (role, label, model, prompt hash, inputs,
+  result, time, tokens, cost, billing); `cost.steps` in `discipline retro` and the report. Claude Code's
+  workflow runtime reports no usage and gives the script no clock, so time, tokens and cost are logged as
+  unknown until the runner of phase 2. Decision
+  docs/decisions/2026-12-28-agent-steps-get-their-own-lines-in-the-runs-log.md.
+- **Step 3, the lens registry** (docs/tasks/harness-independence/03-the-lens-registry-the-built-in-lenses-rules-as-dat.md;
+  SPEC §6.7): the built-in rules as data (`lenses.json`), `customLenses` with `when`, `overrides.rules`;
+  `discipline lenses show` unchanged. Decision
+  docs/decisions/2026-12-28-the-lens-rules-are-a-small-json-rule-language-in-a-registry.md.
+- **Step 4, `Fixes:` and escaped defects** (docs/tasks/harness-independence/04-the-fixes-trailer-and-the-escaped-defect-signal-in.md;
+  SPEC §6.1): the trailer read by `trace`, written by `build commit` for fix tasks, and the `escaped`
+  signal in `retro` and `report`. Decision
+  docs/decisions/2026-12-29-escaped-defects-are-read-from-blame-and-the-review-trees-nev.md.
+- **Step 5, the docs** (docs/tasks/harness-independence/05-docs-for-harness-independence-phase-1.md): SPEC
+  §6.8 (the boundary and phase 1), the README (which harness runs the loops, the trailer, the registry,
+  per-step figures), the `CHANGELOG.md` "Unreleased" section with its migration, the retro guide's cost
+  row, and the roadmap item in `.agents/STATUS.md` with phases 2-8 as next.
+- The assumptions built on are in docs/assumptions/harness-independence.md (a1-a19).

@@ -55,7 +55,8 @@ the rule; the gate fails on a rule no test names. -->
 
 ## 6. Quality workflow
 
-The gate, the slow suites and the review loop (see CLAUDE.md and /discipline:working).
+The gate, the slow suites and the review loop (see CLAUDE.md and /discipline:working). What discipline
+does and leaves to the agent harnesses that run its loops is §6.8.
 
 Text in this section marked "confirmed by the maintainer 2026-12-14" was built on an assumption and
 confirmed as built: the gate-speed items in
@@ -135,8 +136,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   malformed step with a message and writes nothing, and recording again writes neither the run nor its
   steps twice. Loop-run readers (`runs()`) and gate readers (`gates()`) skip these lines, so a log
   written before them reads as it did. A step line belongs to a run that was logged: a review run not
-  logged (ended before Record) logs no steps. Each agent returns its prompt's hash (`promptHash`, from
-  `discipline prompt … --json`), and bookkeeping steps take the role `command`.
+  logged (ended before Record) logs no steps.
 - `discipline init` marks `runs.jsonl` for git's union merge, like the history.
 - **The gate cache** (docs/proposals/gate-speed.md §3.2; decision
   docs/decisions/2026-12-14-gate-cache-keyed-by-a-hash-of-the-code-entries-skipped-gates.md): every passing gate run is remembered in
@@ -812,6 +812,46 @@ off with its reason, `apply` writes the selection into `.claude/review/units.jso
   lens on or off by hand and win over every rule. Reasons the project writes are shown as written.
   That `overrides.rules` takes built-in lenses only (a custom lens has its own `when`) is a built
   convention (assumed 2026-12-28, not confirmed; docs/assumptions/harness-independence.md#a10).
+
+### 6.8 Harness independence: the boundary, and what phase 1 built
+
+**The boundary** (docs/proposals/harness-independence.md §3.1; §0, non-goals; decision
+docs/decisions/2026-12-28-discipline-orchestrates-any-agent-cli-and-builds-no-harness.md): discipline
+orchestrates and verifies; harnesses act. A harness is an agent's loop with its tools, context and
+permissions (Claude Code, Codex, Copilot, Pi, ...). discipline never implements one: it calls no model
+API, runs no agent's tool loop, and its control flow depends on no one harness's runtime once the runner
+of the later phases replaces the workflows. What it owns is the order of the steps, the records, the
+checks that decide when a step is done, the prompts and the evidence. A change that would call a model
+or drive an agent's tools from the CLI is outside the product, whatever it saves.
+
+**Where things stand:** the loops still run on Claude Code's workflow runtime
+(`plugins/discipline/workflows/build-loop.js`, `review-loop.js`), the only harness they run on in this
+phase. The DAG runner in the CLI with its Claude Code adapter, the benchmark against the workflows, the
+adapters for Codex, Copilot and Pi, worktrees and delivery, `AGENTS.md` and `.discipline/`, the retro's
+triggers and autonomy, and starting on acceptance are later phases, each a proposal of its own, in that
+order (the proposal's §7).
+
+**What phase 1 built** (tasks harness-independence/01 to 04), the groundwork every later phase needs,
+in the CLI and its records, so it holds whatever runs the agents:
+- **One prompt per role** (§6.6, task 01): `discipline prompt <role>` builds every role's prompt in both
+  loops; the workflows' role agents run it and follow what it prints, so a later runner gives the same text.
+- **Evidence per agent step** (§6.1, "What the loops record" and "Time and cost per agent step", task
+  02): a `kind: step` line in `runs.jsonl` per agent, with its role (the prompt command's), the hash of
+  the prompt it was given, its inputs as references and its result; `discipline retro` (`cost.steps`)
+  and `discipline report` show time and cost per role. Under Claude Code's workflow runtime a step has
+  no time, tokens or cost (unknown, never estimated): the runner of phase 2 times its own nodes, and
+  the adapters report what their harness does.
+- **The lens registry** (§6.7, task 03): the built-in lenses' rules are data (`lenses.json`), which a
+  project extends (`customLenses` with `when`) or overrides (`overrides.rules`); `discipline lenses show`
+  explains each lens as before.
+- **Escaped defects** (§6.1, "`Fixes:` on a fix" and "`escaped`", task 04): a `Fixes:` trailer marks a
+  fix, `discipline build commit` writes it for a fix task, and `discipline retro` counts the fixes of
+  reviewed lines and the findings in code the same lens passed before; `discipline report` draws them.
+
+Together they are the baseline the later phases are measured against: the step lines give the runner's
+ETA its durations and the benchmark its cost per role, the prompt hash ties each step to the exact text
+it got from the CLI, and the escaped-defect signal shows whether a change of runner or model lets more
+through the review.
 
 ## 7. Phases
 

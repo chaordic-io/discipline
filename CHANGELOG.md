@@ -5,6 +5,78 @@ version has to do (`/discipline:upgrade` walks through it). Versions follow sema
 before 1.0, a minor release may need migration steps, listed under **Migration**; from 1.0 on, a minor
 release adds without breaking and only a major one needs migration steps.
 
+## Unreleased
+
+Harness independence, phase 1 (docs/proposals/harness-independence.md, tasks harness-independence/01
+to 05): the groundwork for running the loops with other agent harnesses, built into the CLI and its
+records. discipline orchestrates and verifies, and the harness acts: it calls no model API and runs no
+agent's tool loop (docs/SPEC.md §0 and §6.8). The loops still run on Claude Code's workflow runtime, the
+only harness they run on in this release; the DAG runner in the CLI and the Codex, Copilot and Pi
+adapters are later phases, each a proposal of its own.
+
+- **`discipline prompt <role>`.** Every role's agent prompt in both loops is built by the CLI: `builder`,
+  `repairer`, `batch-repairer`, `slicer` (build loop); `reviewer`, `skeptic`, `second-verifier`, `fixer`,
+  `delta-reviewer` (review loop). The text is the workflows' former templates' wording, unchanged, with
+  the `builder` overlay, the loop's settings and, for the review roles, the run's plan (each unit's review
+  context and its checks from before the change). What only the loop has goes in a JSON file under
+  `.claude/build/prompts/`, read with `--input FILE`; `--json` adds the text's SHA-256. Each role's
+  agent prompt is now a pointer: run the command first and follow what it prints; the bookkeeping steps
+  run their commands as before (docs/SPEC.md §6.6). A read-only agent
+  (skeptic, second verifier, delta reviewer) gets one more low-effort step before it, `input:<step>`,
+  that writes its input file. `discipline review plan` saves the project's settings with the run and
+  prints the run's start as `run` (docs/SPEC.md §6.6).
+- **Evidence per agent step.** Each loop run logs a line per agent step in `.claude/review/runs.jsonl`,
+  `kind: step`, with its run, role, label, model, the hash of its prompt (`promptHash`), its inputs as
+  references, its result and its time, tokens, cost and billing. `discipline build record` takes them as
+  `steps`, `discipline review record` as `run.steps`. `discipline retro` shows them as `cost.steps` (per
+  role: steps, seconds, median and 90th percentile, failed, tokens, cost), and `discipline report` draws
+  them in the cost section. Under Claude Code's workflow runtime a step has no time, tokens or cost: they
+  are logged as unknown (`null`, `billing: "unknown"`), never estimated (docs/SPEC.md §6.1).
+- **The lens registry.** The built-in lenses' rules are data, `lenses.json` in the CLI's package, in a
+  small rule language over the profile (`"always"`, `nonEmpty`, `notEqual`, `intersects`, `countAbove`,
+  `allOf`). The profile can give a custom lens a `when` rule (on only while it holds) and replace a
+  built-in lens's rule with `overrides.rules` (`{lens: {when, why}}`). `discipline lenses show` explains
+  each lens as before; a malformed rule is refused, naming the lens (docs/SPEC.md §6.7).
+  `overrides.rules` may still be replaced before this release by docs/proposals/project-owned-lenses.md,
+  a proposal not yet accepted.
+- **The `Fixes:` trailer and escaped defects.** A commit that fixes earlier work names it in a
+  `Fixes: <commit | task id>` trailer. `discipline build commit` writes it for a fix task (one with
+  `fixes:` in its front matter, `discipline tasks new --fixes <ref>`, or one building an answer that
+  changed what was built); `discipline trace` shows it per commit, flagging a value that is neither a
+  commit nor a task id. `discipline retro` gains the `escaped` signal (fixes whose changed lines blame to
+  reviewed commits, and confirmed findings in code the same lens passed before, within
+  `retro.reworkDays`), and `discipline report` draws it. The working guide and the `.agents/WORKING.md`
+  template ask for the trailer on a fix committed by hand (docs/SPEC.md §6.1).
+- **The guides.** The retro guide reads the escaped defects and the per-step figures; the README says
+  which harness runs the loops and what is harness-neutral already.
+
+### Migration
+
+- **The runs log.** Nothing to do. Older logs read as before: the loop-run and gate readers skip the
+  new step lines, and a run recorded without `steps` logs none. The retro's per-step figures start with
+  the first run of this release. The other way round does not hold: 0.8.1 and earlier count each step
+  line of a log this release wrote as a loop run of its own, so their `discipline retro` and
+  `discipline report` come out wrong on it. Since the log is committed and merged, everyone who reads it
+  (the session plugin and the gate's pinned version alike) upgrades together.
+- **The lens registry.** Nothing to do: profiles are unchanged and select the same lenses, and
+  `discipline lenses check` passes on an existing `units.json` as before. The `when` key of
+  `customLenses` and `overrides.rules` are optional. The profile template's comment describes them; merge
+  it into `.agents/profile.json` if you want the note (`/discipline:upgrade` compares changed templates).
+- **The `Fixes:` trailer.** New commits only: nothing rewrites history. An older commit counts as a fix
+  only when its `Task:` trailer names a fix task (one building an answer that changed what was built).
+  Merge the new lines of the `.agents/WORKING.md` template (the trailer on a fix committed by hand) into
+  the project's own; `/discipline:upgrade` does this in its template step, keeping the project's text.
+- **The prompts.** Nothing to do for a project that runs the plugin's workflows: the wording is the
+  same, and the `builder` overlay and the lens overlays apply as before, now through
+  `discipline prompt`. A project that runs a copy of a workflow of its own keeps working: the commands
+  it calls take what they took before. Its agents keep the copy's prompts and its runs log no steps; to
+  get the CLI's prompts and the step evidence, take the plugin's new workflow and re-apply the project's
+  changes to it. The input files are written under `.claude/build/prompts/`, git-ignored by the `.claude/build/`
+  line `discipline init` has added to `.gitignore` since 0.6.0 (running it again adds the line where it
+  is missing).
+- `/discipline:upgrade` applies the template merges above (step 3) and changes nothing else for this
+  release.
+
 ## 0.8.1 (2026-12-17)
 
 Documentation only; no change to the plugin's behaviour.

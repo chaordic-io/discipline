@@ -1398,5 +1398,150 @@ class FixesTrailerDocsTest(unittest.TestCase):
         self.assertEqual(trace.parse_fixes("abc1234, p/01"), ["abc1234", "p/01"])
 
 
+class HarnessIndependenceDocsTest(unittest.TestCase):
+    """The docs of harness independence phase 1 (docs/proposals/harness-independence.md, build step 5;
+    docs/SPEC.md §6.8) claim only what is built (E10): the CHANGELOG's Unreleased section with its
+    migration, the README's harness, trailer, lens-registry and per-step claims, and the retro guide's
+    per-step keys, each pinned to the code where it can be."""
+
+    README = (REPO / "README.md").read_text()
+    CHANGELOG = (REPO / "CHANGELOG.md").read_text()
+    SPEC = (REPO / "docs/SPEC.md").read_text()
+
+    PROPOSAL = "docs/proposals/harness-independence.md"
+
+    def notes_in(self, changelog: str) -> tuple[str, str]:
+        """The phase's notes and their heading, found by the proposal they cite, so releasing them (renaming
+        `## Unreleased` to the dated `## <version> (YYYY-MM-DD)` heading that `.github/release.py` asks for)
+        keeps the gate green, as FeedbackLoopDocsTest.release does for 0.7.0."""
+        for heading in re.findall(r"^## (?:Unreleased\b|\d+\.\d+\.\d+\b).*$", changelog, re.M):
+            section = FeedbackLoopDocsTest.section(self, changelog, heading)
+            if self.PROPOSAL in section:
+                if heading.startswith("## Unreleased"):
+                    self.assertEqual(heading, "## Unreleased", "while unreleased, the heading has no version or date")
+                return heading, section
+        self.fail(f"no CHANGELOG section cites {self.PROPOSAL}")
+
+    def unreleased(self) -> str:
+        return self.notes_in(self.CHANGELOG)[1]
+
+    def check_notes_come_first(self, changelog: str) -> None:
+        # Releasing is the maintainer's: the notes are the newest section, unreleased or this version's.
+        heading = self.notes_in(changelog)[0]
+        self.assertEqual(re.search(r"^## .*$", changelog, re.M).group(0), heading, "the notes come first")
+        if heading == "## Unreleased":
+            self.assertLess(changelog.index("\n## Unreleased\n"), changelog.index(f"\n## {__version__} ("))
+        else:
+            self.assertTrue(heading.startswith(f"## {__version__} ("), heading)
+
+    def test_releasing_the_notes_keeps_them_found(self) -> None:
+        # Regression: the section was found only under a literal `## Unreleased`, so the release commit,
+        # which dates it, turned the gate red. A released copy, with __version__ as its version, still passes.
+        released = re.sub(r"^## Unreleased$", f"## {__version__} (2027-01-05)", self.CHANGELOG, count=1, flags=re.M)
+        released = re.sub(rf"^## {re.escape(__version__)} \((?!2027-01-05).*$", "## 0.0.1 (2020-01-01)", released,
+                          count=1, flags=re.M)
+        heading, section = self.notes_in(released)
+        self.assertEqual(heading, f"## {__version__} (2027-01-05)")
+        self.assertEqual(section.split("\n", 2)[2], self.unreleased().split("\n", 2)[2])
+        self.check_notes_come_first(released)
+        with self.assertRaises(AssertionError):  # a version or date while still unreleased is refused
+            self.notes_in(self.CHANGELOG.replace("\n## Unreleased\n", "\n## Unreleased (0.9.0)\n", 1))
+
+    def test_the_unreleased_notes_come_first_and_migrate_each_change(self) -> None:
+        self.check_notes_come_first(self.CHANGELOG)
+        notes = " ".join(self.unreleased().split())
+        self.assertIn("docs/proposals/harness-independence.md", notes)
+        for role in prompt.ROLES:
+            self.assertIn(f"`{role}`", notes.split("### Migration", 1)[0], role)
+        migration = notes.split("### Migration", 1)[1]
+        for needed in ("**The runs log.**", "`steps`", "**The lens registry.**", "`when`", "`overrides.rules`",
+                       "**The `Fixes:` trailer.**", "New commits only", "**The prompts.**", "`discipline prompt`",
+                       "`.claude/build/prompts/`", "`/discipline:upgrade`"):
+            self.assertIn(needed, migration, needed)
+        # Both directions of the runs log: older readers count step lines as loop runs, so readers upgrade together.
+        runs_log = migration.split("**The runs log.**", 1)[1].split("**The lens registry.**", 1)[0]
+        for needed in ("0.8.1 and earlier count each step line", "upgrades together"):
+            self.assertIn(needed, runs_log, needed)
+        # Only the roles' prompts come from the CLI; the bookkeeping steps keep theirs (docs/SPEC.md §6.6).
+        self.assertNotIn("Every agent prompt", notes)
+        self.assertIn("the bookkeeping steps run their commands as before (docs/SPEC.md §6.6)", notes)
+        self.assertIn(".claude/build/", init.GITIGNORE)  # the input files' folder is ignored, as it says
+        spans = re.findall(r"`(discipline [^`]+)`", self.unreleased())
+        self.assertGreater(len(spans), 10)
+        for span in sorted(set(spans)):
+            self.assertIsNone(command_span_error(span), span)
+
+    def test_the_readme_says_which_harness_runs_the_loops_and_claims_only_what_is_built(self) -> None:
+        text = " ".join(self.README.split())
+        self.assertNotIn("hosting or scheduling agents outside Claude Code", text)  # §0's non-goal changed
+        harness = text.split("**Which agents run it.**", 1)[1][:900]
+        for claim in ("Claude Code is the only harness they run on", "`discipline prompt`", "not built yet",
+                      "docs/proposals/harness-independence.md"):
+            self.assertIn(claim, harness, claim)
+        self.assertIn("calls no model API and runs no agent's tool loop", " ".join(self.SPEC.split()))
+        # Only the roles' prompts and hashes are claimed: a bookkeeping step logs no prompt hash (§6.1, §6.6).
+        self.assertNotIn("every agent's prompt comes from", harness)
+        self.assertIn("a role's with the hash of the prompt it got", harness)
+        # The workflows really do get every role's prompt from the CLI.
+        for wf in ("build-loop.js", "review-loop.js"):
+            self.assertIn("discipline prompt ", (PLUGIN / "workflows" / wf).read_text(), wf)
+        trailer = text.split("**A fix says what it fixes**", 1)[1][:600]
+        for claim in ("`Fixes: <commit | task id>`", "`discipline tasks new --fixes <ref>`", "`discipline trace`"):
+            self.assertIn(claim, trailer, claim)
+        for span in re.findall(r"`(discipline [^`]+)`", trailer):
+            self.assertIsNone(command_span_error(span), span)
+        fix = tasks.Task(path=Path("x.md"), id="p/02", title="T", proposal="docs/proposals/p.md", fixes=["p/01"])
+        self.assertIn("Fixes: p/01", build.message([fix], verified="gate").splitlines())
+
+    def test_the_proposal_s_built_section_claims_only_the_roles_prompts(self) -> None:
+        # The proposal's record of the phase agrees with the CHANGELOG and the README: only the roles' prompts
+        # come from the CLI, the bookkeeping steps keep their commands (docs/SPEC.md §6.6).
+        built = " ".join((REPO / self.PROPOSAL).read_text().split("## Built", 1)[1].split())
+        step1 = built.split("**Step 1,", 1)[1].split("**Step 2,", 1)[0]
+        self.assertNotIn("every agent prompt", step1)
+        self.assertIn("every role's prompt", step1)
+        self.assertIn("the bookkeeping steps run their commands as before (SPEC §6.6)", step1)
+
+    def test_the_readme_lens_table_and_rules_are_the_registry_s(self) -> None:
+        lens_table = self.README.split("| Lens | Looks for |", 1)[1].split("\n\n", 1)[0]
+        rows = re.findall(r"^\| ([a-z-]+) \|", lens_table, re.M)
+        self.assertEqual(sorted(rows), sorted(lenses.CATALOGUE))  # the always-on lenses first, then the rest
+        self.assertEqual(len(rows), len(set(rows)))
+        part = self.README.split("**The rules are data.**", 1)[1].split("**Turning a lens off.**", 1)[0]
+        self.assertIn("`lenses.json`", part)
+        self.assertTrue(lenses.REGISTRY_FILE.exists())
+        named = re.findall(r"`\"?(\w+)\"?`", part.split("(`\"always\"`", 1)[1].split(")", 1)[0])
+        self.assertEqual(["always", *named], list(lenses.OPERATORS))
+        example = json.loads("{" + re.search(r"```json\n(.*?)\n```", part, re.S).group(1) + "}")
+        profile = {"kinds": ["web-app"], "interfaces": [], "languages": ["en"], "performance": "minor", **example}
+        decided = {lens: (on, why) for lens, on, why in lenses.decide(profile)}
+        self.assertEqual(decided["performance"], (True, "project rule: every page load counts"))
+        off = {lens: on for lens, on, _ in lenses.decide({**profile, "kinds": ["cli"]})}
+        self.assertFalse(off["performance"])
+        self.assertNotIn("a rule in `decide`", self.README)  # the rules moved into the registry
+
+    def test_the_retro_guide_reads_the_per_step_keys_the_retro_gives(self) -> None:
+        from discipline import signals  # noqa: PLC0415
+        guide = (PLUGIN / "skills/retro/SKILL.md").read_text()
+        cost = re.search(r"^\s*\| `cost` \|.*$", guide, re.M).group(0)
+        sig = signals.steps_signal([{"kind": "step", "run": "r", "role": "builder", "result": "ok", "started": 1,
+                                     "seconds": None, "tokens": None, "cost": None}])
+        keys = set(sig) | set(sig["roles"][0])
+        for key in ("failed", "medianSeconds", "p90Seconds", "untimed", "noTokens", "noCost", "status"):
+            self.assertIn(f"`{key}`", cost, key)
+            self.assertIn(key, keys, key)
+
+    def test_the_spec_ties_phase_1_together_and_links_its_decision(self) -> None:
+        part = self.SPEC.split("### 6.8 ", 1)[1].split("\n## ", 1)[0]
+        flat = " ".join(part.split())
+        decision = "docs/decisions/2026-12-28-discipline-orchestrates-any-agent-cli-and-builds-no-harness.md"
+        self.assertIn(decision, flat)
+        self.assertTrue((REPO / decision).exists())
+        for ref in ("§6.6", "§6.1", "§6.7", "`discipline prompt <role>`", "`Fixes:`", "`lenses.json`", "`kind: step`"):
+            self.assertIn(ref, flat, ref)
+        for n in ("6.1", "6.6", "6.7"):
+            self.assertIn(f"\n### {n} ", self.SPEC, n)
+
+
 if __name__ == "__main__":
     unittest.main()

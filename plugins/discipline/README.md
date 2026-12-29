@@ -42,8 +42,13 @@ as CI, run it pinned with uv:
 uvx --from "git+https://github.com/chaordic-io/discipline@v0.8.1#subdirectory=plugins/discipline" discipline check
 ```
 
-`discipline help` lists the commands: `init`, `check`, `review …`, `lenses …`, `tasks …`, `proposals …`, `build …`, `trace`,
-`decisions …`, `assumptions`, `work`, `spec-rules`, `ai-evals`, `handover`, `doc <guide>`.
+`discipline help` lists the commands: `init`, `check`, `gate`, `review …`, `lenses …`, `overlays`, `tasks …`,
+`proposals …`, `build …`, `prompt <role>`, `trace`, `decisions …`, `assumptions`, `retro`, `report`, `work`,
+`spec-rules`, `ai-evals`, `handover`, `doc <guide>`.
+
+The loops' agents get their prompts from `discipline prompt <role>`, and the built-in lenses' rules are
+data, the lens registry `src/discipline/lenses.json`, which travels inside the wheel. The workflows run on
+Claude Code's workflow runtime, the only agent harness they run on so far.
 
 ## Development
 
