@@ -118,3 +118,9 @@ paths. Workflow tests (`tests/run_workflow.js`) for the loop's widening and the 
 
 ## Q-a. Answers
 
+- Q1: (a) keep the new files a review run made, when its delta reviewer saw them and their unit was marked.
+- Q2: (a) the batch repair may add files outside the tasks' paths, outside `human` units, each recorded as an assumption.
+- Q3: (a) the build loop may widen a task's paths one file at a time, never into `human` units, another task's paths or the records, each an assumption.
+- Q4: the next minor release, 0.9.0 (0.8.0 and 0.8.1 have since shipped accept-to-build).
+- Answered by maintainer, 2026-12-28.
+

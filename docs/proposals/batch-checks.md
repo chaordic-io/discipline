@@ -197,4 +197,11 @@ The acceptance-test and tests-with-code checks of `tasks built` run in every cas
 
 ## Q-a. Answers
 
+- Q1: (a) 1000 changed lines, tests included.
+- Q2: (a) a 3000-line cap per batch.
+- Q3: (a) the default batch size stays 1; bootstrap offers 3; retro proposes raising it from the evidence.
+- Q4: (a) without an `affectedGate`, small tasks wait for the batch's full gate, recorded as `deferred`.
+- Q5: (a) retro proposes settings changes (at least 20 tasks or 10 batches of evidence, one setting at a time); a person accepts them.
+- Answered by maintainer, 2026-12-28.
+
 ## Built
