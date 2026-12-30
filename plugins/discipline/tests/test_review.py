@@ -431,6 +431,28 @@ class StateTest(unittest.TestCase):
         self.assertEqual(plan({u["id"]: {l: "stale" for l in u["lenses"]}}).get("since"), "T0")
         self.assertNotIn("since", plan({u["id"]: {u["lenses"][0]: "stale"}}))
 
+    def test_plan_diffs_a_widened_unit_against_its_base_without_the_files_it_took_in(self):
+        # Regression (build loop, 2026-12-30): a file added to a unit after a snapshot that already held it
+        # was unchanged since the unit's base, so its diff review saw nothing and marked it unread.
+        import json
+        u = next(u for u in review.UNITS["units"] if len(u["lenses"]) >= 2)
+        write_trees({u["id"]: "T0"})
+        write_ledger({u["id"]: {l: "stale" for l in u["lenses"]}})
+        out = io.StringIO()
+        with mock.patch.object(review, "snapshot_tree", return_value="T1"), \
+                mock.patch.object(review, "tree_exists", return_value=True), \
+                mock.patch.object(review, "newly_covered", return_value=["lib/new.py"]) as covered, \
+                mock.patch.object(review, "tree_without", return_value="T0-lib") as without, \
+                mock.patch.object(review, "pin_trees") as pin, \
+                mock.patch.object(review, "changed_files", return_value=["lib/new.py"]) as changed, redirect_stdout(out):
+            review.cmd_plan(argparse.Namespace(unit=[u["id"]], lens=None, max_units=1, stop_at=101))
+        picked = json.loads(out.getvalue())["selected"][0]
+        covered.assert_called_once()
+        without.assert_called_once_with("T0", ["lib/new.py"])
+        pin.assert_called_once_with({"T0-lib"})
+        self.assertEqual((picked["since"], picked["newlyCovered"]), ("T0-lib", ["lib/new.py"]))
+        self.assertEqual(changed.call_args_list[0].args[0], "T0-lib")
+
     def test_requeue_makes_reviewed_pairs_due_again_in_full(self):
         import json
         write_ledger({"core": {"security": "h", "tests": "h"}})
@@ -857,6 +879,29 @@ class ContextTest(GitRepoCase):
         # The hashes are matched under the definitions the review is judged by, not units.json's.
         elsewhere = {**self.UNIT, "include": ["c/**"]}  # under it, the unit's content never matched the review
         self.assertEqual(review.recover_bases(wanted, units=[elsewhere]), {})
+
+    def test_files_a_unit_took_in_after_its_base_are_read_in_full(self):
+        # Regression (build loop, 2026-12-30): a module the unit's definition took in after the base was
+        # snapshotted was unchanged since that base, so the diff review had nothing to read and marked it.
+        import json
+        old = {"units": [{"id": "u", "include": ["a/**"]}]}
+        base = self.commit({"a/x.txt": b"1", "lib/new.py": b"code", "b/other.txt": b"o",
+                            ".claude/review/units.json": json.dumps(old).encode()})
+        widened = {"id": "u", "include": ["a/**", "lib/**"], "lenses": ["tests"]}
+        now = review.snapshot_tree()
+        self.assertEqual(review.changed_files(base, now, widened), [])  # what the plan used to give
+        self.assertEqual(review.newly_covered(widened, base), ["lib/new.py"])
+        fixed = review.tree_without(base, ["lib/new.py"])
+        self.assertEqual(review.changed_files(fixed, now, widened), ["lib/new.py"])
+        self.assertEqual(sorted(review.tree_entries(fixed)), [".claude/review/units.json", "a/x.txt", "b/other.txt"])
+        # A unit as it was, or a base with no units.json, takes in nothing.
+        self.assertEqual(review.newly_covered({"id": "u", "include": ["a/**"]}, base), [])
+        bare = self.commit({".claude/review/units.json": b"not json"})
+        self.assertEqual(review.newly_covered(widened, bare), [])
+        # A lens's context counts as covered too: a contract the unit now names is read in full.
+        ctx = self.commit({".claude/review/units.json": json.dumps(old).encode(), "api/openapi.yaml": b"v1"})
+        self.assertEqual(review.newly_covered({**widened, "context": {"contracts": ["api/**"]}}, ctx),
+                         ["api/openapi.yaml", "lib/new.py"])
 
     def test_a_snapshot_never_records_its_own_index_or_lock(self):
         # Regression: `git add -A` with the private index saw that index's own `.lock` (the ignore line

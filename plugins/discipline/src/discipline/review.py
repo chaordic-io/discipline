@@ -681,6 +681,12 @@ def cmd_plan(a) -> None:
     units = {u["id"]: u for u in review_set}
     for entry in selected:
         if "since" in entry:
+            # Files the unit took in since its base are read in full: the diff is against the base without them.
+            added = newly_covered(units[entry["unit"]], entry["since"])
+            if added:
+                entry["since"] = tree_without(entry["since"], added)
+                entry["newlyCovered"] = added
+                pin_trees({entry["since"]})
             entry["changed"] = changed_files(entry["since"], tree, units[entry["unit"]])
             # The unit's own files only: a changed context file (a contract) makes a lens stale, but it
             # is not a change in this unit for its reviewers to explain.
@@ -1167,6 +1173,40 @@ def diff_pathspec(unit: dict | None, with_context: bool = True) -> list[str]:
     ctx = sorted({p for patterns in (unit.get("context") or {}).values() for p in patterns}) if with_context else []
     return [*(f":(glob){p}" for p in unit["include"] + ctx),
             *(f":(exclude,glob){p}" for p in unit.get("exclude", [])), *excl]
+
+
+def _covers(unit: dict, path: str) -> bool:
+    """Whether `unit` (a units.json entry, possibly from an older tree) covers `path`: its own files or a
+    lens's context. Patterns that aren't strings cover nothing."""
+    def strs(v) -> list[str]:
+        return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+    ctx = [x for pats in (unit.get("context") or {}).values() for x in strs(pats)] \
+        if isinstance(unit.get("context"), dict) else []
+    return (matches(path, strs(unit.get("include"))) and not matches(path, strs(unit.get("exclude")))) \
+        or bool(ctx and matches(path, ctx))
+
+
+def newly_covered(unit: dict, since: str) -> list[str]:
+    """The files of `since` that `unit` covers now and didn't under units.json in `since`: a path added
+    to the unit after its last review. Such a file can be unchanged since that tree, so a diff against it
+    would show nothing and the review would mark a file nobody read (build loop, 2026-12-30: a new module
+    was added to a unit after a snapshot that already held it). Nothing when `since` has no units.json."""
+    then = json_at(since, UNITS_REL)
+    if then is None:
+        return []
+    known = [u for u in then.get("units") or [] if isinstance(u, dict) and u.get("id") == unit["id"]]
+    old = known[0] if known else {}
+    return sorted(p for p in tree_entries(since) if _covers(unit, p) and not _covers(old, p))
+
+
+def tree_without(tree: str, paths: list[str]) -> str:
+    """`tree` with `paths` taken out (a private index; no commit, no ref)."""
+    import tempfile  # noqa: PLC0415 -- only a plan that needs it
+    with tempfile.TemporaryDirectory() as d:
+        env = {"GIT_INDEX_FILE": str(Path(d) / "index")}
+        _git("read-tree", tree, env=env)
+        _git("update-index", "--force-remove", "-z", "--stdin", env=env, data="".join(p + "\0" for p in paths).encode())
+        return _git("write-tree", env=env).decode().strip()
 
 
 def changed_files(since: str, tree: str, unit: dict, with_context: bool = True) -> list[str]:
