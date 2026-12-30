@@ -440,6 +440,29 @@ def approve(tid: str, by: str = "") -> tasks.Task:
     return tasks.find(tid)
 
 
+def built_along(tids: list[str]) -> list[tasks.Task]:
+    """The built tasks, other than `tids`, whose changes a commit made here would take along: built in
+    this tree (not in a worktree), not waiting for a person (their work is set aside: `waiting_aside`),
+    and whose build is not committed: HEAD's copy of the task file has another `built` stamp, or none.
+    Without them, their work went in under another task's `Task:` trailer (build loop, 2026-12-30: two
+    tasks reviewed by a run that couldn't commit were committed by the next under a third task's id)."""
+    from . import frontmatter  # noqa: PLC0415 -- only a commit needs it
+    out = []
+    for t in tasks.all_tasks():
+        if t.error or t.id in tids or t.status != "built" or not t.built or worktree_of(t.id).exists():
+            continue
+        if tasks.approval_of(t)[0]:
+            continue
+        text = review.read_at("HEAD", t.rel()) if review.head_tree() else None
+        try:
+            then = str(frontmatter.read(text).get("built") or "") if text is not None else ""
+        except frontmatter.FrontMatterError:
+            then = ""
+        if then != t.built:
+            out.append(t)
+    return out
+
+
 def approval_refusal(ts: list[tasks.Task]) -> str:
     """Why `build commit` refuses the tasks for want of a person's approval, "" when none needs one or each
     is approved for the code as it is now."""
@@ -621,6 +644,12 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
         raise BuildError(f"nothing committed: {', '.join(beside)} {'is' if len(beside) == 1 else 'are'} building in this "
                          "tree, so its unverified changes would go in too; finish it (`discipline tasks built`) or "
                          "take its changes out first")
+    # A task built in this tree whose build isn't committed (an earlier run reviewed it but couldn't commit)
+    # has its changes in the tree too: they go in with this commit, so its trailer goes in with them.
+    along = built_along(list(tids))
+    if along:
+        ts = ts + along
+        tids = [*tids, *(t.id for t in along)]
     if reviewed:
         rows = tasks.ledger_rows()
         pending = [f"{t.id} ({', '.join(p[:4])}{' …' if len(p) > 4 else ''})" for t in ts if (p := tasks.unreviewed(t, rows))]

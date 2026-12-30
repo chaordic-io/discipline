@@ -351,6 +351,27 @@ class BuildTest(unittest.TestCase):
         self.assertIn("invoicing/02 is building in this tree", out.stderr)
         self.assertEqual(r.git("log", "-1", "--format=%s").strip(), "tasks")  # no commit made
 
+    def test_a_built_task_whose_build_is_not_committed_goes_in_under_its_own_trailer(self):
+        # Regression (build loop, 2026-12-30): tasks reviewed by a run that couldn't commit were committed
+        # by the next run under a third task's `Task:` trailer only, since their changes were in the tree.
+        r = self.repo
+        self.build_numbers()
+        self.json("build", "prepare", "invoicing/02")
+        r.write("src/pages/home.py", "home = 1\n")
+        r.write("tests/pages/test_home.py", "def test(): pass\n")
+        self.json("build", "integrate", "invoicing/02")
+        r.ok("tasks", "built", "invoicing/02")
+        # --reviewed holds the task that comes along to the same rule: not reviewed, nothing committed.
+        r.review_all("billing")
+        out = r.run("build", "commit", "invoicing/01", "--reviewed")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("not reviewed since they were built: invoicing/02", out.stderr)
+        self.assertEqual(r.git("log", "-1", "--format=%s").strip(), "tasks")  # no commit made
+        r.review_all("core")
+        r.ok("build", "commit", "invoicing/01", "--reviewed")
+        trailers = r.git("log", "-1", "--format=%(trailers:key=Task,valueonly)").split()
+        self.assertEqual(sorted(trailers), ["invoicing/01", "invoicing/02"])
+
     def test_a_task_building_in_its_worktree_does_not_hold_back_a_commit(self):
         r = self.repo
         self.json("build", "prepare", "invoicing/02", "--worktree")
