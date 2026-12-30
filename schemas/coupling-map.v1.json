@@ -1,0 +1,219 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chaordic.io/discipline/schemas/coupling-map.v1.json",
+  "title": "Discipline Coupling Map (v1)",
+  "description": "Normative pre-flight coupling triage contract emitted by swappable static and git-history analyzers and consumed by discipline.",
+  "type": "object",
+  "required": ["schema_version", "generated_at", "base_commit", "modules"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0",
+      "description": "Contract version for deterministic parser compatibility."
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339 UTC timestamp when this map was generated."
+    },
+    "base_commit": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{7,40}$",
+      "description": "Git commit SHA from which static and historical signals were computed."
+    },
+    "producer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Identifier of the external analyzer/adapter that produced this map."
+        },
+        "version": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string",
+          "description": "Reproducible command used to regenerate the artifact."
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Staleness, unknown-module, and latency policies enforced by pre-flight triage.",
+      "properties": {
+        "on_stale_policy": {
+          "type": "string",
+          "enum": ["fallback_amber", "block_writes", "warn"],
+          "default": "fallback_amber"
+        },
+        "max_age_days": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 7
+        },
+        "max_commits_behind": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 50
+        },
+        "unknown_module_tier": {
+          "type": "string",
+          "enum": ["amber", "red"],
+          "default": "amber",
+          "description": "Conservative default for unmapped existing modules; never silent green."
+        },
+        "latency_budget_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Optional fast-path lookup latency budget in milliseconds."
+        }
+      }
+    },
+    "modules": {
+      "type": "array",
+      "description": "Classified modules or path prefixes with static and evolutionary coupling signals.",
+      "items": {
+        "$ref": "#/$defs/moduleEntry"
+      }
+    },
+    "overrides": {
+      "type": "array",
+      "description": "Explicit, audited, time-bounded tier overrides.",
+      "items": {
+        "$ref": "#/$defs/overrideEntry"
+      }
+    }
+  },
+  "$defs": {
+    "tier": {
+      "type": "string",
+      "enum": ["green", "amber", "red"]
+    },
+    "moduleEntry": {
+      "type": "object",
+      "required": ["path", "tier"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Repository-relative file or directory path prefix."
+        },
+        "tier": {
+          "$ref": "#/$defs/tier"
+        },
+        "coupling_kind": {
+          "type": "string",
+          "enum": ["domain", "architectural", "mixed"],
+          "description": "Separates necessary cohesive domain coupling from toxic architectural coupling."
+        },
+        "signals": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "fan_in": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fan_out": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "cyclomatic_complexity": {
+              "type": "number",
+              "minimum": 0
+            },
+            "in_cycle": {
+              "type": "boolean"
+            },
+            "churn_commits": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "co_change_score": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "reverts": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "hotfixes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "incidents": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "co_change_partners": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "score"],
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "score": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            }
+          }
+        },
+        "demoted_by": {
+          "type": "array",
+          "description": "Post-merge revert, hotfix, or incident references that demoted this module's tier.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rationale": {
+          "type": "string",
+          "description": "Concise human-readable explanation of why this tier was assigned."
+        }
+      }
+    },
+    "overrideEntry": {
+      "type": "object",
+      "required": ["path", "tier", "owner", "reason", "expires_at"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tier": {
+          "$ref": "#/$defs/tier"
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "ticket": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}
