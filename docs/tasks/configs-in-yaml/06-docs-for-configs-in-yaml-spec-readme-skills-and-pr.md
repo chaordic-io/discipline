@@ -1,13 +1,19 @@
 ---
 title: 'Docs for configs in YAML: SPEC, README, skills and prompts naming the new paths, the claims test, the CHANGELOG migration note'
 proposal: docs/proposals/configs-in-yaml.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [README.md, CHANGELOG.md, plugins/discipline/README.md, plugins/discipline/skills/, plugins/discipline/agents/, plugins/discipline/workflows/, plugins/discipline/src/discipline/prompt.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/src/discipline/handover.py, plugins/discipline/tests/test_plugin.py, plugins/discipline/tests/test_prompt.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [configs-in-yaml/04, configs-in-yaml/05] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [5, 6.7, 6.8]          # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_plugin.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-30T21:07:48.240Z'
+base: 1dabac0c92935396af2f2a86d2d5f0b50b2a29ba
+built: '2026-12-30T21:21:15.215Z'
+built-tree: 45f48d060852599e4df791ef1de5f984d6a3638a
+units: [cli, feedback, gate, method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -67,3 +73,15 @@ passes.
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- Prompt texts changed (E10), names only, no behaviour: `prompt.py` comments; the review loop's
+  `whenToUse`, schema descriptions and its abort and log messages (`units.yaml`, `project.yaml`); the
+  build loop's comment; the agents' checklists `ai-reviewer.md` and `test-coverage-reviewer.md`; the
+  skills and templates. JSON snippets of config values in the docs are written as YAML (`human: true`,
+  `tasks: N` and `lines: M`, the profile `overrides` examples, the go-react-postgres project settings).
+- Not renamed: the reviewer's "took in these files" text in `prompt.py` still says `units.json`, because
+  `tests/test_review_context.py` (outside this task's paths) asserts it word for word; the claims test
+  lists it under `PINNED_ELSEWHERE`. This repository's own `CLAUDE.md` and `.agents/` files also still
+  name the JSON configs (outside the task's paths).
+- Convention: the claims test treats an old JSON name as fine when "older", "old format", "before 0.9"
+  or "migrat..." appears within 200 characters before it or 80 after.

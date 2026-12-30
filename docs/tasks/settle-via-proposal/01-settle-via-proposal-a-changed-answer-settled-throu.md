@@ -1,13 +1,19 @@
 ---
 title: 'settle --via-proposal: a changed answer settled through a proposal, with no task'
 proposal: docs/proposals/settle-via-proposal.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/assumptions.py, plugins/discipline/tests/test_assumptions.py, plugins/discipline/tests/test_plugin.py, plugins/discipline/skills/answers/SKILL.md, docs/SPEC.md, README.md, CHANGELOG.md] # the paths this task changes; nobody else edits them meanwhile
 depends-on: []               # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [6.5]                  # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_assumptions.py, plugins/discipline/tests/test_plugin.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-30T21:22:16.148Z'
+base: aff86b1b41a032c43e1b4f87ef7a60a8611fa38b
+built: '2026-12-30T21:30:48.451Z'
+built-tree: 44881092b73184ccc37fdf15227c1ba3262e1630
+units: [cli, feedback, gate, method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief

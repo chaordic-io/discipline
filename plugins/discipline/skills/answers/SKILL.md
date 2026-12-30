@@ -38,6 +38,16 @@ they asked to discuss, and an answer you can't read.
      tick, add `--people <who answered>`, the same people as in the decision: git can't name them, and
      settle refuses without them. An answer that asks for a change needs the paths its task will own:
      `--owns <paths>` (and `--proposal <name>` for an item in `general.md`). The task a blocking question held back carries the answer itself, with no new task.
+     A changed answer that asks for a change too large for one task becomes a proposal instead: write
+     `docs/proposals/<name>.md` from `docs/proposals/TEMPLATE.md` with `status: proposal`, citing the
+     answer (the item and the decision), then settle with `--via-proposal <name>` instead of `--owns`.
+     No task is made. If a blocking question held back a task that isn't built yet, set that task aside
+     first, `discipline tasks set <id> blocked --reason "superseded by docs/proposals/<name>.md (<ref>)"`
+     (or `dropped` if the proposal replaces it), so it isn't built from a brief without the answer; its
+     brief is left as it is. The proposal's acceptance, not the answer, approves building it. Settle
+     refuses `--via-proposal` for a confirmed answer, with `--owns`, when the proposal file doesn't exist,
+     and while the held-back task is still `draft` or `ready` (assumed 2026-12-30, not confirmed;
+     docs/assumptions/settle-via-proposal.md#a3, #a4).
 3. **Items to discuss** ("Other: discuss in chat"): don't process them. Raise each with the user in this
    session: the question, what was built, the options, your recommendation. When they agree, tick the
    option they chose (quoted in the decision only if they added a condition or chose outside the

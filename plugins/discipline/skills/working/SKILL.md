@@ -165,7 +165,7 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
   `building`), build it with tests, then `discipline tasks built <id>`. That checks it before marking it
   built: its acceptance tests exist and changed, code didn't change without a test (`--no-tests
   "<reason>"` waives it, recorded), with `--strict` nothing changed outside what it owns (a task that
-  doesn't own `units.json` may still add paths to it covering only the files it added), and the
+  doesn't own `units.yaml` may still add paths to it covering only the files it added), and the
   project's gate passes. It records the units the task changed, for the review loop.
 - **Done means reviewed.** A built task is done once every lens of every unit it changed has been
   reviewed since (`discipline tasks list` works this out from the review ledger). So the loop is: build
@@ -181,7 +181,7 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
 - **The build loop** (`/discipline:build-loop`) runs all of this unattended: it plans, builds each task
   with a builder confined to the task's paths (`discipline:builder`), verifies it with `discipline tasks
   built --strict`, lists the builders' assumptions, runs the review loop over what it built, and commits
-  when `commits.by` in `.claude/review/project.json` is `agent`, then pushes the branch to its upstream
+  when `commits.by` in `.claude/review/project.yaml` is `agent`, then pushes the branch to its upstream
   (`discipline build push`, never forced, never the default branch unless `commits.pushDefault`) when
   `commits.push` is `agent`. It stops when nothing is ready, when a task still fails verification after
   one repair, when a push fails (the commit stays), or at the usage or task limit. Before each round it
@@ -217,7 +217,7 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
   it from the records (it runs nothing and reads only what `discipline gate` recorded: run `discipline
   gate` first, not the gate command by hand), and `--none "<reason>"` gives the reason when nothing
   ran. Never write a check that didn't run.
-- **Units that always need a person** (`"human": true` in `.claude/review/units.json`; the project
+- **Units that always need a person** (`human: true` in `.claude/review/units.yaml`; the project
   chooses them, typically billing, user data, security, logging in, credentials): a task that changes
   one is built, verified and reviewed as usual, then waits as `approval` in `discipline tasks list`
   until a person approves it (`discipline build approve <task> [--by <name>]`). The approval holds for
@@ -315,7 +315,7 @@ checkout (separate terminals or panes, e.g. a terminal multiplexer for agents).
   ledger, history, trees and runs log, `.agents/HISTORY.md`) are merged by keeping both sides
   (`.gitattributes`). Spec rule IDs are the exception: two branches can both take "the next" ID, and
   the gate fails on the duplicate; renumber one on the second branch.
-- **Shared files** (`CLAUDE.md`, the Makefile, CI config, `units.json`, `.agents/STATUS.md`,
+- **Shared files** (`CLAUDE.md`, the Makefile, CI config, `units.yaml`, `.agents/STATUS.md`,
   `docs/SPEC.md`): change them only in small, separate edits, or batch the changes as a merge step.
   Re-read before editing; someone else may have changed them.
 - **Review on the branch, gate on the pull request:** run the review loop on the branch before its
@@ -351,9 +351,9 @@ checkout (separate terminals or panes, e.g. a terminal multiplexer for agents).
   The checks that judge a change (units' lenses and context, checklists, overlays, the review context,
   the gate commands) are read from before it; an edit to them applies from the next change.
 - Findings left `open` by the delta limit are fixed in a follow-up, with tests, and recorded as fixed.
-- New directory or package: add it to a unit in `units.json`; the gate fails on uncovered files.
+- New directory or package: add it to a unit in `units.yaml`; the gate fails on uncovered files.
 - The product changed shape (a second language, a mobile client, a public API, a published package):
-  update `.agents/profile.json`, run `discipline lenses apply`, add the new lens to the
+  update `.agents/profile.yaml`, run `discipline lenses apply`, add the new lens to the
   units where it applies, and record it in `docs/decisions/`. The gate fails until units and profile
   agree.
 - A run that reports `assumed` built those questions on their recommended option; `questions` got
@@ -396,7 +396,7 @@ stand. So:
   `HISTORY.md`, decisions to `docs/decisions/`.
 - **When:** at the end of each phase, before stopping a session (`RESUME.md`), and whenever
   `discipline review status` or the gate warns that a file is over budget (`discipline handover`
-  shows the sizes; budgets can be changed per project in `units.json`, `handoverBudgets`).
+  shows the sizes; budgets can be changed per project in `units.yaml`, `handoverBudgets`).
 - **Moving, never deleting:** trimming moves text to its archive or its proper file. Only follow-ups
   are dropped, and each with its reason.
 

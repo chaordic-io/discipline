@@ -294,6 +294,39 @@ class ReviewRolesTest(unittest.TestCase):
         unnamed = r.input({"scope": "billing", "findings": [FINDING]}, "unnamed.json")  # a runner's own: no run named
         self.assertIn("#0 [billing#1]", r.prompt("skeptic", "--input", unnamed))
 
+    def test_every_role_s_prompt_names_the_configs_by_their_yaml_name(self):
+        # docs/proposals/configs-in-yaml.md §3.6, §5 Claims (task configs-in-yaml/06; E10): where a role's prompt
+        # names a config, it is the YAML file; the only `.claude/review/*.json` a prompt may name is the run state.
+        from discipline import config  # noqa: PLC0415
+        r = self.repo
+        # billing took in a file since its last review, so the reviewer's "took in" text is checked too.
+        run = json.loads((r.root / ".claude/review/run.json").read_text())
+        run["selected"] = [{**s, "newlyCovered": ["src/billing/old.py"]} if s["unit"] == "billing" else s
+                           for s in run["selected"]]
+        r.write(".claude/review/run.json", json.dumps(run))
+        data = {"run": self.plan["run"], "scope": "billing", "findings": [FINDING, QUESTION]}
+        texts = {
+            "builder": r.prompt("builder", "invoicing/01"),
+            "repairer": r.prompt("repairer", "invoicing/01", "--input", r.input({"fixing": "x"}, "fix.json")),
+            "batch-repairer": r.prompt("batch-repairer", "invoicing/01", "invoicing/02", "--input",
+                                       r.input({"output": "FAIL"}, "gate.json")),
+            "slicer": r.prompt("slicer", "invoicing"),
+            "reviewer": r.prompt("reviewer", "billing"),
+            "skeptic": r.prompt("skeptic", "--input", r.input(data, "skeptic.json")),
+            "second-verifier": r.prompt("second-verifier", "--input", r.input({**data, "findings": [FINDING]}, "two.json")),
+            "fixer": r.prompt("fixer", "--input", r.input({"run": self.plan["run"], "findings": [FINDING]}, "fixer.json")),
+            "delta-reviewer": r.prompt("delta-reviewer", "--input", r.input(
+                {"run": self.plan["run"], "units": ["billing"], "lenses": [{"lens": "tests"}], "fixedUnits": ["billing"]},
+                "delta.json")),
+        }
+        self.assertIn("Unit billing took in these files since its last review (its paths in the units file were "
+                      "widened): src/billing/old.py.", texts["reviewer"])
+        yaml_names = {config.names(n)[0] for n in config.CONFIGS}
+        for role, text in texts.items():
+            self.assertIsNone(re.search(r"\b(?:profile|project|units)\.json\b", text), role)
+            for path in re.findall(r"(?:\.agents|\.claude/review)/[\w./-]+?\.(?:json|yaml)(?![\w])", text):
+                self.assertIn(path, yaml_names | {".claude/review/run.json"}, role)
+
 
 class CommandTest(unittest.TestCase):
     def setUp(self):

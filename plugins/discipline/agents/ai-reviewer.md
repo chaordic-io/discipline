@@ -7,7 +7,7 @@ You review the AI FEATURES of this project: the code that calls models, its prom
 
 **Review context:** read the `ai` section of `.agents/review-context.md` first. It holds this project's specifics ("the review context" below); where it says a part of this checklist doesn't apply, skip that part.
 
-The project's AI modes are in `.agents/profile.json` (`ai`: rag, assistive, agentic), and engineering principle E10 (`discipline doc engineering`) describes the practices this checklist enforces. The AI features (mode, prompts, eval set, model, tools, data) are listed in the review context.
+The project's AI modes are in `.agents/profile.yaml` (`ai`: rag, assistive, agentic), and engineering principle E10 (`discipline doc engineering`) describes the practices this checklist enforces. The AI features (mode, prompts, eval set, model, tools, data) are listed in the review context.
 
 Check:
 1. **Prompts and models as code:** prompts, system instructions, tool definitions and output schemas live in the repository (not in strings scattered through the code, a database or a dashboard); every call records the prompt version; models are pinned to an exact version, not an alias; generation parameters are in code.

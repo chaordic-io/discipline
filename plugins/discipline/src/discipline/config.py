@@ -229,6 +229,164 @@ def load_at(tree: str, name: str, default=MISSING, validate: bool = True, root: 
     return _finish(name, texts[found[0]].decode("utf-8", "replace"), found[0], validate)
 
 
+# ---------------------------------------------------------------- edits in place
+
+# A command that adds to a config a person edits (`discipline review cover`: paths appended to a unit's
+# `include`) changes only what it adds: every other byte of the file is kept, comments and layout included
+# (docs/proposals/configs-in-yaml.md §3.4), and the result is read back and compared with the value the
+# edit means before anything is written (docs/decisions/2026-12-30-config-edits-in-place-are-checked-by-
+# reading-the-result-back.md).
+
+def _expected(value, path: tuple, items: list):
+    """`value` (a parsed config, copied) with `items` appended to the list at key path `path`."""
+    out = json.loads(json.dumps(value))
+    node = out
+    for k in path:
+        node = node[k]
+    node.extend(items)
+    return out
+
+
+def _at(value, path: tuple):
+    node = value
+    for k in path:
+        if isinstance(node, dict) and isinstance(k, str) and k in node:
+            node = node[k]
+        elif isinstance(node, list) and isinstance(k, int) and 0 <= k < len(node):
+            node = node[k]
+        else:
+            return MISSING
+    return node
+
+
+def _yaml_scalar(item, source: str) -> str:
+    """`item` written as a one-line YAML scalar, as `yamlconf.dumps` writes it (quoted where it must be)."""
+    text = yamlconf.dumps({"k": item})
+    if not isinstance(item, str) or text.count("\n") != 1:
+        raise ConfigError(f"{source}: {item!r} can't be written as one line of YAML", source)
+    return text[len("k: "):-1]
+
+
+def _yaml_append(text: str, path: tuple, items: list, source: str) -> str:
+    """`text` (YAML) with `items` appended to the block list at `path`: a line per item after the list's
+    last line, at its items' indentation, every other byte kept. A list in another form (a flow list, an
+    empty one) is rewritten by `yamlconf.set`, which changes that value's lines only."""
+    try:
+        parser = yamlconf._Parser(text.removeprefix("\ufeff"), source)  # noqa: SLF001  (yamlconf has no public reader of positions, and is outside this edit's module)
+        old = parser.document()
+        first = parser.keys.get(path + (0,))
+        if first is None or path not in parser.keys or first[0] <= parser.keys[path][0]:
+            return yamlconf.set(text, path, [*_at(old, path), *items], source)
+        nl = "\r\n" if "\r\n" in text else "\n"
+        lines = text.split(nl)
+        end = parser.ends[path] + 1
+        added = [" " * first[1] + "- " + _yaml_scalar(item, source) for item in items]
+        return nl.join(lines[:end] + added + lines[end:])
+    except yamlconf.YamlError as e:
+        raise ConfigError(str(e), source, e.line, reason="parse") from e
+
+
+def _json_spans(text: str) -> dict[tuple, tuple[int, int]]:
+    """{key path: (start, end)} of every value in `text`, a valid JSON document."""
+    spans: dict[tuple, tuple[int, int]] = {}
+    decoder = json.JSONDecoder()
+
+    def ws(i: int) -> int:
+        while i < len(text) and text[i] in " \t\n\r":
+            i += 1
+        return i
+
+    def value(i: int, path: tuple) -> int:
+        i = start = ws(i)
+        if text[i] in "{[":
+            close, n = ("}" if text[i] == "{" else "]"), 0
+            i = ws(i + 1)
+            while text[i] != close:
+                if close == "}":
+                    key, i = decoder.raw_decode(text, i)
+                    i = value(ws(i) + 1, path + (key,))  # past the `:`
+                else:
+                    i = value(i, path + (n,))
+                    n += 1
+                i = ws(i)
+                if text[i] == ",":
+                    i = ws(i + 1)
+            i += 1
+        else:
+            _, i = decoder.raw_decode(text, i)
+        spans[path] = (start, i)
+        return i
+
+    value(0, ())
+    return spans
+
+
+def _json_append(text: str, path: tuple, items: list, source: str) -> str:
+    """`text` (JSON) with `items` appended to the array at `path`, each after the array's last element
+    with the whitespace its elements are separated by, every other byte kept."""
+    try:
+        old = json.loads(text)
+    except ValueError as e:
+        raise ConfigError(f"{source}: not valid JSON: {e}", source, reason="parse") from e
+    spans = _json_spans(text)
+    if path not in spans or not isinstance(_at(old, path), list):
+        raise ConfigError(f"{source}: `{_key(path)}` is not a list, so nothing can be appended to it: change "
+                          "it by hand", source)
+    start, end = spans[path]
+    n = len(_at(old, path))
+    shown = [json.dumps(item, ensure_ascii=False) for item in items]
+    if not n:
+        return text[:start] + "[" + ", ".join(shown) + "]" + text[end:]
+    last = spans[path + (n - 1,)][1]
+    before = text[(spans[path + (n - 2,)][1] if n > 1 else start):spans[path + (n - 1,)][0]]
+    # What follows the last `,`; with one element, the line break after the `[`, else a space.
+    gap = before.split(",", 1)[1] if n > 1 else (before[1:] if "\n" in before else " ")
+    return text[:last] + "".join("," + gap + s for s in shown) + text[last:]
+
+
+def append_in_place(name: str, edits: list[tuple[tuple, list]], root: Path | str | None = None,
+                    dry_run: bool = False) -> bool:
+    """Append to lists in config `name`'s file in use (`path`), in place: `edits` is a list of (key path,
+    items), e.g. (("units", 2, "include"), ["src/new.py"]). Items the list already holds are skipped. The
+    items go after the list's last item, nothing removed or reordered, every other byte of the file kept
+    (YAML or JSON, its line endings too). The result is read back and must be the old value with exactly
+    those items appended, else ConfigError and nothing is written. True when the file changes (and was
+    written, unless `dry_run`)."""
+    base = _root(root)
+    found = _read(name, base)
+    if found is None:
+        raise ConfigError(f"{names(name)[0]} is missing", names(name)[0], reason="missing")
+    source = found[1]
+    text = yamlconf.read_file(base / source)
+    value = parse(text, source)[0]
+    new, expected = text, value
+    for path, items in edits:
+        path = tuple(path)
+        have = _at(expected, path)
+        if not isinstance(have, list):
+            raise ConfigError(f"{source}: `{_key(path)}` is not a list, so nothing can be appended to it", source)
+        todo: list = []
+        for i in items:  # by equality, not hashing: an item may be any value (an unhashable one is refused below)
+            if i not in have and i not in todo:
+                todo.append(i)
+        if not todo:
+            continue
+        new = (_json_append if source.endswith(".json") else _yaml_append)(new, path, todo, source)
+        expected = _expected(expected, path, todo)
+    if new == text:
+        return False
+    try:
+        back = parse(new, source)[0]
+    except ConfigError as e:
+        raise ConfigError(f"{source}: the edit would not read back ({e}): make the change by hand", source) from e
+    if back != expected:
+        raise ConfigError(f"{source}: the edit would change more than the lists it appends to: make the change "
+                          "by hand", source)
+    if not dry_run:
+        yamlconf.write_file(base / source, new)
+    return True
+
+
 # ---------------------------------------------------------------- schemas
 
 @dataclass(frozen=True)

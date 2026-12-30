@@ -56,7 +56,7 @@ in one place that developers, CI and images all use; images and CI actions are p
 limiting, authorization checked where the action happens, a front end that works under a strict
 content security policy (no inline script or style), no third-party requests from users' browsers
 (self-hosted fonts and assets, first-party analytics), minimal non-root runtime images. Data residency
-and hosting follow the profile's sensitive data (`.agents/profile.json`).
+and hosting follow the profile's sensitive data (`.agents/profile.yaml`).
 
 **E8. Built for the profile's users from the start.** If the profile lists several languages: message
 catalogues, a lint rule against hard-coded user-visible text, locale-aware formatting of dates, numbers

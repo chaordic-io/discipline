@@ -169,4 +169,23 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Keep exactly what the command wrote
   - [ ] Other:
 
+- [ ] **A27. How close must words like 'older' or 'migrat' be for the claims test to accept an old JSON config name?** — built (task configs-in-yaml/06 · plugins/discipline/tests/test_plugin.py, config_claims and OLD_CONTEXT)
+  The brief says an old name is fine only where the text says older, old format or migration. Line-wrapped prose often puts those words on the line before the name.
+  - [x] Within 200 characters before or 80 after, in the text with whitespace collapsed (so a line break doesn't matter) _(recommended, built)_
+  - [ ] Only on the same sentence or line
+  - [ ] An explicit list of every allowed mention
+  - [ ] Other:
+
+- [ ] **A28. Which JSON files under .claude/review/ may the texts name as machine state?** — built (task configs-in-yaml/06 · plugins/discipline/tests/test_plugin.py, MACHINE_STATE)
+  Proposal §3.1 lists the ledger, history, runs, trees and run state. outcomes.tmp.json is a per-run temporary file the review loop names.
+  - [x] run.json and outcomes.tmp.json (the review loop's outcomes file), plus .jsonl logs, which the path pattern doesn't match _(recommended, built)_
+  - [ ] Every *.json under .claude/review/ except the three configs
+  - [ ] Other:
+
+- [ ] **A29. How should a rule like `intersects` with a list as its set be shown in YAML, given the subset refuses nested flow lists?** — built (task configs-in-yaml/06 · README.md 'The rules are data'; plugins/discipline/skills/bootstrap/reference/setup.md)
+  `intersects: [kinds, [web-app]]` would be refused by the parser, so the docs use the form the canonical writer produces.
+  - [x] A block list whose second item is a flow list (`- kinds` / `- [web-app]`), as yamlconf.dumps writes it _(recommended, built)_
+  - [ ] Block lists all the way down
+  - [ ] Other:
+
 ## Settled

@@ -1,7 +1,7 @@
 export const meta = {
   name: 'review-loop',
   description: 'Incremental review: stale units → multi-lens review → batched verify → fix → diff-only re-review → ledger',
-  whenToUse: 'After a phase or sizeable feature, or as a periodic sweep. Each run reviews up to maxUnits stale units (never-reviewed first). Args: { maxUnits?: number (default 8), stopAt?: number (opt-in: weekly usage % at which to stop gracefully; no guard when omitted), stopAt5h?: number (opt-in: the same for the 5-hour limit), units?: string[], lenses?: string[], maxDelta?: number (default 2), reviewModel?: string }. The lenses and their checklists come from .claude/review/units.json (chosen by discipline lenses from .agents/profile.json). Progress: `discipline review status`.',
+  whenToUse: 'After a phase or sizeable feature, or as a periodic sweep. Each run reviews up to maxUnits stale units (never-reviewed first). Args: { maxUnits?: number (default 8), stopAt?: number (opt-in: weekly usage % at which to stop gracefully; no guard when omitted), stopAt5h?: number (opt-in: the same for the 5-hour limit), units?: string[], lenses?: string[], maxDelta?: number (default 2), reviewModel?: string }. The lenses and their checklists come from .claude/review/units.yaml (chosen by discipline lenses from .agents/profile.yaml). Progress: `discipline review status`.',
   phases: [
     { title: 'Plan', detail: 'pick stale (unit, lens) pairs from the ledger; snapshot the tree' },
     { title: 'Review', detail: 'one read-only agent per unit, applying every pending lens checklist' },
@@ -103,7 +103,7 @@ const READER = 'discipline:review-reader'
 let SECOND_OPINION = ['security', 'supply-chain']
 
 // The full gate, for the result: whoever started the loop runs it once afterwards. The project's settings
-// (.claude/review/project.json, `plan.project`) shape the agents' prompts, which `discipline prompt` builds.
+// (.claude/review/project.yaml, `plan.project`) shape the agents' prompts, which `discipline prompt` builds.
 let GATE = 'make check'
 
 const QUOTA = {
@@ -122,9 +122,9 @@ const PLAN = {
   type: 'object',
   properties: {
     run: { type: 'number', description: 'when the run was planned (ms): it names the run in the agents\' input files' },
-    lenses: { type: 'array', items: { type: 'string' }, description: 'the lenses configured in units.json' },
+    lenses: { type: 'array', items: { type: 'string' }, description: 'the lenses configured in units.yaml' },
     secondOpinion: { type: 'array', items: { type: 'string' }, description: 'lenses whose refuted critical/high findings get a second verifier' },
-    project: { type: 'object', description: 'this project\'s settings from .claude/review/project.json' },
+    project: { type: 'object', description: 'this project\'s settings from .claude/review/project.yaml' },
     quota: QUOTA,
     open: { type: 'array', items: { type: 'object' } },
     selected: {
@@ -154,7 +154,7 @@ const PLAN = {
   required: ['lenses', 'quota', 'open', 'selected', 'remainingUnits', 'uncovered'],
 }
 
-// FINDING and REVIEW depend on the lenses, which the plan reads from units.json.
+// FINDING and REVIEW depend on the lenses, which the plan reads from units.yaml.
 const findingSchema = (lenses) => ({
   type: 'object',
   properties: {
@@ -426,9 +426,9 @@ if (!plan) return { aborted: true, reason: 'plan agent failed' }
 if (plan.project && typeof plan.project.gate === 'string' && plan.project.gate.trim()) GATE = plan.project.gate
 RUN = typeof plan.run === 'number' ? plan.run : null
 if (Array.isArray(plan.secondOpinion) && plan.secondOpinion.length) SECOND_OPINION = plan.secondOpinion
-// units.json lists lens names (older files mapped them to paths; only the names matter now).
+// units.yaml lists lens names (older files mapped them to paths; only the names matter now).
 const LENSES = Array.isArray(plan.lenses) ? plan.lenses : Object.keys(plan.lenses || {})
-if (!LENSES.length) return { aborted: true, reason: 'no lenses in .claude/review/units.json (run discipline lenses apply)' }
+if (!LENSES.length) return { aborted: true, reason: 'no lenses in .claude/review/units.yaml (run discipline lenses apply)' }
 const REVIEW = reviewSchema(LENSES)
 if (guarded) log(`usage: ${plan.quota.known ? usage(plan.quota) : 'unknown'} (stop at ${limits})`)
 if (guarded && !plan.quota.ok) return { stoppedForQuota: true, week: plan.quota.week, fiveHour: plan.quota.five_hour, stopAt, stopAt5h, remainingUnits: plan.remainingUnits + plan.selected.length }
@@ -442,7 +442,7 @@ const carried = carriedAll.filter((f) => !isQuestion(f))
 const carriedQuestions = carriedAll.filter(isQuestion)
 const reverify = openRows.filter((f) => f.confirmed !== true)
 if (openRows.length) log(`${openRows.length} open findings carried over from earlier runs (${reverify.length} to verify first)`)
-if (plan.uncovered.length) log(`files not covered by any unit (add them to .claude/review/units.json): ${plan.uncovered.join(', ')}`)
+if (plan.uncovered.length) log(`files not covered by any unit (add them to .claude/review/units.yaml): ${plan.uncovered.join(', ')}`)
 if (!plan.selected.length && !openRows.length) {
   log('every (unit, lens) pair is current — nothing to review')
   return { clean: true, remainingUnits: 0, uncovered: plan.uncovered }

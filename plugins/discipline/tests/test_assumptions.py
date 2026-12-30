@@ -1,16 +1,18 @@
 """Assumption checklists: the parser over tricky inputs, render → parse round trips, how an answer is
 read from the ticks, and settling an answer (in real git repositories, through the `discipline` command)."""
+import contextlib
 import json
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from discipline import assumptions, decisions, tasks, trace  # noqa: E402
+from discipline import assumptions, decisions, review, signals, tasks, trace  # noqa: E402
 from test_tasks import PROPOSAL, TaskRepo  # noqa: E402
 
 HEAD = assumptions.INTRO.format(title="Invoicing", what="the proposal", link="Proposal: x\n")
@@ -202,6 +204,114 @@ class SettleTest(unittest.TestCase):
                    "--proposal", "credit")
         self.assertIn("task credit/01 builds the answer", out)
         self.assertIn("- A1. Do credit notes keep the number? → Their own (changed from what was built)", self.checklist())
+
+    def in_repo(self):
+        """Call the functions in-process against the temporary repository (nothing written outside it)."""
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(review, "ROOT", self.repo.root))
+        stack.enter_context(mock.patch.object(assumptions, "DIR", self.repo.root / "docs/assumptions"))
+        return stack
+
+    def tasks_on_disk(self) -> list[str]:
+        return sorted(p.relative_to(self.repo.root).as_posix() for p in (self.repo.root / "docs/tasks").rglob("*.md"))
+
+    def test_settle_via_a_proposal_makes_no_task_and_names_the_proposal(self):
+        r = self.repo
+        dec = self.answered_with_a_change()
+        r.write("docs/proposals/own-numbers.md", PROPOSAL.format(status="proposal").replace("Invoicing", "Own numbers"))
+        before = self.tasks_on_disk()
+        out = r.ok("assumptions", "settle", "invoicing#a1", "--decision", dec, "--people", "Ann",
+                   "--via-proposal", "own-numbers")
+        self.assertIn("settled docs/assumptions/invoicing.md#a1", out)
+        self.assertIn("via docs/proposals/own-numbers.md", out)
+        self.assertNotIn("task ", out.replace("no task made", ""))
+        text = self.checklist()
+        line = next(x for x in text.splitlines() if x.startswith("- A1. "))
+        self.assertIn("→ Their own (changed from what was built) (Ann, ", line)
+        self.assertTrue(line.endswith(f"→ docs/decisions/{Path(dec).name} (via docs/proposals/own-numbers.md)"), line)
+        self.assertNotIn("**A1.", text)  # no open item left
+        self.assertEqual(self.tasks_on_disk(), before)  # no task made
+        self.assertEqual(decisions.entry(r.root / "docs/decisions" / Path(dec).name).source, "invoicing#a1")
+        # The retro reads it as a changed answer: the exact "(changed from what was built)" text is kept.
+        with self.in_repo():
+            states = {i["ref"]: i["state"] for i in signals.assumption_items(r.root)}
+        self.assertEqual(states["invoicing#a1"], "changed")
+
+    def test_settle_via_a_proposal_leaves_the_task_a_blocking_question_held_back_alone(self):
+        r = self.repo
+        r.ok("tasks", "new", "Delete invoices", "--proposal", "invoicing", "--owns", "src/billing/")
+        r.ok("assumptions", "add", "May sent invoices be deleted?", "--proposal", "invoicing", "--blocking",
+             "--task", "invoicing/01", "--option", "No, only voided", "--option", "Yes, by admins")
+        text = self.checklist()
+        r.write("docs/assumptions/invoicing.md", text.replace("- [ ] **A1.", "- [x] **A1.").replace(
+            "  - [ ] Yes, by admins", "  - [x] Yes, by admins"))
+        r.write("docs/proposals/deletion.md", PROPOSAL.format(status="proposal").replace("Invoicing", "Deletion"))
+        dec = r.ok("decisions", "new", "Admins may delete", "--kind", "product", "--by", "people").strip()
+        # Review finding records#1/method#2 (assumed 2026-12-30, docs/assumptions/settle-via-proposal.md#a3): while
+        # the task is ready, settling would free it to be built without the answer, so it is refused first.
+        checklist, tasks_before = self.checklist(), self.tasks_on_disk()
+        out = r.run("assumptions", "settle", "invoicing#a1", "--decision", dec, "--people", "Ann",
+                    "--via-proposal", "deletion")
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn("docs/assumptions/invoicing.md#a1 holds back task invoicing/01, which would then be built from a brief without "
+                      "this answer: set it aside first (`discipline tasks set invoicing/01 blocked --reason", out.stderr)
+        self.assertEqual((self.checklist(), self.tasks_on_disk()), (checklist, tasks_before))
+        r.ok("tasks", "set", "invoicing/01", "blocked", "--reason", "superseded by docs/proposals/deletion.md (invoicing#a1)")
+        brief = (r.root / "docs/tasks/invoicing/01-delete-invoices.md").read_text()
+        before = self.tasks_on_disk()
+        r.ok("assumptions", "settle", "invoicing#a1", "--decision", dec, "--people", "Ann",
+             "--via-proposal", "docs/proposals/deletion.md")  # a path works as a name
+        self.assertEqual((r.root / "docs/tasks/invoicing/01-delete-invoices.md").read_text(), brief)
+        self.assertEqual(self.tasks_on_disk(), before)
+        self.assertIn("(task invoicing/01) (via docs/proposals/deletion.md)", self.checklist())
+        plan = json.loads(r.ok("tasks", "plan"))  # still set aside: not built from the old brief
+        self.assertEqual(([t["id"] for t in plan["selected"]], [t["id"] for t in plan["blocked"]]), ([], ["invoicing/01"]))
+
+    def test_settle_via_a_proposal_goes_ahead_once_the_held_task_is_dropped(self):
+        r = self.repo
+        r.ok("tasks", "new", "Delete invoices", "--proposal", "invoicing", "--owns", "src/billing/")
+        r.ok("assumptions", "add", "May sent invoices be deleted?", "--proposal", "invoicing", "--blocking",
+             "--task", "invoicing/01", "--option", "No, only voided", "--option", "Yes, by admins")
+        r.write("docs/assumptions/invoicing.md", self.checklist().replace("- [ ] **A1.", "- [x] **A1.").replace(
+            "  - [ ] Yes, by admins", "  - [x] Yes, by admins"))
+        r.write("docs/proposals/deletion.md", PROPOSAL.format(status="proposal").replace("Invoicing", "Deletion"))
+        dec = r.ok("decisions", "new", "Admins may delete", "--kind", "product", "--by", "people").strip()
+        r.ok("tasks", "set", "invoicing/01", "dropped")
+        r.ok("assumptions", "settle", "invoicing#a1", "--decision", dec, "--people", "Ann", "--via-proposal", "deletion")
+        self.assertIn("(via docs/proposals/deletion.md)", self.checklist())
+
+    def test_settle_via_a_proposal_is_refused_with_nothing_changed(self):
+        r = self.repo
+        dec = self.answered_with_a_change()
+        r.write("docs/proposals/own-numbers.md", PROPOSAL.format(status="proposal").replace("Invoicing", "Own numbers"))
+        before, tasks_before = self.checklist(), self.tasks_on_disk()
+
+        def unchanged():
+            self.assertEqual(self.checklist(), before)
+            self.assertEqual(self.tasks_on_disk(), tasks_before)
+
+        out = r.run("assumptions", "settle", "invoicing#a1", "--decision", dec, "--people", "Ann", "--via-proposal", "typo")
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn("no proposal docs/proposals/typo.md: write it first", out.stderr)
+        self.assertNotIn("Traceback", out.stderr)
+        unchanged()
+        out = r.run("assumptions", "settle", "invoicing#a1", "--decision", dec, "--people", "Ann",
+                    "--via-proposal", "own-numbers", "--owns", "src/x/")
+        self.assertEqual(out.returncode, 2)  # argparse: not allowed with each other
+        self.assertIn("not allowed with argument", out.stderr)
+        unchanged()
+        with self.in_repo(), self.assertRaisesRegex(assumptions.AssumptionError, "makes no task: leave out --owns"):
+            assumptions.settle("invoicing#a1", dec, ["Ann"], owns=["src/x/"], via_proposal="own-numbers")
+        unchanged()
+        # A confirmed answer: nothing for a proposal to change.
+        r.write("docs/assumptions/invoicing.md", before.replace("  - [x] Their own", "  - [ ] Their own")
+                .replace("  - [ ] Keep it", "  - [x] Keep it"))
+        before = self.checklist()
+        out = r.run("assumptions", "settle", "invoicing#a1", "--decision", dec, "--people", "Ann",
+                    "--via-proposal", "own-numbers")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("confirms what was built: there is nothing for a proposal to change", out.stderr)
+        unchanged()
 
     def test_a_settled_entry_goes_into_settled_even_when_a_section_follows_it(self):
         r = self.repo

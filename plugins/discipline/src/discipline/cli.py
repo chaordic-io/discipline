@@ -4,7 +4,7 @@
     discipline check                  the gate checks (problems fail, warnings don't)
     discipline review <command>       review-loop bookkeeping: plan, show, context, checklist,
                                       specifics, diff, touched, record, mark, baseline, requeue,
-                                      status, evidence, open, questions, answer, quota
+                                      status, evidence, open, questions, answer, quota, cover
     discipline lenses <show|apply|check|new>
                                       the review lenses the project profile selects; new adds
                                       the project's own lens

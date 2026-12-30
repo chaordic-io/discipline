@@ -122,6 +122,133 @@ class LoadTest(unittest.TestCase):
         self.assertIn(f"{UNITS_YAML}:3:", str(e.exception))
 
 
+class AppendInPlaceTest(unittest.TestCase):
+    """`config.append_in_place`: items appended to lists of a config file, every other byte kept, the result
+    read back before it is written (docs/proposals/configs-in-yaml.md §3.4;
+    docs/decisions/2026-12-30-config-edits-in-place-are-checked-by-reading-the-result-back.md)."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def edit(self, rel: str, text: str, edits, dry_run: bool = False) -> tuple[bool, str]:
+        file = self.root / rel
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(text.encode())
+        changed = config.append_in_place("units", edits, self.root, dry_run=dry_run)
+        return changed, file.read_bytes().decode()
+
+    def test_yaml_lists_in_every_form(self):
+        cases = [
+            # (text, path, items, expected text)
+            ("a:\n  - x   # c\n  # inside\n  - 'y z'\nb: 1\n", ("a",), ["n", "*/q"],
+             "a:\n  - x   # c\n  # inside\n  - 'y z'\n  - n\n  - '*/q'\nb: 1\n"),
+            ("a:\n- x\nb: 1", ("a",), ["n"], "a:\n- x\n- n\nb: 1"),  # at the key's indentation, no final newline
+            ("a: [x, y]  # flow\nb: 1\n", ("a",), ["n"], "a: [x, y, n]  # flow\nb: 1\n"),
+            ("a: []\n", ("a",), ["n"], "a: [n]\n"),
+            ("u:\n  - id: k\n    include:\n      - x\n    lenses: [t]\n", ("u", 0, "include"), ["n"],
+             "u:\n  - id: k\n    include:\n      - x\n      - n\n    lenses: [t]\n"),
+            ("a:\r\n  - x\r\nb: 1\r\n", ("a",), ["n"], "a:\r\n  - x\r\n  - n\r\nb: 1\r\n"),
+            ("\ufeffa:\n  - x\n", ("a",), ["n"], "\ufeffa:\n  - x\n  - n\n"),
+            ("a:\n  - x\n", ("a",), ["x"], "a:\n  - x\n"),  # already there: nothing changes
+        ]
+        for text, path, items, expected in cases:
+            with self.subTest(text):
+                changed, got = self.edit(UNITS_YAML, text, [(path, items)])
+                self.assertEqual(got, expected)
+                self.assertEqual(changed, got != text)
+
+    def test_json_arrays_in_every_form(self):
+        cases = [
+            ('{"a": ["x"], "b": 1}\n', ["n"], '{"a": ["x", "n"], "b": 1}\n'),
+            ('{"a": ["x","y"]}', ["n", "o"], '{"a": ["x","y","n","o"]}'),
+            ('{"a": [\n    "x" ,\n    "y"\n  ]}\n', ["n"], '{"a": [\n    "x" ,\n    "y",\n    "n"\n  ]}\n'),
+            ('{"a": [\n  "x"\n]}', ["n"], '{"a": [\n  "x",\n  "n"\n]}'),
+            ('{"a": [ ]}', ["n"], '{"a": ["n"]}'),
+            ('{\r\n  "a": [\r\n    "x"\r\n  ]\r\n}\r\n', ["ü"], '{\r\n  "a": [\r\n    "x",\r\n    "ü"\r\n  ]\r\n}\r\n'),
+            ('{"_c": "[not, this]", "a": ["x"]}', ["n"], '{"_c": "[not, this]", "a": ["x", "n"]}'),
+        ]
+        for text, items, expected in cases:
+            with self.subTest(text):
+                self.assertEqual(self.edit(UNITS_JSON, text, [(("a",), items)])[1], expected)
+        nested = '{"units": [{"id": "k", "include": ["x"]}, {"id": "m", "include": []}]}'
+        _, got = self.edit(UNITS_JSON, nested, [(("units", 1, "include"), ["n"]), (("units", 0, "include"), ["o"])])
+        self.assertEqual(got, '{"units": [{"id": "k", "include": ["x", "o"]}, {"id": "m", "include": ["n"]}]}')
+
+    def test_dry_run_and_refusals_write_nothing(self):
+        text = "a:\n  - x\nb: 1\n"
+        self.assertEqual(self.edit(UNITS_YAML, text, [(("a",), ["n"])], dry_run=True), (True, text))
+        for path in (("b",), ("c",)):
+            with self.subTest(path), self.assertRaises(config.ConfigError) as e:
+                self.edit(UNITS_YAML, text, [(path, ["n"])])
+            self.assertIn("is not a list", str(e.exception))
+        outside = "a: [x,\n  y]\n"  # a flow list over two lines: outside the YAML subset, so not edited
+        with self.assertRaises(config.ConfigError) as e:
+            self.edit(UNITS_YAML, outside, [(("a",), ["n"])])
+        self.assertEqual(e.exception.reason, "parse")
+        self.assertEqual((self.root / UNITS_YAML).read_text(), outside)
+        (self.root / UNITS_YAML).unlink()
+        with self.assertRaises(config.ConfigError) as e:
+            config.append_in_place("units", [(("a",), ["n"])], self.root)
+        self.assertEqual(e.exception.reason, "missing")
+
+    def test_an_edit_that_would_mean_something_else_is_never_written(self):
+        # The read-back check (the decision above): a text edit that changed another value is refused.
+        text = "a:\n  - x\nb: 1\n"
+        wrong = lambda t, path, items, source: t.replace("b: 1", "  - n\nb: 2")  # noqa: E731
+        with unittest.mock.patch.object(config, "_yaml_append", wrong), self.assertRaises(config.ConfigError) as e:
+            self.edit(UNITS_YAML, text, [(("a",), ["n"])])
+        self.assertIn("would change more than the lists it appends to", str(e.exception))
+        self.assertEqual((self.root / UNITS_YAML).read_text(), text)
+
+    def test_items_and_edits_that_cannot_be_written_are_refused(self):
+        # Review finding records#3: the refusals of the YAML item writer, of the read-back parse and of the
+        # JSON appender; each leaves the file's bytes as they were.
+        text = "a:\n  - x\nb: 1\n"
+        for item in (3, {"x": 1}, None, ["x"]):
+            with self.subTest(item=item), self.assertRaises(config.ConfigError) as e:
+                self.edit(UNITS_YAML, text, [(("a",), [item])])
+            self.assertIn("can't be written as one line of YAML", str(e.exception))
+            self.assertEqual((self.root / UNITS_YAML).read_bytes().decode(), text)
+        # A string with a line break is one line of YAML still: a double-quoted scalar.
+        self.assertEqual(self.edit(UNITS_YAML, text, [(("a",), ["two\nlines"])])[1], 'a:\n  - x\n  - "two\\nlines"\nb: 1\n')
+        (self.root / UNITS_YAML).write_text(text)
+        broken = lambda t, path, items, source: t + "c: [x,\n  y]\n"  # noqa: E731  (outside the YAML subset)
+        with unittest.mock.patch.object(config, "_yaml_append", broken), self.assertRaises(config.ConfigError) as e:
+            self.edit(UNITS_YAML, text, [(("a",), ["n"])])
+        self.assertIn("the edit would not read back", str(e.exception))
+        self.assertEqual((self.root / UNITS_YAML).read_bytes().decode(), text)
+        (self.root / UNITS_YAML).unlink()
+        json_text = '{"a": "x", "b": [1]}\n'
+        with self.assertRaises(config.ConfigError) as e:
+            self.edit(UNITS_JSON, json_text, [(("a",), ["n"])])
+        self.assertIn("`a` is not a list", str(e.exception))
+        self.assertEqual((self.root / UNITS_JSON).read_bytes().decode(), json_text)
+        # The JSON appender's own refusals, for a caller that gives it a text append_in_place has not parsed.
+        with self.assertRaises(config.ConfigError) as e:
+            config._json_append("{", ("a",), ["n"], UNITS_JSON)  # noqa: SLF001  (the appender's own refusal)
+        self.assertEqual(e.exception.reason, "parse")
+        with self.assertRaises(config.ConfigError) as e:
+            config._json_append(json_text, ("units", 0, "include"), ["n"], UNITS_JSON)  # noqa: SLF001  (as above)
+        self.assertIn("`units[0].include` is not a list", str(e.exception))
+
+    def test_round_trip_over_random_lists(self):
+        # Property: whatever is appended reads back as exactly the old value with those items, in YAML and JSON.
+        import random
+        rng = random.Random(11)
+        words = ["src/**", "a b.py", "*.py", "x#y", "it's", '"q"', "-dash", "ü/ß", "k: v", "[x]"]
+        for n in range(40):
+            old = rng.sample(words, rng.randint(1, 4))
+            items = [w for w in rng.sample(words, rng.randint(1, 3)) if w not in old]
+            value = {"keep": {"n": n}, "list": old, "after": [1, 2]}
+            for rel, text in ((UNITS_YAML, yamlconf.dumps(value)), (UNITS_JSON, json.dumps(value, indent=rng.choice([None, 2])))):
+                with self.subTest(n=n, rel=rel):
+                    _, got = self.edit(rel, text, [(("list",), items)])
+                    back = json.loads(got) if rel.endswith(".json") else yamlconf.loads(got)
+                    self.assertEqual(back, {**value, "list": old + items})
+                    (self.root / rel).unlink()
+
+
 class SchemaTest(unittest.TestCase):
     """docs/proposals/configs-in-yaml.md §3.3: an error names the file, the line, the key and the fix;
     values are never coerced."""

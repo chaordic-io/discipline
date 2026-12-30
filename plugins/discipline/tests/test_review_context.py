@@ -425,7 +425,9 @@ class WorkflowPromptTest(unittest.TestCase):
                                   "why": ""}])
         for key in ("review:core", "verify:core"):
             prompt = prompts[key]
-            self.assertIn("Unit core took in these files since its last review (its paths in units.json were widened): "
+            # The units file by no format's name (docs/SPEC.md §6.2 "its paths in the units file widened"; decision
+            # 2026-12-30-configs-people-edit-are-yaml-read-by-our-own-strict-subset-p: units.json is the older format).
+            self.assertIn("Unit core took in these files since its last review (its paths in the units file were widened): "
                           "src/old.py.", prompt)
             self.assertIn("they are existing code, not a change: read them in full", prompt)
             self.assertIn("Unit core: its only change since its last review is the files it took in, below.", prompt)

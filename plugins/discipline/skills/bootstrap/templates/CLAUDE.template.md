@@ -28,8 +28,8 @@ never be edited by hand, and which command regenerates them. -->
 - `.claude/settings.json`: enables the discipline plugin (marketplace `chaordic`), which brings the
   reviewer agents, the review loop (`/discipline:review-loop`), the guides (`/discipline:working`,
   `/discipline:engineering`, `/discipline:stack`) and the `discipline` command.
-- `.claude/review/`: the review loop's configuration (`units.json` splits the repo into review units; `project.json` holds this project's settings for the workflow) and its state. The bookkeeping and the gate checks are the `discipline` command (`discipline help`), from the discipline plugin; the gate runs it pinned.
-- `.agents/`: the handover folder for new sessions; `.agents/profile.json` is the project profile that decides which lenses run.
+- `.claude/review/`: the review loop's configuration (`units.yaml` splits the repo into review units; `project.yaml` holds this project's settings for the workflow) and its state. The bookkeeping and the gate checks are the `discipline` command (`discipline help`), from the discipline plugin; the gate runs it pinned.
+- `.agents/`: the handover folder for new sessions; `.agents/profile.yaml` is the project profile that decides which lenses run.
 
 ## Commands
 - `make check`: the full gate (lint + tests + coverage + duplication + vulnerability scan + review-unit
@@ -109,7 +109,7 @@ request loop, verification, delegation, handover) is /discipline:working.
 `/discipline:build-loop` builds the tasks of accepted proposals unattended: it plans (`discipline
 build plan`), builds each task with a builder confined to the task's paths, verifies it (`discipline
 tasks built --strict`: acceptance tests, tests with the code, the gate), lists the builders' assumptions,
-runs the review loop over what it built, and commits when `commits.by` in `.claude/review/project.json`
+runs the review loop over what it built, and commits when `commits.by` in `.claude/review/project.yaml`
 is `agent` (and pushes the branch after each commit when `commits.push` is `agent`). Before each round it processes answered assumptions (`/discipline:answers`), then writes
 the tasks of accepted proposals that have none (`toSlice` in `discipline build plan`: accepted by a
 person, committed), one agent each following `/discipline:tasks` (committed on their own when agents
@@ -134,8 +134,8 @@ sweep. It is incremental and cheap when little has changed:
   or "the owner of the area, per STATUS.md". -->
 - **Branches:** review on the branch before its pull request; CI runs the gate on every pull request.
   The ledger, history, trees and runs log in `.claude/review/` are committed and merge by keeping both sides.
-- **Units and lenses:** `.claude/review/units.json` splits the repo into units, each with the lenses
-  that apply to it. Which lenses exist at all follows from `.agents/profile.json`
+- **Units and lenses:** `.claude/review/units.yaml` splits the repo into units, each with the lenses
+  that apply to it. Which lenses exist at all follows from `.agents/profile.yaml`
   (`discipline lenses show`); after changing the profile, run `discipline lenses apply` and add
   any new lens to the units where it applies. A unit's `context` lists files outside it that also make
   a lens stale (the API contract for the contracts lens).

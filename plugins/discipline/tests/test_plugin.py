@@ -553,7 +553,8 @@ class ProjectTemplateTest(unittest.TestCase):
         for kind in ("`web-app`", "`backend-service`", "`mobile-app`", "`desktop-app`"):
             self.assertIn(kind, row)
             self.assertIn(kind.strip("`"), lenses.KINDS)
-        self.assertIn("`project.json` (`smoke`", row)
+        # project.json became project.yaml (docs/proposals/configs-in-yaml.md §3.1, §3.6, task 06).
+        self.assertIn("`project.yaml` (`smoke`", row)
         stack = (PLUGIN / "skills/stack/SKILL.md").read_text()
         self.assertIn("**smoke command** (`smoke`)", stack)
         self.assertIn("Examples, to adapt, not to copy: an HTTP health check after start-up", stack)
@@ -622,6 +623,17 @@ class AnswersSkillTest(unittest.TestCase):
         self.assertIn("--json", self.help_of("assumptions"))
         self.assertIn("settle <proposal>#aN --decision <file>", text)
         self.assertIn("--people <who answered>", text.split("**Settle it:**", 1)[1])  # an uncommitted tick names them
+
+    def test_a_change_settled_through_a_proposal_uses_the_flag_settle_has(self) -> None:
+        text = " ".join((PLUGIN / "skills" / "answers" / "SKILL.md").read_text().split())
+        settle = text.split("**Settle it:**", 1)[1].split("3. **Items to discuss**", 1)[0]
+        self.assertIn("--via-proposal <name>", settle)
+        self.assertIn("`status: proposal`", settle)
+        self.assertIn("docs/proposals/TEMPLATE.md", settle)
+        self.assertTrue((PLUGIN / "skills" / "bootstrap" / "templates" / "docs" / "proposals" / "TEMPLATE.md").is_file())
+        settle_help = self.help_of("assumptions", "settle")
+        self.assertIn("--via-proposal NAME", settle_help)
+        self.assertIn("no task is made", " ".join(settle_help.split()))
 
     def test_an_unattended_run_tests_ticks_against_head_including_untracked_checklists(self) -> None:
         # `git diff` alone compares with the index: it misses staged ticks and checklists never committed.
@@ -719,7 +731,8 @@ class RetroSkillTest(unittest.TestCase):
         self.assertIn("`discipline gate --affected`", gates)
         self.assertNotIn("no affected-checks setting yet", gates)
         self.assertIn("`build.batch`", quality)
-        self.assertIn('`{"tasks": N, "lines": M}`', quality)
+        # Written in YAML since docs/proposals/configs-in-yaml.md §3.6 (task 06): the JSON form was `{"tasks": N, ...}`.
+        self.assertIn("`tasks: N` and `lines: M`", quality)
         self.assertIn("`affectedGate`", quality)
         self.assertNotIn("there is no batch-size setting", quality)
 
@@ -1630,9 +1643,11 @@ class HarnessIndependenceDocsTest(unittest.TestCase):
         self.assertEqual(lenses.REGISTRY_FILE.name, "lenses.yaml")
         self.assertTrue(lenses.REGISTRY_FILE.exists())
         self.assertNotIn("lenses.json", self.README)
-        named = re.findall(r"`\"?(\w+)\"?`", part.split("(`\"always\"`", 1)[1].split(")", 1)[0])
+        # The rule `always` is written as YAML (unquoted) since docs/proposals/configs-in-yaml.md §3.6 (task 06).
+        named = re.findall(r"`\"?(\w+)\"?`", part.split("(`always`", 1)[1].split(")", 1)[0])
         self.assertEqual(["always", *named], list(lenses.OPERATORS))
-        example = json.loads("{" + re.search(r"```json\n(.*?)\n```", part, re.S).group(1) + "}")
+        # The example is YAML since docs/proposals/configs-in-yaml.md §3.6 (task 06), parsed as the profile is.
+        example = yamlconf.loads(re.search(r"```yaml\n(.*?)\n```", part, re.S).group(1))
         profile = {"kinds": ["web-app"], "interfaces": [], "languages": ["en"], "performance": "minor", **example}
         decided = {lens: (on, why) for lens, on, why in lenses.decide(profile)}
         self.assertEqual(decided["performance"], (True, "project rule: every page load counts"))
@@ -1662,6 +1677,119 @@ class HarnessIndependenceDocsTest(unittest.TestCase):
             self.assertIn(ref, flat, ref)
         for n in ("6.1", "6.6", "6.7"):
             self.assertIn(f"\n### {n} ", self.SPEC, n)
+
+
+class ConfigsInYamlDocsTest(unittest.TestCase):
+    """docs/proposals/configs-in-yaml.md §3.6 and §5 Claims (task configs-in-yaml/06; E10, "claims match the
+    code"): every text a person or an agent reads names the configs by their YAML name, the release says how to
+    migrate, and the command it names exists."""
+
+    README = (REPO / "README.md").read_text()
+    CHANGELOG = (REPO / "CHANGELOG.md").read_text()
+    SPEC = (REPO / "docs/SPEC.md").read_text()
+    DECISION = "docs/decisions/2026-12-30-configs-people-edit-are-yaml-read-by-our-own-strict-subset-p.md"
+
+    def test_every_config_path_the_texts_name_is_a_config_s_yaml_name_or_machine_state(self) -> None:
+        problems = [p for path in CONFIG_TEXTS() for p in config_claims(path.read_text(), path.relative_to(REPO).as_posix())]
+        self.assertEqual(problems, [])
+
+    def test_the_claims_check_catches_a_config_named_by_its_old_json_name(self) -> None:
+        # Run on strings, never by editing a skill: the check would catch a skill naming `units.json` as the config.
+        for planted in ("New directory: add it to a unit in `units.json`; the gate fails on uncovered files.",
+                        "Set `commits.by` in `.claude/review/project.json` to `agent`.",
+                        "Edit `.agents/profile.json` and run `discipline lenses apply`.",
+                        "Write the answers into .agents/profile.json."):
+            self.assertTrue(config_claims(planted, "skills/x/SKILL.md"), planted)
+        self.assertTrue(config_claims("Read `.agents/settings.yaml` first.", "x.md"))  # no such config
+        self.assertTrue(config_claims("See `.claude/review/state.json`.", "x.md"))  # not a known machine-state file
+        # A flow mapping, which discipline's YAML refuses, given as a YAML config's value (review finding method#1).
+        self.assertTrue(config_claims('| `project.yaml` (`smoke`: the command, or `{"command": ..., "timeout": 3}`) |', "x.md"))
+        self.assertEqual(config_claims("`project.yaml` (`smoke`: a mapping with `command:` and `timeout: <seconds>`)",
+                                       "x.md"), [])
+        for fine in ("Add it to a unit in `.claude/review/units.yaml`.", "the older `units.json` is read until 1.0",
+                     "`.agents/profile.json` in a project set up before 0.9.0", "the run state `.claude/review/run.json`",
+                     "`.claude/review/ledger.jsonl`", "`discipline config migrate` converts `.claude/review/project.json`",
+                     "`.agents/profile.json` is the old format"):
+            self.assertEqual(config_claims(fine, "x.md"), [], fine)
+
+    def test_the_readme_has_a_config_files_note_and_no_json_config_example(self) -> None:
+        note = " ".join(self.README.split("**Config files.**", 1)[1].split("\n\n", 1)[0].split())
+        for claim in ("YAML", "`.agents/profile.yaml`", "`.claude/review/project.yaml`", "`.claude/review/units.yaml`",
+                      "comments are welcome", "`discipline config migrate`", "`--dry-run`", "stays JSON", "until 1.0"):
+            self.assertIn(claim, note, claim)
+        self.assertIn("**Config files.**", (PLUGIN / "README.md").read_text())
+        for text in (self.README, (PLUGIN / "README.md").read_text()):
+            self.assertNotIn('"overrides":', text)
+            self.assertNotIn('"human": true', text)
+
+    def test_the_unreleased_notes_name_the_migration_and_the_command_exists(self) -> None:
+        unreleased = " ".join(self.CHANGELOG.split("\n## Unreleased\n", 1)[1].split("\n## ", 1)[0].split())
+        migration = unreleased.split("### Migration", 1)[1]
+        configs = migration.split("**Configs in YAML.**", 1)[1].split(" - ", 1)[0]
+        for claim in ("`discipline config migrate --dry-run`", "`discipline config migrate`", "until 1.0",
+                      "`discipline check` warns", "Both formats present", "two sources of truth",
+                      "A project's own copy of a workflow keeps working", "`_comment`"):
+            self.assertIn(claim, configs, claim)
+        self.assertIn("**Configs in YAML**", unreleased.split("### Migration", 1)[0])
+        for span in ("discipline config migrate --dry-run", "discipline config migrate"):
+            self.assertIsNone(command_span_error(span), span)
+        from discipline import cli  # noqa: PLC0415
+        self.assertEqual(cli.COMMANDS["config"], ("config", "main"))
+        self.assertTrue(callable(config.main))
+        upgrade = " ".join((PLUGIN / "skills/upgrade/SKILL.md").read_text().split())
+        self.assertIn("run `discipline config migrate --dry-run`", upgrade)  # what `/discipline:upgrade` applies
+
+    def test_the_spec_describes_the_config_files_and_links_the_decision(self) -> None:
+        part = " ".join(self.SPEC.split("**Config files**", 1)[1].split("\n## 6.", 1)[0].split())
+        self.assertIn(self.DECISION, part)
+        self.assertTrue((REPO / self.DECISION).exists())
+        for claim in ("docs/proposals/configs-in-yaml.md", "stays JSON or JSONL", "`.claude/review/run.json`",
+                      "two sources of truth", "`discipline config migrate [--dry-run]`", "until 1.0", "edits"):
+            self.assertIn(claim, part, claim)
+        proposal = (REPO / "docs/proposals/configs-in-yaml.md").read_text().split("\n---\n", 1)[0]
+        self.assertIn(self.DECISION, proposal)
+
+
+# The texts a person or an agent reads that may name a config (docs/proposals/configs-in-yaml.md §3.6): the
+# skills (guides, references, the bootstrap templates), the agents' checklists, the workflows, the prompts, the
+# help texts and the README files. CHANGELOG.md is history and keeps the names each release had.
+def CONFIG_TEXTS() -> list[Path]:  # noqa: N802  (read like the constant it stands for)
+    roots = [PLUGIN / "skills", PLUGIN / "agents", PLUGIN / "workflows"]
+    files = [p for root in roots for p in sorted(root.rglob("*")) if p.is_file() and "__pycache__" not in p.parts]
+    return files + [PLUGIN / "src/discipline" / f for f in ("prompt.py", "cli.py", "handover.py")] + \
+        [REPO / "README.md", PLUGIN / "README.md"]
+
+
+# A config path of the form `.agents/<x>.(json|yaml)` or `.claude/review/<x>.(json|yaml)` (`.jsonl` is not one).
+CONFIG_PATH = re.compile(r"(?<![\w.])((?:\.agents|\.claude/review)/[\w./<>*-]+?\.(?:json|yaml))(?![\w])")
+# A config by its old JSON name, with or without its folder.
+OLD_CONFIG = re.compile(r"(?<![\w-])(?:profile|project|units)\.json(?![\w])")
+# Machine state that stays JSON (proposal §3.1): the run state, and the review loop's file of a run's outcomes.
+MACHINE_STATE = {".claude/review/run.json", ".claude/review/outcomes.tmp.json"}
+# Where a text may name a config's old JSON name: it says the file is the older format or is migrated.
+OLD_CONTEXT = re.compile(r"older|old format|before 0\.9|migrat", re.I)
+# A YAML config named on a line that also gives a value as a JSON object, which discipline's YAML refuses
+# (a flow mapping other than `{}`; review finding method#1).
+YAML_CONFIG = re.compile(r"(?<![\w-])(?:profile|project|units)\.yaml(?![\w])")
+JSON_OBJECT = re.compile(r'\{\s*"[\w-]+"\s*:')
+
+
+def config_claims(text: str, source: str) -> list[str]:
+    """The config paths `text` (from `source`) names that are neither a config's YAML name nor machine state, and
+    the old JSON names it gives outside a sentence about the older format or the migration."""
+    flat = " ".join(text.split())
+    known = {config.names(n)[0] for n in config.CONFIGS}
+    old = {config.names(n)[1] for n in config.CONFIGS}
+    problems = [f"{source}: `{p}` is no config `config.py` knows, nor machine state"
+                for p in CONFIG_PATH.findall(flat) if p not in known | old | MACHINE_STATE]
+    for m in OLD_CONFIG.finditer(flat):
+        window = flat[max(0, m.start() - 200):m.end() + 80]
+        if OLD_CONTEXT.search(window):
+            continue
+        problems.append(f"{source}: names the config by its old JSON name: ...{flat[max(0, m.start() - 60):m.end() + 20]}...")
+    problems += [f"{source}: gives a YAML config's value as a JSON object: {line.strip()[:120]}"
+                 for line in text.splitlines() if YAML_CONFIG.search(line) and JSON_OBJECT.search(line)]
+    return problems
 
 
 if __name__ == "__main__":

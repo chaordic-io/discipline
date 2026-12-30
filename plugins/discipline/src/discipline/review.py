@@ -73,6 +73,15 @@ Commands (all print to stdout; `show`, `diff`, `status` are read-only):
   open                 findings whose latest outcome is `open`; `plan` carries those with a
                        scenario into the next run (confirmed ones go straight to the fixer,
                        the rest are verified again first)
+  cover [FILE ...] [--unit ID] [--dry-run] [--json]
+                       add files under the roots that no unit covers (default: every one) to a unit,
+                       appending each path to the unit's `include` in units.yaml (or units.json) in
+                       place: the unit covering most files in the file's folder, else in the nearest
+                       parent folder with any, up to its `roots` entry; `<folder>/**` once for a new
+                       folder. One line per file (path, unit, why). Exit 1 when a file is left without a
+                       unit (a tie, or nothing covered up to the root), naming the command to run with
+                       --unit; exit 2, nothing written, for a file already covered, outside the roots
+                       or left out by globalExclude, or an unknown --unit
   quota [--stop-at P] [--stop-at-5h P]
                        weekly/5-hour usage % from the Claude Code status line; ok=false at a
                        limit that is given (no limit by default)
@@ -355,6 +364,200 @@ def uncovered(files: list[str]) -> list[str]:
     for u in units_config()["units"]:
         covered.update(unit_files(u, files))
     return [f for f in files if matches(f, roots) and f not in covered]
+
+
+# ---------------------------------------------------------------- covering new files (`review cover`)
+
+# docs/proposals/tasks-cover-their-files.md §3.1-§3.3: a file under the roots that no unit covers goes to
+# the unit that covers most of the files in its folder, the nearest folder up to its `roots` entry that has
+# any; a tie, or nothing covered up to the root, is left for a person (or `--unit`). The path is appended
+# to that unit's `include` in place (`config.append_in_place`).
+
+def root_folder(path: str) -> str | None:
+    """The folder of the deepest `roots` entry that holds `path` ("" for the repository's top), None when
+    no entry does: `src/` and `src/**` are `src`, a file entry such as `README.md` is its own folder."""
+    found = None
+    for r in units_config()["roots"]:
+        if not matches(path, [r + "**" if r.endswith("/") else r]):
+            continue
+        literal = re.split(r"[*?]", r, maxsplit=1)[0]
+        folder = literal[:-1] if literal.endswith("/") else os.path.dirname(literal)
+        if found is None or len(folder) > len(found):
+            found = folder
+    return found
+
+
+def _folder_words(folder: str) -> str:
+    return f"{folder}/" if folder else "the top folder"
+
+
+def covered_by_folder(files: list[str]) -> dict[str, dict[str, int]]:
+    """{folder: {unit: how many of the folder's own files (not its subfolders') the unit covers}} over
+    `files`, each counted under the unit `unit_of` gives it; uncovered files aren't counted."""
+    out: dict[str, dict[str, int]] = {}
+    for f in files:
+        uid = unit_of(f)
+        if uid is not None:
+            counts = out.setdefault(os.path.dirname(f), {})
+            counts[uid] = counts.get(uid, 0) + 1
+    return out
+
+
+def choose_unit(path: str, by_folder: dict[str, dict[str, int]] | None = None) -> dict:
+    """The unit for the uncovered file `path` (§3.1): in `path`'s folder, the unit covering most of its
+    files; a folder with no covered files defers to its parent, up to the folder of `path`'s `roots`
+    entry. {"unit": the id or None, "candidates": the units tied for the most (else []), "reason": why, as
+    text}. `by_folder` is `covered_by_folder` of the working tree's files (computed when not given)."""
+    by_folder = covered_by_folder(repo_files()) if by_folder is None else by_folder
+    stop = root_folder(path)
+    if stop is None:
+        return {"unit": None, "candidates": [], "reason": "it is outside the roots"}
+    folder = os.path.dirname(path)
+    while True:
+        counts = by_folder.get(folder)
+        if counts:
+            most = max(counts.values())
+            order = [u["id"] for u in units_config()["units"]]
+            top = sorted((u for u, n in counts.items() if n == most), key=lambda u: order.index(u) if u in order else len(order))
+            if len(top) > 1:
+                return {"unit": None, "candidates": top,
+                        "reason": f"a tie in {_folder_words(folder)}: {most} of {sum(counts.values())} covered files "
+                                  f"each in {', '.join(top[:-1])} and {top[-1]}"}
+            return {"unit": top[0], "candidates": [],
+                    "reason": f"{most} of {sum(counts.values())} covered files in {_folder_words(folder)} are in {top[0]}"}
+        if folder == stop or not folder:
+            break
+        folder = os.path.dirname(folder)
+    return {"unit": None, "candidates": [],
+            "reason": f"no file in {_folder_words(os.path.dirname(path))} or its parents up to "
+                      f"{_folder_words(stop)} is in a unit"}
+
+
+def _cover_refusal(path: str, present: set[str]) -> str:
+    """Why `discipline review cover` refuses the file `path`, "" when it doesn't."""
+    if matches(path, units_config().get("globalExclude") or []):
+        return "the global exclude (`globalExclude`) leaves it out"
+    if not (ROOT / path).is_file():
+        return "no such file"
+    if path not in present:
+        return "git ignores it"
+    if root_folder(path) is None:
+        return "it is outside the roots (`roots`)"
+    if uid := unit_of(path):
+        return f"it is already in unit {uid!r}"
+    return ""
+
+
+def _new_folder(path: str, uid: str, decided: dict[str, str], present: list[str], stop: str) -> str | None:
+    """The outermost folder above `path`, up to its root's folder, whose files (in `present`) are all
+    among `decided` and all go to `uid`: a folder new with the change, which `<folder>/**` covers without
+    matching any file the change didn't add. None when `path`'s own folder holds another file."""
+    found, folder = None, os.path.dirname(path)
+    while folder and (folder + "/").startswith(stop + "/" if stop else ""):
+        inside = [f for f in present if f.startswith(folder + "/")]
+        if not all(decided.get(f) == uid for f in inside):
+            break
+        found = folder
+        if folder == stop:
+            break
+        folder = os.path.dirname(folder)
+    return found
+
+
+def cover(files: list[str] | None = None, unit: str | None = None, dry_run: bool = False) -> dict:
+    """Add files under the roots that no unit covers to a unit (`discipline review cover`, §3.1-§3.3),
+    without printing; for the command and for `discipline tasks built` (the files a task added).
+
+    `files`: repository-relative paths; None for every uncovered file. `unit`: the unit for every file,
+    overriding the rule. Each file goes to the unit `choose_unit` gives; its exact path is appended to
+    that unit's `include`, or `<folder>/**` once for a new folder whose files are all being covered and all
+    go to the same unit (the outermost such folder). The units file (`config.path("units")`) is edited in
+    place (`config.append_in_place`), once, unless `dry_run`.
+
+    Returns {"added": [{file, unit, path, reason}], "open": [{file, candidates, reason, command}] (the
+    files left without a unit), "refused": [{file, reason}], "written": bool, "units": the units file}.
+    Anything refused (a file already covered, outside the roots, left out by the global exclude, missing
+    or ignored by git; an unknown `unit`) writes nothing and adds nothing. ConfigError when the units file
+    can't be edited in place (nothing written)."""
+    cfg = units_config()
+    ids = [u["id"] for u in cfg["units"]]
+    result: dict = {"added": [], "open": [], "refused": [], "written": False, "units": config.rel("units", ROOT)}
+    if unit is not None and unit not in ids:
+        result["refused"].append({"file": "", "reason": f"unknown unit {unit!r} (the units: {', '.join(ids) or 'none'})"})
+        return result
+    present = repo_files()
+    if files is None:
+        todo = uncovered(present)
+    else:
+        present_set, todo = set(present), []
+        for raw in files:
+            f = raw.removeprefix("./")
+            if os.path.isabs(raw):
+                try:
+                    f = Path(raw).resolve().relative_to(ROOT.resolve()).as_posix()
+                except ValueError:
+                    result["refused"].append({"file": raw, "reason": "it is outside the repository"})
+                    continue
+            if why := _cover_refusal(f, present_set):
+                result["refused"].append({"file": f, "reason": why})
+            elif f not in todo:
+                todo.append(f)
+    if result["refused"]:
+        return result
+    by_folder = covered_by_folder(present)
+    by_id = {u["id"]: u for u in cfg["units"]}
+    decided: dict[str, str] = {}
+    reasons: dict[str, str] = {}
+    for f in todo:
+        choice = {"unit": unit, "candidates": [], "reason": "--unit"} if unit else choose_unit(f, by_folder)
+        uid = choice["unit"]
+        if uid and matches(f, by_id[uid].get("exclude") or []):
+            choice = {"unit": None, "candidates": [], "reason": f"unit {uid!r} would take it, but its exclude leaves it out"}
+            uid = None
+        if uid is None:
+            ask = "|".join(choice["candidates"]) or "id"
+            result["open"].append({"file": f, "candidates": choice["candidates"], "reason": choice["reason"],
+                                   "command": f"discipline review cover {f} --unit <{ask}>"})
+            continue
+        decided[f], reasons[f] = uid, choice["reason"]
+    paths: dict[str, list[str]] = {}
+    for f, uid in decided.items():
+        folder = _new_folder(f, uid, decided, present, root_folder(f) or "")
+        added = f"{folder}/**" if folder else f
+        paths.setdefault(uid, [])
+        if added not in paths[uid]:
+            paths[uid].append(added)
+        result["added"].append({"file": f, "unit": uid, "path": added, "reason": reasons[f]})
+    if paths:
+        file_units = (config.load("units", ROOT, default=None, validate=False) or {}).get("units") or []
+        index = {u.get("id"): i for i, u in enumerate(file_units) if isinstance(u, dict)}
+        missing = [uid for uid in paths if uid not in index]
+        if missing:
+            raise config.ConfigError(f"{result['units']}: no unit {missing[0]!r} to add to", result["units"])
+        edits = [(("units", index[uid], "include"), ps) for uid, ps in paths.items()]
+        result["written"] = config.append_in_place("units", edits, ROOT, dry_run=dry_run) and not dry_run
+        if result["written"]:
+            _UNITS.clear()  # read the units again: they now cover these files
+    return result
+
+
+def cmd_cover(a) -> int:
+    result = cover(a.files or None, a.unit, a.dry_run)
+    if a.json:
+        print(json.dumps(result, indent=2))
+    else:
+        for r in result["refused"]:
+            print(f"{r['file'] + ': ' if r['file'] else ''}refused: {r['reason']}", file=sys.stderr)
+        if result["refused"]:
+            print(f"nothing written to {result['units']}", file=sys.stderr)
+        verb = "would be added" if a.dry_run else "added"
+        for r in result["added"]:
+            print(f"{r['file']}: {r['path']} {verb} to {r['unit']} ({r['reason']})")
+        for r in result["open"]:
+            print(f"{r['file']}: no unit chosen ({r['reason']}); choose one: {r['command']}")
+        if not (result["refused"] or result["added"] or result["open"]):
+            print("every file under the roots is in a unit")
+    return 2 if result["refused"] else 1 if result["open"] else 0
 
 
 # ---------------------------------------------------------------- the checks come from before the change
@@ -1678,15 +1881,20 @@ def main(argv: list[str] | None = None) -> int:
     rq.add_argument("--reason", required=True)
     tc = sub.add_parser("touched")
     tc.add_argument("--unit", action="append")
+    cv = sub.add_parser("cover", help="add files under the roots that no unit covers to a unit")
+    cv.add_argument("files", nargs="*", help="repository-relative files (default: every uncovered file)")
+    cv.add_argument("--unit", help="the unit for every file, overriding the rule")
+    cv.add_argument("--dry-run", action="store_true", help="say what would be added, write nothing")
+    cv.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
     commands = {"plan": cmd_plan, "show": cmd_show, "context": cmd_context, "diff": cmd_diff, "record": cmd_record,
                 "mark": cmd_mark, "baseline": cmd_baseline, "status": cmd_status, "open": cmd_open, "quota": cmd_quota,
                 "touched": cmd_touched, "questions": cmd_questions, "answer": cmd_answer, "checklist": cmd_checklist,
-                "specifics": cmd_specifics, "evidence": cmd_evidence, "requeue": cmd_requeue}
+                "specifics": cmd_specifics, "evidence": cmd_evidence, "requeue": cmd_requeue, "cover": cmd_cover}
     try:
-        commands[a.cmd](a)
+        rc = commands[a.cmd](a)
     except config.ConfigError as e:
         print(f"discipline review: {e}", file=sys.stderr)
         return 2
-    return 0
+    return rc if isinstance(rc, int) else 0
 

@@ -232,6 +232,18 @@ sequenceDiagram
 When the plugin moves to a new version, `/discipline:upgrade` applies the [changelog](CHANGELOG.md)'s
 migration notes to the repository.
 
+**Config files.** The files you edit to steer the method are YAML: the profile `.agents/profile.yaml`,
+the settings `.claude/review/project.yaml` and the review units `.claude/review/units.yaml`. Each
+setting in the templates is explained by a comment before its key, and comments are welcome anywhere:
+when the CLI changes a value (`discipline lenses apply`, `discipline init`'s version stamp) it edits that
+value in place and keeps the rest of the file as you wrote it. discipline reads a strict subset of YAML
+1.2 with its own parser (no dependency): block mappings and lists, one-line lists such as `[a, b]`,
+`|` and `>` text blocks and comments; anchors, tags and merge keys are refused with the line number, and
+`no`, `on` and `NO` stay strings. A wrong type is an error naming the key and what to write, never a
+silent conversion. What machines write (the ledger, history, runs and run state) stays JSON. A
+repository set up before 0.9.0 has these configs as JSON: they are still read until 1.0, with a
+`discipline check` warning, and `discipline config migrate` (try `--dry-run` first) converts them.
+
 ## How the parts fit
 
 The method is split by who owns each part. The **plugin** holds everything generic and versioned; the
@@ -412,7 +424,7 @@ spec: ["4.1"]
   question holds it, no other task or branch owns its paths, and no review run is working on its units.
 - **Verified before it counts as built.** `discipline tasks built` refuses a task until its acceptance
   tests exist and changed with it, code didn't change without a test (a waiver needs a reason, which is
-  recorded), nothing changed outside its paths (`--strict`; adding paths to `units.json` that cover
+  recorded), nothing changed outside its paths (`--strict`; adding paths to `units.yaml` that cover
   only the files the task added is allowed), and the project's gate passes.
 - **Done means reviewed.** A built task is done once the review loop has reviewed every lens of the
   units it changed since, worked out from the ledger, never stored. A pair whose current content was
@@ -449,14 +461,14 @@ review doesn't complete. It stops when nothing is ready, when a task still fails
 repair, or at the usage or task limit, and reports what waits and why. With `build.concurrency` above 1, tasks whose paths
 don't overlap are built in parallel git worktrees and brought back one at a time as patches; the
 builders report their assumptions instead of writing them, so nothing races. The build loop only
-commits when `commits.by` in `.claude/review/project.json` is `agent`, and only through the gate. It
+commits when `commits.by` in `.claude/review/project.yaml` is `agent`, and only through the gate. It
 pushes only when `commits.push` is `agent` (the user pushes by default): after each commit, `discipline
 build push` sends the branch to its upstream, never forced and never to the default branch unless
 `commits.pushDefault` is true; a failed push stops the loop and the commit stays. `discipline check`
 fails when `commits.by` or `commits.push` disagrees with the policy in `.agents/WORKING.md` "Git", and
-warns when that policy lets agents commit but `project.json` has no `commits` setting.
+warns when that policy lets agents commit but `project.yaml` has no `commits` setting.
 
-**Batches** (`build.batch` in `.claude/review/project.json`, `{"tasks": N, "lines": M}`; one task by
+**Batches** (`build.batch` in `.claude/review/project.yaml`, with `tasks: N` and `lines: M`; one task by
 default): with an `affectedGate`, the loop builds several tasks before it reviews and commits, each
 verified with its acceptance tests and the affected gate (`discipline tasks built --strict --affected`).
 A task that depends on another in the batch may join it once that one is verified. The batch closes at
@@ -476,7 +488,7 @@ verification, confirmed findings per task, batch gates passing first time, rewor
 a smaller batch as soon as the current size does worse than one task at a time, and a larger one only
 after 10 batches at the current size with nothing worse.
 
-**Units that always need a person.** A unit in `.claude/review/units.json` can be marked `"human":
+**Units that always need a person.** A unit in `.claude/review/units.yaml` can be marked `human:
 true` (billing, user data, security, logging in, credentials: the project chooses). A task that changes
 one is built, verified and reviewed as usual, then waits as `approval` in `discipline tasks list` while
 the loop builds on with the others. A person approves it with `discipline build approve <task>`, and
@@ -506,8 +518,10 @@ to:
   ticks: git says who answered, and unattended runs only take committed answers.
 - **Answers are processed for you.** `/discipline:answers` turns each answer into a decision, updates
   the spec, and settles the item; a change becomes a task, approved by your answer, or goes to the task
-  a blocking question held back. The build loop does this before every round, and
-  `/loop 30m /discipline:answers` does it on a schedule in a long-running session.
+  a blocking question held back. A change too large for one task becomes a proposal instead, settled
+  with `--via-proposal <name>` and no task: accepting that proposal approves building it. The build
+  loop does this before every round, and `/loop 30m /discipline:answers` does it on a schedule in a
+  long-running session.
 - **Blocking is a very high bar.** Only a question whose wrong answer would take the product, or a large
   piece of work, in a different direction, or destroy what can't be recovered, gets nothing built and
   holds back its task. Wording, defaults, and anything that can be changed or removed later never do.
@@ -660,12 +674,12 @@ flowchart LR
 
 ## Reviewers chosen by the product
 
-The project profile (`.agents/profile.json`) records what kind of product this is. `discipline lenses
+The project profile (`.agents/profile.yaml`) records what kind of product this is. `discipline lenses
 apply` turns it into lenses, so reviewers run only where they can find something.
 
 ```mermaid
 flowchart TD
-    PF[".agents/profile.json"] --> CORE["Always:<br/>security · behaviour · tests<br/>architecture · duplication<br/>simplicity · supply-chain"]
+    PF[".agents/profile.yaml"] --> CORE["Always:<br/>security · behaviour · tests<br/>architecture · duplication<br/>simplicity · supply-chain"]
     PF --> PQ{"performance<br/>critical or normal?"}
     PQ -- yes --> PERF[performance]
     PF --> IQ{"any interface a separately<br/>built part depends on?"}
@@ -697,12 +711,19 @@ the project's specifics (layering, expected sizes, contracts, languages, test co
 
 **The rules are data.** The rules above are the plugin's lens registry (`lenses.yaml` in the CLI's
 package): for each lens its checklist, whether it gets a second verifier, and cases of a small rule
-language over the profile (`"always"`, `nonEmpty`, `notEqual`, `intersects`, `countAbove`, `allOf`).
+language over the profile (`always`, `nonEmpty`, `notEqual`, `intersects`, `countAbove`, `allOf`).
 `discipline lenses show` prints each lens on or off with its reason. Where a built-in lens should follow
 another rule for good, the profile's `overrides.rules` replaces its rule, with the reason:
 
-```json
-"overrides": { "rules": { "performance": { "when": { "intersects": ["kinds", ["web-app"]] }, "why": "every page load counts" } } }
+```yaml
+overrides:
+  rules:
+    performance:
+      when:
+        intersects:
+          - kinds
+          - [web-app]
+      why: every page load counts
 ```
 
 A malformed rule is refused, naming the lens.
@@ -710,8 +731,11 @@ A malformed rule is refused, naming the lens.
 **Turning a lens off.** Name it in the profile's `overrides.remove`, with the reason, and run
 `discipline lenses apply`. Any lens can be turned off this way, the always-on ones included:
 
-```json
-"overrides": { "add": {}, "remove": { "duplication": "generated SDK; repetition is deliberate" } }
+```yaml
+overrides:
+  add: {}
+  remove:
+    duplication: generated SDK; repetition is deliberate
 ```
 
 **A lens of your own.** For a concern none of the lenses covers (a regulation, accessibility, a house
@@ -726,7 +750,7 @@ it also works by hand as an agent), declares the lens in the profile's `customLe
 to `.agents/review-context.md`. Then `discipline lenses apply` and add it to the units where it applies.
 From there it runs like any other lens: its own status column, verifiers, fixes and evidence.
 `--second-opinion` gives its refuted critical/high findings a second verifier, as security and supply
-chain have. A `when` rule in its `customLenses` entry (for example `{"countAbove": ["languages", 1]}`)
+chain have. A `when` rule in its `customLenses` entry (for example `countAbove: [languages, 1]`)
 keeps it on only while the rule holds. A lens can't be named `builder` or after one of the plugin's skills (`working`, `retro`,
 ...): its [overlay](#project-overlays) would add to those too. Editing a checklist doesn't re-queue earlier reviews; when its rules really change,
 `discipline review requeue --lens gdpr --reason "..."` makes the lens due again on every unit, in full.
@@ -884,7 +908,7 @@ flowchart LR
     RD --> WK["work/&lt;branch&gt;.md<br/>this branch's continuation<br/>point (≤ 80 lines)"]
     RD --> US["USER.md + USER.local.md<br/>the team; you"]
     RD --> HI["HISTORY.md<br/>read the last 3 entries"]
-    RD --> EN["ENVIRONMENT.md · WORKING.md · profile.json"]
+    RD --> EN["ENVIRONMENT.md · WORKING.md · profile.yaml"]
     WK -. "on demand" .-> DE["docs/decisions/<br/>one file each, read by search"]
     WK -. "on demand" .-> SP["docs/SPEC.md<br/>purpose, then by section"]
     WK -. "on demand" .-> TA["docs/tasks/ · docs/assumptions/"]
@@ -955,7 +979,7 @@ uvx --from "git+https://github.com/chaordic-io/discipline@v0.8.1#subdirectory=pl
 ```
 
 `discipline tasks built` and `discipline build commit` run the same gate (`gate` in
-`.claude/review/project.json`) before a task counts as built or anything is committed.
+`.claude/review/project.yaml`) before a task counts as built or anything is committed.
 
 **Gate speed.** A gate grows slower with the codebase, and a slow gate makes long unattended runs slow
 and tempts people to skip it. discipline keeps every commit behind the full gate and saves time around
@@ -968,7 +992,7 @@ again on the same code, so the commit reuses the verification's pass when the re
 Only passes are remembered; `--no-cache` on either command runs the gate anyway.
 
 While building, a project can run only the checks a change affects: `affectedGate` in
-`.claude/review/project.json` is a command from the stack's own tools (Go's test cache, `nx affected`,
+`.claude/review/project.yaml` is a command from the stack's own tools (Go's test cache, `nx affected`,
 `pytest --testmon` are examples) that gets the changed files in place of `{files}`, shell quoted, or on
 standard input when it has no `{files}`. `discipline gate --affected` runs it over the code files changed
 since the task's base (`--since <rev>` to choose; the records under `docs/`, `.agents/`, `.claude/review/`
@@ -1002,17 +1026,17 @@ for other files, the tests that name them. The gate's own definition and the ent
 runs through run the full gate. A change to one module checks in seconds instead of four minutes; what
 the map misses is caught by the full gate at the batch's commit:
 
-```json
-"affectedGate": "python3 .github/affected.py {files}"
+```yaml
+affectedGate: python3 .github/affected.py {files}
 ```
 
 A product with something to run (a web app, a service, a mobile or desktop app) can add a smoke
-command: `smoke` in `.claude/review/project.json`, a command that starts the product and checks it from
+command: `smoke` in `.claude/review/project.yaml`, a command that starts the product and checks it from
 outside (an HTTP health check after start-up, a browser script, a run of the CLI). Unset, nothing
 changes. Set, `discipline tasks built --strict` and `discipline build commit` run it after the gate
 passes, every time (a pass is never reused), and a failure refuses the task or the commit as the gate's
 does, with the end of its output; the commit's `Verified:` line names it. It gets 300 seconds unless it
-is written `{"command": "...", "timeout": <seconds>}`. It runs in a process group of its own, which is
+is written as a mapping with `command:` and `timeout: <seconds>`. It runs in a process group of its own, which is
 stopped when it ends or times out; what it starts outside that group (containers, daemons that detach
 into a session of their own) the command stops itself, for example with a `trap` that runs `docker
 compose down`. Lint and tests stay the gate; `discipline check` fails on a `smoke` of the wrong type.
@@ -1036,12 +1060,13 @@ trailers or without a `Verified:` line, over-budget handover files.
 | `discipline gate [--affected [--since REV]] [--no-cache] [--json]` | Run the project's gate, or with `--affected` only the checks the changed files affect (`affectedGate`); timed, logged and cached by scope. |
 | `discipline tasks new · list · plan · start · built · set` | Tasks from accepted proposals: create one; every task with its state (`--json` for a tracker); what can start next; mark one building, then built after its checks (records the units the review loop reviews next); block, drop or re-ready one. |
 | `discipline proposals list · accept · return` | The proposals with their status, who accepted each and when, whether and why one was returned, their task count and whether their structure is complete (`--json` too); record a person's acceptance (`accept <name> --by <person>`), refused unless it is a `proposal` whose Request, Purpose fit, Design and Build steps are filled; send an accepted proposal without tasks back to its author (`return <name> --reason <text> --question <text>`, each repeatable): `status: proposal`, `returned` and a "Returned" section with the reasons and the questions. Both print the commit to make and never commit. |
-| `discipline build plan · prepare · integrate · commit · approve · stamp · push · repair · reopen · cleanup · record` | The build loop's bookkeeping: what to build with the settings, each builder's brief (with the `builder` overlay) and when a batch closes (`--batch`); a builder's place (in place or a worktree) and guard; bringing a worktree's work back; committing through the gate with trailers and a `Verified:` line saying what ran; a person's approval of a task that changed a unit marked `"human": true` (`approve [--by <name>]`), which `commit` needs before it commits it with an `Approved-by:` trailer; printing that line for a person's own commit (`stamp`, running nothing); pushing the branch to its upstream when agents push (`commits.push`; never forced, never the default branch unless `commits.pushDefault`); confining one repair to a batch whose gate fails, and putting it back to building when it still fails; clearing what a dead run left; logging the run to `.claude/review/runs.jsonl`. |
+| `discipline build plan · prepare · integrate · commit · approve · stamp · push · repair · reopen · cleanup · record` | The build loop's bookkeeping: what to build with the settings, each builder's brief (with the `builder` overlay) and when a batch closes (`--batch`); a builder's place (in place or a worktree) and guard; bringing a worktree's work back; committing through the gate with trailers and a `Verified:` line saying what ran; a person's approval of a task that changed a unit marked `human: true` (`approve [--by <name>]`), which `commit` needs before it commits it with an `Approved-by:` trailer; printing that line for a person's own commit (`stamp`, running nothing); pushing the branch to its upstream when agents push (`commits.push`; never forced, never the default branch unless `commits.pushDefault`); confining one repair to a batch whose gate fails, and putting it back to building when it still fails; clearing what a dead run left; logging the run to `.claude/review/runs.jsonl`. |
 | `discipline prompt builder · repairer · batch-repairer · slicer · reviewer · skeptic · second-verifier · fixer · delta-reviewer` | The prompt each of the loops' agents gets, built by the CLI: from the repository (the task's brief with the `builder` overlay, the project's settings, the review run's plan with each unit's review context and its checks from before the change) and, for what only the loop has (a failed check's output, the findings to verify or fix), a JSON file (`--input FILE`). The workflows' agents run it first and follow what it prints, so whatever runs an agent gives it the same text; `--json` adds the text's SHA-256. |
-| `discipline assumptions [list] · add · settle` | The checklists in `docs/assumptions/`: what is open, answered, to discuss or unclear; add questions (built on, or `--blocking`; `--json` for several); settle an answer into its decision and, when it asks for a change, a task. |
+| `discipline assumptions [list] · add · settle` | The checklists in `docs/assumptions/`: what is open, answered, to discuss or unclear; add questions (built on, or `--blocking`; `--json` for several); settle an answer into its decision and, when it asks for a change, a task (`--owns`), or a proposal that builds it once accepted (`--via-proposal`). |
 | `discipline trace <proposal \| task \| assumption \| file>` | How and why something was built: the request, decisions, tasks, commits, review outcomes and answers (`--json` too). |
 | `discipline decisions new · list · confirm · search · index · check · migrate` | A new decision file (`--from` where it came from, `--supersedes` to replace one); the decisions in force, filtered by kind, who decided, area or spec section; people confirming a decision an agent recorded alone; search decisions, proposals, tasks and answered questions before asking or designing; the index; convert pre-0.5 decisions to front matter. |
 | `discipline review plan · show · context · checklist · specifics · diff · touched · record · mark · quota` | The review loop's bookkeeping (the workflow calls these): `checklist` adds the lens's overlay; with `--unit`, `checklist` and `specifics` (`.agents/review-context.md`) read the project's own from before that unit's change; `record` also logs the run, `quota` reads usage for the guard. |
+| `discipline review cover [FILE ...] [--unit ID] [--dry-run] [--json]` | Add files under the `roots` that no unit covers to a unit, appending their paths to its `include` in the units file in place, every other line kept; a file the rule can't place is left open with the command to place it. |
 | `discipline review requeue --lens L --reason R` | Make reviewed (unit, lens) pairs due again in full, e.g. after a checklist changed. |
 | `discipline review status · open · questions · answer` | Coverage per unit and lens; open findings; the review questions still open (each also listed in `docs/assumptions/`). |
 | `discipline review baseline --reason R` | Accept existing code without reviewing it; from then on only changes are reviewed. |

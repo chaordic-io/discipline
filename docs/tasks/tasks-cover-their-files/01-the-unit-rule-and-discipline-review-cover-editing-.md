@@ -1,13 +1,19 @@
 ---
 title: 'The unit rule and discipline review cover, editing units.yaml or units.json in place'
 proposal: docs/proposals/tasks-cover-their-files.md
-status: ready                # draft | ready | building | built | blocked | dropped
-owns: [plugins/discipline/src/discipline/review.py, plugins/discipline/tests/test_review.py, plugins/discipline/src/discipline/config.py, plugins/discipline/tests/test_config.py, plugins/discipline/src/discipline/cli.py] # the paths this task changes; nobody else edits them meanwhile
+status: built                # draft | ready | building | built | blocked | dropped
+owns: [plugins/discipline/src/discipline/review.py, plugins/discipline/tests/test_review.py, plugins/discipline/src/discipline/config.py, plugins/discipline/tests/test_config.py, plugins/discipline/src/discipline/cli.py, README.md] # the paths this task changes; nobody else edits them meanwhile
 depends-on: []               # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [6.1, 6.3]             # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_review.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-30T21:31:33.470Z'
+base: fe9b73a82d5983cf66998ef026e52b1fe9d6dccd
+built: '2026-12-30T22:28:24.222Z'
+built-tree: c53b993aedc8816c4edfd2f93ed2a2ee77e05a68
+units: [cli, method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief

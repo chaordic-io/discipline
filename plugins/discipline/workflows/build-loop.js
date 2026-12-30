@@ -66,7 +66,7 @@ export const meta = {
 //   live review run holds (`reviewing`) is left to that run; a stop in that round names it (`reviewHeld` in
 //   the result). With the review off (`review: false`) they are
 //   left as they are.
-// - Units that always need a person (`"human": true` in units.json, docs/proposals/gate-speed.md §3.8): a
+// - Units that always need a person (`human: true` in units.yaml, docs/proposals/gate-speed.md §3.8): a
 //   task whose recorded units include one (`approval` in `tasks built --json` and in the plan) is built,
 //   verified and reviewed as usual, but not committed: the loop logs that it waits for a person's approval
 //   (`discipline build approve <task>`) and goes on with the other tasks, never stopping for it; the tasks

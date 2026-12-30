@@ -12,7 +12,7 @@ illustrate, they don't recommend.
 Each criterion has an ID, so a decision in `docs/decisions/` can cite the ones a stack choice rests on
 ("Postgres for storage and the job queue: S2, S7 for E3").
 
-**S1. Fit the product, then the team.** Start from the project profile (`.agents/profile.json`):
+**S1. Fit the product, then the team.** Start from the project profile (`.agents/profile.yaml`):
 what kind of product it is, its interfaces, its languages, how much performance matters, what data it
 holds, whether it calls models. Among the options that fit, the one the team knows well beats a
 better-on-paper one it doesn't. A stack that fights the product shape (a request/response framework
@@ -64,7 +64,7 @@ checklist below is how to check it.
    this folder are illustrations and may be out of date.
 5. **Record the result** in `docs/decisions/`: each part, the choice, the criteria it rests on,
    the alternatives turned down and why, and any engineering principle the stack makes hard, with how
-   it is covered instead. Then fill the gate, `CLAUDE.md` and `.claude/review/project.json` from it.
+   it is covered instead. Then fill the gate, `CLAUDE.md` and `.claude/review/project.yaml` from it.
 
 ## Shapes by product kind
 
@@ -115,16 +115,16 @@ row in common ecosystems, not recommendations: check each against step 4 of "How
 | Recorded model responses (E10; ai) | go-vcr | Polly.js, nock recordings | vcrpy, pytest-recording | wiremock with saved fixtures | WireMock record and playback |
 | Eval runner (E10; ai) | promptfoo, Inspect, or the test runner with a project harness | promptfoo, or Vitest with a project harness | Inspect, Ragas (rag facets), DeepEval, or pytest with a project harness | promptfoo, or the test runner with a project harness | promptfoo, or JUnit with a project harness |
 
-The affected-checks row is optional and goes into `affectedGate` in `.claude/review/project.json`, a
+The affected-checks row is optional and goes into `affectedGate` in `.claude/review/project.yaml`, a
 command given the changed files as `{files}` or on standard input; builders and fixers run it through
 `discipline gate --affected`, and the full gate still runs before every commit. The plugin doesn't work
 out what is affected: the stack's tool does, and none of these sees every non-code input (configuration,
 test data, environment), which is why the full gate stays.
 
 A product with something to run (a web app, a service, a mobile or desktop app) can also have a smoke
-command, `smoke` in `.claude/review/project.json`: it starts the product and checks it from outside, and
+command, `smoke` in `.claude/review/project.yaml`: it starts the product and checks it from outside, and
 `discipline tasks built --strict` and `discipline build commit` run it after the gate passes (300 seconds
-unless `{"command": ..., "timeout": seconds}` says otherwise; its own process group is stopped when it
+unless `smoke` is a mapping with `command:` and `timeout: <seconds>`; its own process group is stopped when it
 ends, and what it starts outside that group, such as containers or daemons that detach, it must stop
 itself, for example with a `trap` that runs `docker compose down`). Examples, not recommendations: an HTTP health check after start-up (start the server in the
 background, wait for its port, `curl --fail` its health endpoint); a browser script (one Playwright

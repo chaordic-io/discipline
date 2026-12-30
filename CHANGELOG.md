@@ -49,6 +49,18 @@ adapters are later phases, each a proposal of its own.
   keeps limiting rework only), `retro --json` gains `escapedDays` beside `reworkDays`, and
   `discipline report` draws it, naming the window. The working guide and the `.agents/WORKING.md`
   template ask for the trailer on a fix committed by hand (docs/SPEC.md §6.1).
+- **Configs in YAML** (docs/proposals/configs-in-yaml.md, to ship in 0.9.0; docs/SPEC.md §5 "Config
+  files"). The files people edit are YAML: `.agents/profile.yaml`, `.claude/review/project.yaml` and
+  `.claude/review/units.yaml`, read by `yamlconf.py`, a strict subset of YAML 1.2 with no dependency
+  (block mappings and lists, one-line flow lists, `|` and `>` blocks, comments, core typing so `no` and
+  `on` stay strings; anchors, tags, merge keys and the like are refused with the line number), each
+  checked against a schema of its own that names the key and what to write. Every reader goes through
+  one loader (`config.py`). Commands that change a config (`discipline lenses apply`, `lenses new`,
+  `init`'s version stamp) edit the value in place and keep the person's comments and layout, or refuse
+  naming the line. `discipline config migrate [--dry-run]` converts the older JSON configs. Machine
+  state stays JSON or JSONL (the ledger, history, runs and trees logs, `run.json`, `task.json`, every
+  `--json` output). The skills, the agents' checklists, the workflows' comments, the prompts, the help
+  texts, the READMEs and the templates name the YAML files (names only: no prompt's behaviour changes).
 - **YAML templates and lens catalogue** (docs/proposals/configs-in-yaml.md §3.1, task configs-in-yaml/05).
   `discipline init` copies `.agents/profile.yaml`, `.claude/review/project.yaml` and `units.yaml`, each
   setting explained by a comment before its key, in place of the JSON templates; the version stamp is an
@@ -57,6 +69,10 @@ adapters are later phases, each a proposal of its own.
   `lenses.yaml` (the same value as `lenses.json` had; it still travels inside the wheel).
 - **The guides.** The retro guide reads the escaped defects and the per-step figures; the README says
   which harness runs the loops and what is harness-neutral already.
+- **`discipline assumptions settle --via-proposal NAME`** (docs/proposals/settle-via-proposal.md): a
+  changed answer whose change is a proposal of its own is settled with no task; its Settled line ends
+  `(via docs/proposals/<name>.md)`, and the proposal's acceptance approves the work. Refused for a
+  confirmed answer, with `--owns`, or when the proposal doesn't exist. Backward compatible: nothing to do.
 
 ### Migration
 
@@ -83,8 +99,18 @@ adapters are later phases, each a proposal of its own.
   changes to it. The input files are written under `.claude/build/prompts/`, git-ignored by the `.claude/build/`
   line `discipline init` has added to `.gitignore` since 0.6.0 (running it again adds the line where it
   is missing).
-- `/discipline:upgrade` applies the template merges above (step 3) and changes nothing else for this
-  release.
+- **Configs in YAML.** Run `discipline config migrate --dry-run`, read what it would write and delete,
+  then `discipline config migrate`: it writes `.agents/profile.yaml`, `.claude/review/project.yaml` and
+  `.claude/review/units.yaml` from their JSON files, checks each loads to the same value, then deletes
+  the JSON file and names it (git keeps a committed one; commit uncommitted changes first). `_comment`
+  keys become comments, with the template's comment before each key. Nothing breaks meanwhile: until
+  1.0 a JSON config is still read while its YAML file is missing, and `discipline check` warns that it
+  is the old format. Both formats present for one config is an error (two sources of truth): delete the
+  one you don't want. A project's own copy of a workflow keeps working: the workflows get the settings
+  from the CLI (`discipline review plan`, `discipline build plan`), never from the files. Since the
+  checks compare configs by value, the migration alone makes no unit stale.
+- `/discipline:upgrade` applies the template merges above (step 3) and the configs' migration (step 4),
+  and changes nothing else for this release.
 
 ## 0.8.1 (2026-12-17)
 

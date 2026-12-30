@@ -41,7 +41,7 @@ the rules, the validation (with error codes), the API endpoints, the edge cases,
 them. Mark country- or customer-specific behaviour as configuration or a module, never a branch.
 Write each rule so that a reviewer can check the code against it: the condition, the result, the
 boundaries, and a worked example with numbers where there is arithmetic. When `specRules` is on in
-.agents/profile.json, start each rule with its ID in bold (R-<section>.<number>, e.g. the second rule
+.agents/profile.yaml, start each rule with its ID in bold (R-<section>.<number>, e.g. the second rule
 of 3.2 gets the ID R- followed by 3.2.2), never reuse an ID, and name the ID in every test that pins
 the rule; the gate fails on a rule no test names. -->
 
@@ -52,6 +52,19 @@ the rule; the gate fails on a rule no test names. -->
 ## 5. Conventions
 
 <!-- UI patterns, formats, localisation, error shapes. -->
+
+**Config files** (docs/proposals/configs-in-yaml.md; decision
+docs/decisions/2026-12-30-configs-people-edit-are-yaml-read-by-our-own-strict-subset-p.md). The files
+people edit are YAML: the profile `.agents/profile.yaml`, the project's settings
+`.claude/review/project.yaml` and the review units `.claude/review/units.yaml` (project-owned lenses and
+the pipelines are to be YAML from the start), and the plugin's lens catalogue `lenses.yaml` (§6.7). What
+machines write stays JSON or JSONL: the ledger, history, runs and trees logs and the gate cache
+(`.claude/review/*.jsonl`), the run state `.claude/review/run.json`, a task's `task.json`, every
+`--json` output, and the files whose format Claude Code fixes (`plugin.json`, `settings.json`). The
+paragraphs below are the whole of it: the YAML subset and its typing, writing a new file and editing one
+in place; the loader with its schema per file, the older JSON files read until 1.0 with a `discipline
+check` warning, and both formats present an error; what `discipline init` copies; and `discipline config
+migrate`. Comments are welcome anywhere in these files: the CLI's edits keep them.
 
 **The config format (YAML subset).** The config files people edit are YAML, read and written by
 `yamlconf.py` (standard library only; docs/proposals/configs-in-yaml.md §3.2, §3.4, Q2 (a)). Every
@@ -242,7 +255,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   the pass reused, "" when the gate ran).
 - **The affected gate** (docs/proposals/gate-speed.md §3.3; decision
   docs/decisions/2026-12-14-the-affected-gate-gets-code-files-only-deletions-run-the-ful.md): `affectedGate` in
-  `.claude/review/project.json` is an optional command that runs only the checks the changed files
+  `.claude/review/project.yaml` is an optional command that runs only the checks the changed files
   affect, from the stack's own tools; the plugin never works out what is affected. It gets the changed
   files in place of `{files}` (space separated, each shell quoted; standard input closed) or, without
   `{files}`, on standard input, one per line. Backticks around it are dropped, and a value starting
@@ -270,7 +283,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
 - **Batches** (docs/proposals/gate-speed.md §3.4; decision
   docs/decisions/2026-12-14-one-commit-per-batch-every-commit-passes-the-full-gate.md, and how a batch
   closes: docs/decisions/2026-12-14-a-batch-is-closed-by-the-plan-and-by-the-loop-a-batch-whose-.md): `build.batch` in
-  `.claude/review/project.json`, `{"tasks": N, "lines": M}`, is how much the build loop builds before it
+  `.claude/review/project.yaml`, with `tasks: N` and `lines: M`, is how much the build loop builds before it
   reviews and commits: N tasks (default 1, today's behaviour) and, when set, M changed lines of code
   (`git diff --numstat` from each task's base to the tree it was verified at, added plus deleted, the
   records left out as from the gate's code tree). A value that isn't a positive whole number is the
@@ -311,7 +324,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   docs/assumptions/gate-speed.md, review finding review-loop#3). A batch repair's assumptions name the
   task they belong to and are listed under its proposal (the batch's first task when they name none).
 - **Who pushes** (docs/proposals/gate-speed.md §3.6; decision
-  docs/decisions/2026-12-14-build-push-names-the-remote-and-upstream-branch-explicitly-r.md): `commits.push` in `.claude/review/project.json`
+  docs/decisions/2026-12-14-build-push-names-the-remote-and-upstream-branch-explicitly-r.md): `commits.push` in `.claude/review/project.yaml`
   is `user` (also when absent) or `agent`; `commits.pushDefault` is false unless set to `true`.
   `discipline check` fails when `commits.by` or `commits.push` disagrees with the policy
   `.agents/WORKING.md` "Git" states (the bold name of a bullet in that section, outside HTML comments):
@@ -350,7 +363,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   units a live review run holds (`reviewing`) is left to that run for the round, and the loop builds on;
   when the loop stops in a round that held any, the result names them in `reviewHeld` and the stop says
   which review run each awaits (confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md#a47).
-- **New files and units.json** (docs/proposals/gate-speed.md §3.7): `discipline tasks built --strict`
+- **New files and units.yaml** (docs/proposals/gate-speed.md §3.7): `discipline tasks built --strict`
   accepts a change to the units (`.claude/review/units.yaml`, or the older `units.json`; compared by
   value whichever file the base and the working tree have, §5; a task that owns one of the two names owns
   the other) outside the task's paths when it only adds paths
@@ -361,7 +374,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   task didn't add) still needs the task to own the file, and the refusal says which change it was. A
   task that owns it may change it as before. Conventions built (confirmed by the maintainer 2026-12-14;
   docs/assumptions/gate-speed.md, task gate-speed/09): a new unit may set only `id`, `include` and
-  `lenses` (no `exclude` or `context`), and its `lenses` must be every lens units.json lists; an added
+  `lenses` (no `exclude` or `context`), and its `lenses` must be every lens units.yaml lists; an added
   path may not move a new file out of the unit that covered it at the task's base; a path matching none of the task's new files, and a rewrite
   that adds no path, are refused; the allowance applies to verifying a task, not to `build integrate`'s
   check of what changed meanwhile.
@@ -415,7 +428,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   and the `.agents/WORKING.md` template tell people and agents to add it to a fix they commit by hand.
 - **The smoke command** (docs/proposals/gate-speed.md §3.8, build step 12; decision
   docs/decisions/2026-12-14-the-smoke-command-runs-in-its-own-process-group-is-never-reu.md): `smoke` in
-  `.claude/review/project.json` is an optional command that starts the product and checks it from
+  `.claude/review/project.yaml` is an optional command that starts the product and checks it from
   outside (an HTTP health check after start-up, a browser script, a run of the CLI), for products with
   something to run; lint and tests stay the gate. Unset (absent, `null`, `""`, or a template
   placeholder starting with `<`), nothing changes. It is a command (a string; backticks around it
@@ -452,7 +465,7 @@ it points at, and has a `status`: `none` (no data, with a note saying what is mi
 data points than its minimum: its ratios are null) or `ok`. Trends are ISO weeks with no gaps.
 `--since` keeps what happened on or after that day (UTC); coverage is always as of now. Rework counts
 lines a commit without a `Task:` trailer changed or deleted that a task's commit wrote at most
-`retro.reworkDays` days before (`.claude/review/project.json`, default 14). Conventions built
+`retro.reworkDays` days before (`.claude/review/project.yaml`, default 14). Conventions built
 (confirmed by the maintainer 2026-12-14; docs/assumptions/feedback-loop.md#a11; docs/assumptions/feedback-loop.md#a12; docs/assumptions/feedback-loop.md#a13; docs/assumptions/feedback-loop.md#a14; docs/assumptions/feedback-loop.md#a15; docs/assumptions/feedback-loop.md#a16; docs/assumptions/feedback-loop.md#a17):
 rework leaves out files under
 `docs/`, `.agents/` and `.claude/review/`, where people answer and record rather than rework; a
@@ -506,7 +519,7 @@ One signal counts the defects that got past review (docs/proposals/harness-indep
 build step 4):
 - **`escaped`, escaped defects:** two kinds of event, each naming the fix, what it escaped from, the
   lens where known and the days between, within the escaped-defect window, `retro.escapedDays`, 90 days
-  by default (`.claude/review/project.json`; a whole number of days of at least 1, else 90; decision
+  by default (`.claude/review/project.yaml`; a whole number of days of at least 1, else 90; decision
   docs/decisions/2026-12-30-escaped-defects-have-their-own-window-retro-escapeddays-90-d.md). It is apart
   from the rework window: `retro.reworkDays` limits rework only. `discipline retro --json` reports it as
   `escapedDays` beside `reworkDays`, and `discipline report` names it on the escaped-defect chart.
@@ -691,18 +704,18 @@ it; a change to them applies from the next change.
   through these commands.
 - **Telling reviewers:** `discipline review context <unit>` (§6.2) adds "This change edits the checks
   themselves: <files>" when a check of that unit differs between its base and the working tree (its own
-  entry in units.json, not paths only added; the profile's lens settings; the checklists and overlays of
+  entry in units.yaml, not paths only added; the profile's lens settings; the checklists and overlays of
   its lenses; the review context; the gate commands); `--json` gives them as `checksEdited`. The review
   loop's prompts carry it, and tell reviewers that a check made weaker, or bent to let the change pass,
   is a finding.
 
 Conventions built (confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md, task
-gate-speed/10): `build commit` keeps the working tree's gate; units.json, the profile or project.json
+gate-speed/10): `build commit` keeps the working tree's gate; units.yaml, the profile or project.yaml
 absent or unreadable at the base means the working tree's (there was nothing earlier to judge by), and a
 `gate` absent at the base (or still the template's placeholder) means the working tree's, while an
 `affectedGate` or `smoke` absent there is absent; overlays, the review context and project checklists
 absent at the base add nothing (a project checklist the base's profile names but lacks is an error); a
-unit absent at the base keeps those of its lenses that units.json there lists.
+unit absent at the base keeps those of its lenses that units.yaml there lists.
 
 ### 6.4 Units that always need a person
 
@@ -711,7 +724,7 @@ Some areas get a person's look before an agent commits a change to them (docs/pr
 docs/decisions/2026-12-14-a-commit-sets-aside-the-work-of-tasks-waiting-for-a-person-a.md;
 `plugins/discipline/src/discipline/tasks.py`, `build.py`).
 
-- **The mark:** a unit in `.claude/review/units.json` may set `"human": true` (default false; anything
+- **The mark:** a unit in `.claude/review/units.yaml` may set `human: true` (default false; anything
   other than true or false fails `discipline check`). The project chooses its units; bootstrap suggests
   them where the product has billing, user data, security, logging in or credentials. A mark in the
   task's base counts too (§6.3), so a task can't take the mark off its own change.
@@ -831,6 +844,24 @@ writes its tasks and builds them.
   template's two lines to their `docs/proposals/TEMPLATE.md`. The new skill `tasks` is a reserved lens
   name (§6.1, overlays): a custom lens called `tasks` fails `discipline check` until renamed
   as `CHANGELOG.md` (0.8.0) says; `/discipline:upgrade` walks through both.
+- **A changed answer settled through a proposal** (docs/proposals/settle-via-proposal.md §3, chosen by
+  the maintainer on 2026-12-30; `plugins/discipline/src/discipline/assumptions.py` `settle`): when a
+  changed answer asks for a change too large for one task, it is written as a proposal
+  (`docs/proposals/<name>.md`, `status: proposal`, citing the answer) and settled with `discipline
+  assumptions settle <ref> --decision <file> --via-proposal <name>` (a name or a path). Before anything
+  is written it refuses a confirmed answer (nothing to change), `--owns` (argparse makes the two
+  mutually exclusive; the function refuses `owns` too) and a missing `docs/proposals/<name>.md`, each
+  leaving the checklist and `docs/tasks/` unchanged. It also refuses, the same way, while a blocking
+  item holds back a task still `draft` or `ready`, which the settle would free to be built from a brief
+  without the answer: the message gives the `discipline tasks set <id> blocked --reason "superseded by
+  docs/proposals/<name>.md (<ref>)"` that sets it aside first (or `dropped`), or the settle without
+  `--via-proposal` that appends the answer to its brief (assumed 2026-12-30, not confirmed;
+  docs/assumptions/settle-via-proposal.md#a3, #a4). Otherwise no task is made and none is appended to
+  (not even the one a blocking question held back, set aside by then), the decision's `from` is set as for any settle, and
+  the Settled entry keeps ` (changed from what was built)` and ends with ` (via
+  docs/proposals/<name>.md)` after the decision (and after `(task …)` when the item named one), so the
+  retro still counts it as changed. The settle approves nothing: the proposal's acceptance (above)
+  approves building it. The answers skill says when to use it.
 
 ### 6.6 The loops' prompts come from the CLI
 

@@ -5,7 +5,7 @@ date: 2026-12-30
 accepted-by: [maintainer]    # who accepted it (names or roles); set by `discipline proposals accept`
 accepted: 2026-12-30         # the date it was accepted
 area: [method]
-decisions: []                # the docs/decisions/ files this proposal led to
+decisions: [docs/decisions/2026-12-30-configs-people-edit-are-yaml-read-by-our-own-strict-subset-p.md] # the docs/decisions/ files this proposal led to
 ---
 
 > Points marked *(convention)* are settled here without asking. The

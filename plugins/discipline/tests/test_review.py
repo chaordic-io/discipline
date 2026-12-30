@@ -1540,5 +1540,350 @@ class WorkflowBookkeepingTest(unittest.TestCase):
         self.assertEqual((q1["status"], q1["type"], q1["confirmed"]), ("open", "question", True))
 
 
+
+# ---------------------------------------------------------------- covering new files (`review cover`)
+
+COVER_YAML = """\
+# The review units. A person's comments and layout: `review cover` keeps every byte of them.
+lenses: [tests]
+globalExclude:
+  - '**/*.png'
+roots:
+  - src/
+  - README.md
+
+units:
+  - id: core      # the core
+    include:
+      - src/core/**
+      - "src/shared/one.py"   # quoted on purpose
+      # the shared helpers core owns
+      - src/shared/two.py
+    exclude:
+      - src/core/vendor/**
+    lenses: [tests]
+  - id: web
+    include: [src/web/**, src/shared/three.py]
+    lenses:
+      - tests
+"""
+
+COVER_JSON = """{
+  "_comment": "the review units",
+  "lenses": {"tests": "t.md"},
+  "globalExclude": ["**/*.png"],
+  "roots": ["src/", "README.md"],
+  "units": [
+    {"id": "core", "include": [
+        "src/core/**",
+        "src/shared/one.py",
+        "src/shared/two.py"
+      ], "exclude": ["src/core/vendor/**"], "lenses": ["tests"]},
+    {"id": "web", "include": ["src/web/**", "src/shared/three.py"], "lenses": ["tests"]}
+  ]
+}
+"""
+
+COVER_FILES = ["src/core/a.py", "src/core/b.py", "src/shared/one.py", "src/shared/two.py", "src/shared/three.py",
+               "src/web/w.py", "src/web/x.py", "docs/notes.md"]
+
+
+class CoverCase(unittest.TestCase):
+    """A real temporary git repository with the units of COVER_YAML (or COVER_JSON) and COVER_FILES
+    committed (`self.base`, the commit), the units read from its file as the command reads them."""
+
+    UNITS_TEXT, UNITS_REL, FILES = COVER_YAML, ".claude/review/units.yaml", COVER_FILES
+
+    def setUp(self):
+        import tempfile
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.patches = [mock.patch.object(review, "ROOT", self.root), mock.patch.object(review, "_UNITS", []),
+                        mock.patch.dict(os.environ, clean_env(), clear=True)]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.git("init", "-q", "-b", "main")
+        self.write(self.UNITS_REL, self.UNITS_TEXT)
+        for f in self.FILES:
+            self.write(f, f"# {f}\n")
+        self.base = self.commit()
+
+    def git(self, *args: str) -> str:
+        return review._git(*args, env=review._SNAPSHOT_ID).decode()
+
+    def write(self, rel: str, text: str) -> None:
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode())
+
+    def commit(self) -> str:
+        self.git("add", "-A")
+        self.git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "c")
+        return self.git("rev-parse", "HEAD").strip()
+
+    def units_text(self) -> str:
+        return (self.root / self.UNITS_REL).read_bytes().decode()
+
+    def include(self, uid: str) -> list[str]:
+        from discipline import config  # noqa: PLC0415
+        units = config.load("units", self.root, validate=False)["units"]
+        return next(u["include"] for u in units if u["id"] == uid)
+
+    def cli(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([str(PLUGIN / "bin" / "discipline"), "review", "cover", *args], cwd=self.root,
+                              capture_output=True, text=True, env=clean_env())
+
+
+class CoverRuleTest(CoverCase):
+    """docs/proposals/tasks-cover-their-files.md §3.1, §3.2 over a table of layouts."""
+
+    def test_the_rule_over_layouts(self):
+        new = {
+            # (new file): (unit, candidates, the words the reason has)
+            "src/shared/four.py": ("core", [], "2 of 3 covered files in src/shared/ are in core"),  # a majority
+            "src/top.py": (None, [], "no file in src/ or its parents up to src/ is in a unit"),
+        }
+        self.write("src/tied/a1.py", "")
+        self.write("src/tied/b1.py", "")
+        self.write("src/plain/sub/q.py", "")
+        self.write(self.UNITS_REL, self.UNITS_TEXT.replace("      - src/shared/two.py\n",
+                                                           "      - src/shared/two.py\n      - src/tied/a1.py\n")
+                   .replace("src/shared/three.py]", "src/shared/three.py, src/tied/b1.py, src/plain/p.py]"))
+        self.write("src/plain/p.py", "")
+        new.update({
+            "src/tied/c1.py": (None, ["core", "web"], "a tie in src/tied/: 1 of 2 covered files each in core and web"),
+            "src/plain/sub/q.py": ("web", [], "1 of 1 covered files in src/plain/ are in web"),  # an empty folder defers
+        })
+        for f in new:
+            self.write(f, "")
+        by_folder = review.covered_by_folder(review.repo_files())
+        for f, (uid, candidates, words) in new.items():
+            with self.subTest(f):
+                got = review.choose_unit(f, by_folder)
+                self.assertEqual((got["unit"], got["candidates"]), (uid, candidates))
+                self.assertIn(words, got["reason"])
+        self.assertEqual(review.choose_unit("docs/notes.md")["reason"], "it is outside the roots")
+
+    def test_the_root_folder_of_a_path(self):
+        cases = {"src/a/b.py": "src", "README.md": "", "docs/x.md": None}
+        for path, folder in cases.items():
+            with self.subTest(path):
+                self.assertEqual(review.root_folder(path), folder)
+        with mock.patch.object(review, "UNITS", {"roots": ["src/", "src/lib/**", "app/*.py"], "units": []}, create=True):
+            self.assertEqual(review.root_folder("src/lib/x/y.py"), "src/lib")
+            self.assertEqual(review.root_folder("app/main.py"), "app")
+
+    def test_a_new_folder_is_added_once_as_a_glob(self):
+        self.write("src/shared/cases/one.yaml", "")
+        self.write("src/shared/cases/deeper/two.yaml", "")
+        result = review.cover()
+        self.assertEqual([(r["file"], r["unit"], r["path"]) for r in result["added"]],
+                         [("src/shared/cases/deeper/two.yaml", "core", "src/shared/cases/**"),
+                          ("src/shared/cases/one.yaml", "core", "src/shared/cases/**")])
+        self.assertEqual(self.include("core")[-1:], ["src/shared/cases/**"])
+        self.assertEqual(review.uncovered(review.repo_files()), [])
+
+    def test_a_file_beside_others_gets_its_exact_path_never_a_glob(self):
+        # src/shared/ holds covered files: `src/shared/**` would match them too.
+        self.write("src/shared/new.py", "")
+        result = review.cover()
+        self.assertEqual([r["path"] for r in result["added"]], ["src/shared/new.py"])
+
+    def test_refusals_write_nothing(self):
+        self.write("src/shared/new.py", "")
+        self.write("src/logo.png", "")
+        self.write("docs/more.md", "")
+        before = self.units_text()
+        cases = {"src/core/a.py": "it is already in unit 'core'", "src/logo.png": "the global exclude",
+                 "docs/more.md": "it is outside the roots", "src/missing.py": "no such file"}
+        for f, words in cases.items():
+            with self.subTest(f):
+                result = review.cover([f, "src/shared/new.py"])
+                self.assertEqual(result["added"], [])
+                self.assertEqual([r["file"] for r in result["refused"]], [f])
+                self.assertIn(words, result["refused"][0]["reason"])
+        result = review.cover(["src/shared/new.py"], unit="nope")
+        self.assertIn("unknown unit 'nope' (the units: core, web)", result["refused"][0]["reason"])
+        self.assertEqual(self.units_text(), before)
+
+    def test_an_absolute_path_is_taken_as_its_repository_path_and_one_outside_is_refused(self):
+        # Review finding review-loop#3: cover()'s absolute-path branches and the "git ignores it" refusal.
+        import tempfile  # noqa: PLC0415
+        self.write("src/shared/new.py", "")
+        relative = review.cover(["src/shared/new.py"], dry_run=True)
+        absolute = review.cover([str(self.root / "src/shared/new.py")], dry_run=True)
+        self.assertEqual(absolute["refused"], [])
+        self.assertEqual(absolute["added"], relative["added"])
+        self.assertEqual([a["file"] for a in absolute["added"]], ["src/shared/new.py"])
+        before = self.units_text()
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside, True)
+        (outside / "x.py").write_text("")
+        result = review.cover([str(outside / "x.py"), "src/shared/new.py"])
+        self.assertEqual(result["added"], [])
+        self.assertEqual(result["refused"], [{"file": str(outside / "x.py"), "reason": "it is outside the repository"}])
+        self.assertEqual(self.units_text(), before)
+
+    def test_a_file_git_ignores_is_refused(self):
+        self.write("src/.gitignore", "ignored.py\n")
+        self.write("src/ignored.py", "")
+        self.write("src/shared/new.py", "")
+        before = self.units_text()
+        result = review.cover(["src/ignored.py", "src/shared/new.py"])
+        self.assertEqual(result["added"], [])
+        self.assertEqual(result["refused"], [{"file": "src/ignored.py", "reason": "git ignores it"}])
+        self.assertEqual(self.units_text(), before)
+
+    def test_a_unit_whose_exclude_takes_the_file_back_leaves_it_open(self):
+        self.write(self.UNITS_REL, self.UNITS_TEXT.replace("src/core/vendor/**", "src/shared/four.py"))
+        self.write("src/shared/four.py", "")
+        result = review.cover()
+        self.assertEqual(result["added"], [])
+        self.assertIn("its exclude leaves it out", result["open"][0]["reason"])
+
+
+class CoverCommandTest(CoverCase):
+    """`discipline review cover` (§3.3) on units.yaml, editing it in place."""
+
+    def test_exactly_the_paths_are_appended_and_every_other_byte_kept(self):
+        self.write("src/shared/four.py", "")
+        self.write("src/web/forms/f.py", "")  # covered by src/web/** already
+        self.write("src/tied/a1.py", "")
+        out = self.cli("--dry-run")
+        self.assertEqual(out.returncode, 1, out.stderr)
+        self.assertEqual(self.units_text(), COVER_YAML, "--dry-run writes nothing")
+        self.assertIn("src/shared/four.py: src/shared/four.py would be added to core (2 of 3 covered files in "
+                      "src/shared/ are in core)", out.stdout)
+        out = self.cli()
+        self.assertEqual(out.returncode, 1, out.stdout)
+        self.assertIn("src/tied/a1.py: no unit chosen (no file in src/tied/ or its parents up to src/ is in a "
+                      "unit); choose one: discipline review cover src/tied/a1.py --unit <id>", out.stdout)
+        self.assertEqual(self.units_text(), COVER_YAML.replace(
+            "      - src/shared/two.py\n", "      - src/shared/two.py\n      - src/shared/four.py\n"))
+        out = self.cli("src/tied/a1.py", "--unit", "web")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("src/tied/a1.py: src/tied/** added to web (--unit)", out.stdout)
+        self.assertIn("include: [src/web/**, src/shared/three.py, src/tied/**]\n", self.units_text())
+        kept = self.units_text()
+        out = self.cli()
+        self.assertEqual((out.returncode, out.stdout), (0, "every file under the roots is in a unit\n"))
+        self.assertEqual(self.units_text(), kept, "a second run changes nothing")
+
+    def test_unit_overrides_the_rule_and_refusals_exit_2(self):
+        self.write("src/shared/four.py", "")
+        out = self.cli("src/shared/four.py", "--unit", "web", "--json")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        import json
+        self.assertEqual(json.loads(out.stdout)["added"], [{"file": "src/shared/four.py", "unit": "web",
+                                                            "path": "src/shared/four.py", "reason": "--unit"}])
+        kept = self.units_text()
+        out = self.cli("src/shared/four.py", "--unit", "web")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("src/shared/four.py: refused: it is already in unit 'web'", out.stderr)
+        self.assertIn("nothing written to .claude/review/units.yaml", out.stderr)
+        out = self.cli("--unit", "nope")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("refused: unknown unit 'nope'", out.stderr)
+        self.assertEqual(self.units_text(), kept)
+
+    def test_a_tie_names_both_candidates(self):
+        self.write(self.UNITS_REL, COVER_YAML.replace("src/shared/three.py]", "src/shared/three.py, src/shared/3b.py]"))
+        self.write("src/shared/3b.py", "")
+        self.write("src/shared/four.py", "")
+        out = self.cli()
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("a tie in src/shared/: 2 of 4 covered files each in core and web", out.stdout)
+        self.assertIn("discipline review cover src/shared/four.py --unit <core|web>", out.stdout)
+
+    def test_discipline_check_fails_before_and_passes_after(self):
+        from test_team import Repo  # noqa: PLC0415
+        r = Repo()
+        self.addCleanup(shutil.rmtree, r.root, True)
+        units = r.read_config("units")
+        units["units"][0]["include"] = ["src/a.py", "src/b.py"]
+        r.write_config("units", units)
+        r.commit("explicit paths")
+        r.write("src/c.py", "c = 1\n")
+        before = r.run("check")
+        self.assertNotEqual(before.returncode, 0)
+        self.assertIn("files under the roots that no unit covers (add them to a unit): src/c.py", before.stdout)
+        out = r.run("review", "cover")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("src/c.py: src/c.py added to core (2 of 2 covered files in src/ are in core)", out.stdout)
+        after = r.run("check")
+        self.assertEqual(after.returncode, 0, after.stdout + after.stderr)
+
+
+class CoverJsonTest(CoverCase):
+    """The same on the older units.json, edited in place."""
+
+    UNITS_TEXT, UNITS_REL = COVER_JSON, ".claude/review/units.json"
+
+    def test_exactly_the_paths_are_appended_and_every_other_byte_kept(self):
+        self.write("src/shared/four.py", "")
+        self.write("src/tied/a1.py", "")
+        out = self.cli()
+        self.assertEqual(out.returncode, 1, out.stderr)
+        self.assertEqual(self.units_text(), COVER_JSON.replace('"src/shared/two.py"\n',
+                                                               '"src/shared/two.py",\n        "src/shared/four.py"\n'))
+        out = self.cli("src/tied/a1.py", "--unit", "web")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('"include": ["src/web/**", "src/shared/three.py", "src/tied/**"]', self.units_text())
+        kept = self.units_text()
+        self.assertEqual(self.cli().returncode, 0)
+        self.assertEqual(self.units_text(), kept, "a second run changes nothing")
+
+
+class CoverConfigsInYamlShapeTest(CoverCase):
+    """The regression: configs-in-yaml/01 added a module beside others, its test module and a new folder of
+    test cases, none in a unit, and the build loop stopped for a person (2026-12-30). §3.1's examples: the
+    unit with most modules in the folder takes each, and the new folder goes in as `<folder>/**`; the
+    change passes `tasks.units_change_refusal` for a task that doesn't own the units."""
+
+    UNITS_REL = ".claude/review/units.yaml"
+    UNITS_TEXT = """\
+lenses: [tests]
+globalExclude: []
+roots:
+  - plugins/discipline/
+units:
+  - id: review-loop
+    include:
+      - plugins/discipline/src/discipline/review.py
+      - plugins/discipline/tests/test_review.py
+    lenses: [tests]
+  - id: records
+    include:
+      - plugins/discipline/src/discipline/frontmatter.py
+      - plugins/discipline/src/discipline/tasks.py
+      - plugins/discipline/tests/test_frontmatter.py
+      - plugins/discipline/tests/test_tasks.py
+    lenses: [tests]
+"""
+
+    FILES = [f"plugins/discipline/{f}" for f in ("src/discipline/review.py", "src/discipline/frontmatter.py",
+                                                 "src/discipline/tasks.py", "tests/test_review.py",
+                                                 "tests/test_frontmatter.py", "tests/test_tasks.py")]
+
+    def test_the_new_module_its_tests_and_its_cases_go_to_records(self):
+        from discipline import tasks  # noqa: PLC0415
+        added = ["plugins/discipline/src/discipline/yamlconf.py", "plugins/discipline/tests/test_yamlconf.py",
+                 "plugins/discipline/tests/yaml_cases/case.yaml", "plugins/discipline/tests/yaml_cases/bad/tab.yaml"]
+        for f in added:
+            self.write(f, "")
+        self.assertNotEqual(review.uncovered(review.repo_files()), [])
+        result = review.cover(added)
+        self.assertEqual((result["open"], result["refused"]), ([], []))
+        self.assertEqual({r["unit"] for r in result["added"]}, {"records"})
+        self.assertIn("2 of 3 covered files in plugins/discipline/src/discipline/ are in records",
+                      result["added"][0]["reason"])
+        self.assertEqual(self.include("records")[4:], ["plugins/discipline/src/discipline/yamlconf.py",
+                                                       "plugins/discipline/tests/test_yamlconf.py",
+                                                       "plugins/discipline/tests/yaml_cases/**"])
+        self.assertEqual(review.uncovered(review.repo_files()), [])
+        self.assertEqual(tasks.units_change_refusal(self.base, [*added, self.UNITS_REL]), "")
+
+
 if __name__ == "__main__":
     unittest.main()

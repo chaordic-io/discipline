@@ -18,7 +18,7 @@ Look for:
 6. Frontend: components with logic but no tests; parsing or formatting without property tests; user journeys changed without the browser suite being updated.
 7. Regression tests that would pass without the fix they belong to.
 8. **Tests written to pass** rather than to check: the expected value computed by the code under test, or by a copy of its logic inside the test; the unit under test mocked, or only a mock's call asserted; assertions that may never run (inside a conditional, in a loop over a possibly empty collection, after a broad try/except that swallows the failure); inputs chosen around the hard case (rounding tests that avoid .5, boundaries stopped one short); and, in a diff, a test weakened in the same change as the code it tests (an expected value edited, a tolerance widened, an exact comparison loosened, a test skipped or deleted) with no spec change or decision behind it. Name the test and how it could pass while the code is wrong; whether a changed expected value is the *right* one is the behaviour lens's job.
-9. Tests of spec rules that don't name the rule's ID, when the spec uses rule IDs (`specRules` in `.agents/profile.json`). Whether the expected values match the spec is the behaviour lens's job.
+9. Tests of spec rules that don't name the rule's ID, when the spec uses rule IDs (`specRules` in `.agents/profile.yaml`). Whether the expected values match the spec is the behaviour lens's job.
 
 Report only concrete, actionable gaps, each with the file, the line of the untested code, which behaviour is untested, and a sketch of the missing test. Severity: high (a business rule or security behaviour is untested), medium (an error path is untested), low (nice to have).
 

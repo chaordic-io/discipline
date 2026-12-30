@@ -22,12 +22,12 @@ this project.
   defects that got past review.
 
 <!-- ADAPT: the granularity the user chose in bootstrap batch 3, with the date; keep `commits` in
-.claude/review/project.json the same (the tools read it there):
+.claude/review/project.yaml the same (the tools read it there):
 - **Commit granularity: per task** (since <YYYY-MM-DD>): one commit per task, on the working branch.
 - **Commit granularity: per proposal** (since <YYYY-MM-DD>): a branch per proposal
   (`git switch -c proposal/<name>`), a commit per task on it, squash-merged into the default branch when
   the proposal is built, the merge message keeping every task's trailers. -->
-- **A batch is one commit.** When agents commit (`commits.by: agent` in `.claude/review/project.json`)
+- **A batch is one commit.** When agents commit (`commits.by: agent` in `.claude/review/project.yaml`)
   and the build loop builds tasks in batches (`build.batch` there, with an `affectedGate`), it commits
   each batch as one commit carrying every task's trailers, after one review and one full gate, in place
   of one commit per task. Under "The user commits" the loop commits nothing: the batch is left
@@ -44,7 +44,7 @@ this project.
   session that delegated commits their work after checking it. Agents never push.
 - **Agents commit and push**, as above, and push the branch after each commit (never force-push, never
   push to the default branch unless the user said so). The build loop does it with `discipline build
-  push` when `commits.push` in `.claude/review/project.json` is `agent` (`commits.pushDefault: true`
+  push` when `commits.push` in `.claude/review/project.yaml` is `agent` (`commits.pushDefault: true`
   when the user said agents may push the default branch; without it, pushes work only on another
   branch, and the build loop stops after its first commit on the default branch).
   <!-- ADAPT: with this policy, say whether agents may push the default branch (bootstrap batch 3

@@ -216,7 +216,7 @@ def slice_prompt(s: dict) -> str:
 
 RP = "discipline review"
 
-# Generic defaults. Each project overrides them in .claude/review/project.json, which `discipline review plan`
+# Generic defaults. Each project overrides them in .claude/review/project.yaml, which `discipline review plan`
 # saves with the run (run.json `project`).
 PROJECT_DEFAULTS = {
     "name": "project",
@@ -265,7 +265,7 @@ class ReviewRun:
         self.changed: set[str] = set()
         self.full: set[str] = set()
         self.edits: dict[str, list] = {}
-        # Files a unit took in since its last review (units.json widened): existing code, not a change.
+        # Files a unit took in since its last review (units.yaml widened): existing code, not a change.
         self.taken: dict[str, list[str]] = {}
         # Those of them also edited since that review: a change like any other (docs/SPEC.md §6.2).
         self.taken_edited: dict[str, list[str]] = {}
@@ -325,10 +325,10 @@ class ReviewRun:
         return f"\nWhy this changed (`{RP} context <unit>`):\n{text}\n\n"
 
     def taken_in(self, u: str) -> str:
-        """The files unit `u` took in since its last review (its paths in units.json widened), or ""."""
+        """The files unit `u` took in since its last review (its paths in units.yaml widened), or ""."""
         if u not in self.taken:
             return ""
-        text = (f"\nUnit {u} took in these files since its last review (its paths in units.json were widened): "
+        text = (f"\nUnit {u} took in these files since its last review (its paths in the units file were widened): "
                 f"{', '.join(js(x) for x in self.taken[u])}. The diff shows them as added, but they are existing code, "
                 "not a change: read them in full and review them as code never reviewed; that no task, commit message "
                 "or proposal explains them is not a finding.")

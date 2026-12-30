@@ -54,9 +54,27 @@ class GuardTest(unittest.TestCase):
         ones; `--dry-run` only prints what it would do."""
         for cmd in ("discipline config migrate", "plugins/discipline/bin/discipline config migrate",
                     "discipline config migrate --dry-run; discipline config migrate",
-                    "discipline config migrate | echo --dry-run"):
+                    "discipline config migrate | echo --dry-run",
+                    # Review finding delta1#1: a newline, a comment or a substitution hides the flag from the command.
+                    "discipline config migrate\necho --dry-run", "discipline config migrate # --dry-run",
+                    "discipline config migrate $(echo --dry-run)", "discipline config migrate `echo --dry-run`"):
             self.assertTrue(self.denied(bash(cmd)), cmd)
         for cmd in ("discipline config migrate --dry-run", "discipline config --help"):
+            self.assertFalse(self.denied(bash(cmd)), cmd)
+
+    def test_review_cover_is_denied_to_the_reader_but_its_dry_run_is_not(self):
+        """Review finding review-loop#2: `discipline review cover` adds paths to the units file, the config
+        that decides what a reviewer's own unit holds; `--dry-run` only prints what it would add."""
+        for cmd in ("discipline review cover", "discipline review cover src/a.go --unit core",
+                    "plugins/discipline/bin/discipline review cover --json",
+                    "discipline review cover --dry-run; discipline review cover",
+                    "discipline review cover | echo --dry-run",
+                    # Review finding delta1#1: a newline, a comment or a substitution hides the flag from the command.
+                    "discipline review cover\necho --dry-run", "discipline review cover # --dry-run",
+                    "discipline review cover $(echo --dry-run)", "discipline review cover `echo --dry-run`"):
+            self.assertTrue(self.denied(bash(cmd)), cmd)
+        for cmd in ("discipline review cover --dry-run", "discipline review cover src/a.go --unit core --dry-run --json",
+                    "discipline review status"):
             self.assertFalse(self.denied(bash(cmd)), cmd)
 
     def test_reading_bash_is_allowed(self):
@@ -174,8 +192,11 @@ class BuilderGuardTest(unittest.TestCase):
 
     def test_config_migrate_is_denied_to_a_builder_and_a_slicing_but_its_dry_run_is_not(self):
         """Review finding cli#1: it deletes configs outside a task's paths."""
-        for command in ("discipline config migrate", "discipline config migrate && make check"):
+        for command in ("discipline config migrate", "discipline config migrate && make check",
+                        # Review finding delta1#1: the flag after a newline or a comment isn't the command's.
+                        "discipline config migrate\necho --dry-run", "discipline config migrate # --dry-run"):
             self.assertTrue(self.denied(command), command)
+            self.assertTrue(self.slicer(command), command)
         self.assertFalse(self.denied("discipline config migrate --dry-run"))
         self.slicing()
         self.assertTrue(self.slicer("discipline config migrate"))

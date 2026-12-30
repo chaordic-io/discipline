@@ -8,7 +8,10 @@ to confirm or change. `discipline assumptions <command>`.
                           [--proposal P | --unit U] [--task ID] [--where FILE] [--context TEXT]
                           record one (the recommended option first); prints its reference
     discipline assumptions settle <file>#aN --decision FILE [--people NAME ...]
-                          after processing an answer: move it to "Settled", naming the decision
+                          [--owns PATH ... [--proposal P] | --via-proposal NAME]
+                          after processing an answer: move it to "Settled", naming the decision;
+                          a changed answer becomes a task (--owns), or, with --via-proposal, is
+                          built by that proposal once it is accepted (no task is made)
 
 One Markdown checklist per proposal, `docs/assumptions/<proposal>.md` (questions no proposal owns go in
 `general.md`), so people can read them at any time and answer by ticking:
@@ -496,11 +499,22 @@ def carrier(item: Item) -> str:
     return t.id if t and t.status in ("draft", "ready", "blocked") else ""
 
 
+def held_back(item: Item) -> str:
+    """The task a blocking question holds back that would be built once the item is settled: its carrier
+    while it is `draft` or `ready` (not one set aside as `blocked` or `dropped`), else ""."""
+    from . import tasks  # noqa: PLC0415
+    tid = carrier(item)
+    t = next((x for x in tasks.all_tasks() if x.id == tid), None) if tid else None
+    return tid if t and t.status in ("draft", "ready") else ""
+
+
 def settle(ref: str, decision: str, people: list[str] | None = None, today: str | None = None,
-           owns: list[str] | None = None, proposal: str = "") -> tuple[Item, list[str], str]:
+           owns: list[str] | None = None, proposal: str = "", via_proposal: str = "") -> tuple[Item, list[str], str]:
     """Move an answered item to "Settled". When the answer asks for work, the work becomes a task the
     same way whether the question came from a build or a review: the task the question held back carries
-    it, or a new task is created (`owns` names its paths). Returns the item, who answered and the task."""
+    it, or a new task is created (`owns` names its paths). With `via_proposal` a changed answer is built by
+    that proposal once it is accepted instead: no task is made or appended to, and the Settled entry names
+    the proposal; refused while a blocking item holds back a task that isn't set aside (`held_back`). Returns the item, who answered and the task."""
     from . import tasks  # noqa: PLC0415
     item = resolve(ref)
     state = item.state()
@@ -510,6 +524,26 @@ def settle(ref: str, decision: str, people: list[str] | None = None, today: str 
         raise AssumptionError(f"{item.ref}: the answer is unclear (tick exactly one option; \"Other:\" needs words)")
     if state == "discuss":
         raise AssumptionError(f"{item.ref}: they asked to discuss it: do that in chat first, then tick the option agreed")
+    via = Path(via_proposal).stem if via_proposal else ""
+    if via:
+        if state != "changed":
+            raise AssumptionError(f"{item.ref} confirms what was built: there is nothing for a proposal to change "
+                                  "(settle it without --via-proposal)")
+        if owns:
+            raise AssumptionError("--via-proposal makes no task: leave out --owns (or settle with --owns alone "
+                                  "to make a task)")
+        if not (review.ROOT / "docs" / "proposals" / f"{via}.md").is_file():
+            raise AssumptionError(f"no proposal docs/proposals/{via}.md: write it first (from "
+                                  "docs/proposals/TEMPLATE.md, status: proposal), then settle via it")
+        held = held_back(item)
+        if held:
+            # Settled, the item no longer holds the task back, and its brief has no answer: set it aside first
+            # (assumed 2026-12-30, docs/assumptions/settle-via-proposal.md#a3).
+            raise AssumptionError(
+                f"{item.ref} holds back task {held}, which would then be built from a brief without this answer: "
+                f"set it aside first (`discipline tasks set {held} blocked --reason \"superseded by "
+                f"docs/proposals/{via}.md ({item.ref})\"`, or `dropped`), or settle without --via-proposal to "
+                "append the answer to its brief")
     dec = review.ROOT / "docs" / "decisions" / Path(decision).name
     if not dec.is_file():
         raise AssumptionError(f"record the decision first: no docs/decisions/{Path(decision).name}")
@@ -521,7 +555,7 @@ def settle(ref: str, decision: str, people: list[str] | None = None, today: str 
     today = today or dt.date.today().isoformat()
     task_id = ""
     target = Path(proposal).stem if proposal else item.file
-    if needs_work(item):
+    if needs_work(item) and not via:
         task_id = carrier(item)
         if not task_id:
             if not owns:
@@ -533,7 +567,7 @@ def settle(ref: str, decision: str, people: list[str] | None = None, today: str 
     answer_text = (f"{item.question} Answer: {item.answer()} ({', '.join(who)}, {today}; docs/decisions/{dec.name}; "
                    f"was {item.ref}).")
     # The work first, the checklist last: if the task can't be made, the item stays open, unchanged.
-    if needs_work(item):
+    if needs_work(item) and not via:
         try:
             if task_id:
                 tasks.append_brief(task_id, answer_text)
@@ -557,7 +591,8 @@ def settle(ref: str, decision: str, people: list[str] | None = None, today: str 
     change = "" if state == "confirmed" else " (changed from what was built)"
     entry = (f"- A{item.n}. {item.question} → {item.answer()}{change} ({', '.join(who)}, {today}) "
              f"→ docs/decisions/{dec.name}" + (f" (task {item.task})" if item.task else "")
-             + (f" (answer task {task_id})" if task_id and task_id != item.task else ""))
+             + (f" (answer task {task_id})" if task_id and task_id != item.task else "")
+             + (f" (via docs/proposals/{via}.md)" if via else ""))
     text = "\n".join(lines).rstrip("\n") + "\n"
     settled_at = re.search(r"^## Settled[ \t]*\n", text, re.M)
     if settled_at:
@@ -659,7 +694,11 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("ref", help="<file>#aN, e.g. invoicing#a3")
     st.add_argument("--decision", required=True, help="the decision in docs/decisions/ that records the answer")
     st.add_argument("--people", nargs="+", help="who answered (default: from git)")
-    st.add_argument("--owns", nargs="+", help="when the answer asks for a change: the paths the task that builds it owns")
+    work = st.add_mutually_exclusive_group()
+    work.add_argument("--owns", nargs="+", help="when the answer asks for a change: the paths the task that builds it owns")
+    work.add_argument("--via-proposal", metavar="NAME", default="",
+                      help="when a changed answer asks for a whole proposal: docs/proposals/NAME.md (written first, "
+                      "status proposal) builds the change once it is accepted; no task is made")
     st.add_argument("--proposal", help="the proposal that task goes under (default: the checklist's)")
     a = p.parse_args(argv)
     try:
@@ -683,9 +722,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"mark the spec text that rests on it: (assumed {dt.date.today().isoformat()}, not confirmed; {item.ref})")
             return 0
         if a.cmd == "settle":
-            item, who, task_id = settle(a.ref, a.decision, a.people, owns=a.owns, proposal=a.proposal or "")
+            item, who, task_id = settle(a.ref, a.decision, a.people, owns=a.owns, proposal=a.proposal or "",
+                                        via_proposal=a.via_proposal)
             print(f"settled {item.ref}: {item.answer()} ({', '.join(who)})")
-            if task_id:
+            if a.via_proposal:
+                print(f"via docs/proposals/{Path(a.via_proposal).stem}.md: it builds the change once it is "
+                      "accepted (no task made)")
+            elif task_id:
                 print(f"task {task_id} builds the answer")
             markers = [f"{rel}:{n}" for rel, n, _d, text in find() if item.ref.lower() in text.lower()]
             if markers:
