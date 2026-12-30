@@ -1,9 +1,9 @@
 ---
 title: Tasks cover their own new files, and the loop widens a task's paths it can't finish inside
-status: proposal             # proposal | accepted | building | built | dropped
+status: accepted             # proposal | accepted | building | built | dropped
 date: 2026-12-30
-accepted-by:                 # who accepted it (names or roles); set by `discipline proposals accept`
-accepted:                    # the date it was accepted
+accepted-by: [maintainer]    # who accepted it (names or roles); set by `discipline proposals accept`
+accepted: 2026-12-30         # the date it was accepted
 area: [build]
 decisions: []                # the docs/decisions/ files this proposal led to
 ---
@@ -253,5 +253,6 @@ discipline review cover [FILE...] [--unit ID] [--dry-run] [--json]
 - Q1: (a) the nearest-folder rule, asking only on a tie or when no unit is found.
 - Q2: (b) widen this proposal to the other two gaps (§3.6, §3.7).
 - Answered by maintainer, 2026-12-30.
+- Accepted by maintainer, 2026-12-30.
 
 ## Built
