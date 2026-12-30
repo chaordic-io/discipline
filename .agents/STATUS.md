@@ -112,6 +112,10 @@ review questions`). Answers become decisions in docs/decisions/. -->
 - The queue orders proposals by their `date`; there is no explicit order field yet.
 - `discipline init` always enables the marketplace plugin; a plugin's own repository (like this one)
   wants it off.
+- SPEC §0's users line ("teams … using Claude Code"): the maintainer kept it on 2026-12-30 and asked to
+  revisit it after harness-independence phase 2 (docs/assumptions/harness-independence.md#a20).
+- `discipline review plan` has no dry run: checking a plan holds its units for 3 h. `assumptions settle`
+  can't point a changed answer at a proposal instead of a task (harness-independence#a10 waits on it).
 
 ## How to resume
 

@@ -196,7 +196,8 @@ prints the same before and after, over every profile shape in the tests.
 
 - Q1: (a) its own file under `.agents/`, beside the profile, not in `.claude/`. The maintainer prefers YAML
   for human readability, for this and the other human-edited configs, unless it has significant drawbacks:
-  the format is open, pending the trade-off (no YAML parser in Python's standard library).
+  the format is open, pending the trade-off (no YAML parser in Python's standard library). 2026-12-30:
+  YAML, `.agents/lenses.yaml`, read by the parser of docs/proposals/configs-in-yaml.md, which is built first.
 - Q2: (a) the project owns rules and reasons. Checklists stay the plugin's (plus overlays) so they keep
   getting updates; the starters are templates, and a project edits a checklist after `lenses eject`.
 - Q3: (a) under `auto`, add suggested lenses, never remove one, each change recorded.
