@@ -13,6 +13,7 @@ are null until it has at least `minimum` data points.
 JSON (stable keys; a new key may be added, none is renamed or removed without a migration note):
 
     {"version": 1, "generated": ms, "since": "YYYY-MM-DD" | null, "reworkDays": N,
+     "escapedDays": N,
      "signals": {<name>: {"title", "from", "action", "status": "ok" | "little" | "none",
                           "note", "n", "minimum", ...the signal's own keys}}}
 
@@ -87,7 +88,7 @@ Times are milliseconds since the epoch (UTC), durations in days (one decimal); `
                `gate (cached)` apart from `gate`), checks: {check, count}, reasons: {reason, count} of
                the `none` lines; weeks: {week, verified, none, missing}.
   escaped      defects that got past review (docs/proposals/harness-independence.md §3.12): days (the
-               window, `retro.reworkDays`), fixes (fix commits looked at: a `Fixes:` trailer, or a fix
+               window, `retro.escapedDays`), fixes (fix commits looked at: a `Fixes:` trailer, or a fix
                task's `Task:` trailer; merges aside), findings (confirmed findings the records place),
                untold, untoldWhy: {noLine, noTree, noPassTree} (findings they can't place), escaped,
                fromFixes, fromFindings, share (escaped over fixes plus findings placed; needs
@@ -100,7 +101,7 @@ Times are milliseconds since the epoch (UTC), durations in days (one decimal); `
                null when none}; weeks: {week, fixes, findings}.
 
 The rework window is `retro.reworkDays` in .claude/review/project.json (default 14); escaped defects
-use the same window.
+have a window of their own, `retro.escapedDays` (default 90): a defect is often found long after its review.
 """
 from __future__ import annotations
 
@@ -120,6 +121,7 @@ from . import frontmatter, review
 VERSION = 1
 DAY_MS = 24 * 60 * 60 * 1000
 REWORK_DAYS = 14
+ESCAPED_DAYS = 90  # docs/decisions/2026-12-30-escaped-defects-have-their-own-window-retro-escapeddays-90-d.md
 RECORDS = ("docs/", ".agents/", ".claude/review/")  # rework counts code, not the records people answer in
 
 # The data points a signal needs before its ratios mean anything.
@@ -1048,10 +1050,20 @@ def escaped(fix_events: list[dict], fixes: int, finding_events: list[dict], find
 
 # ---------------------------------------------------------------- reading the records
 
+def _days_setting(project: dict, key: str, default: int) -> int:
+    """`retro.<key>` from project.json: a whole number of days of at least 1, else `default`."""
+    value = (project.get("retro") or {}).get(key) if isinstance(project.get("retro"), dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else default
+
+
 def rework_days(project: dict) -> int:
-    """`retro.reworkDays` from project.json: a whole number of days of at least 1, else the default."""
-    value = (project.get("retro") or {}).get("reworkDays") if isinstance(project.get("retro"), dict) else None
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else REWORK_DAYS
+    """`retro.reworkDays`: the rework window (default 14)."""
+    return _days_setting(project, "reworkDays", REWORK_DAYS)
+
+
+def escaped_days(project: dict) -> int:
+    """`retro.escapedDays`: the escaped-defect window (default 90), apart from rework's."""
+    return _days_setting(project, "escapedDays", ESCAPED_DAYS)
 
 
 def _project() -> dict:
@@ -1154,7 +1166,8 @@ def retro(since: str | None = None, now: int | None = None) -> dict:
     accepted = first_added(root, "docs/tasks", re.compile(r"^(title): "))
     task_rows = [{"id": t.id, "accepted": accepted.get((t.rel(), "title")), "started": stamp_ms(t.started),
                   "built": stamp_ms(t.built) if t.status == "built" else 0, "units": t.units} for t in all_tasks]
-    window = rework_days(_project())
+    project = _project()
+    window, escaped_window = rework_days(project), escaped_days(project)
     commits = log(root)
     gates = review.gates()
     reworked = rework_events(root, window, since_ms, commits)
@@ -1173,9 +1186,10 @@ def retro(since: str | None = None, now: int | None = None) -> dict:
         "gates": gate_time(gates, since_ms),
         "quality": quality(gates, task_rows, history, reworked, since_ms),
         "verified": verified(commits, since_ms),
-        "escaped": escaped_signal(root, commits, history, ledger, all_tasks, task_rows, lenses_of, window, since_ms),
+        "escaped": escaped_signal(root, commits, history, ledger, all_tasks, task_rows, lenses_of, escaped_window, since_ms),
     }
-    return {"version": VERSION, "generated": now, "since": since, "reworkDays": window, "signals": signals}
+    return {"version": VERSION, "generated": now, "since": since, "reworkDays": window, "escapedDays": escaped_window,
+            "signals": signals}
 
 
 # ---------------------------------------------------------------- Markdown
@@ -1342,7 +1356,7 @@ def _section(name: str, sig: dict, data: dict) -> list[str]:
 def escaped_lines(sig: dict) -> list[str]:
     """The `escaped` signal in Markdown: the counts, what the records can't place, and each event."""
     why = sig.get("untoldWhy") or {}
-    lines = [f"Window: {sig['days']} days. Fixes looked at: {sig['fixes']}; confirmed findings placed: {sig['findings']}. "
+    lines = [f"Window: {sig['days']} days after the review (`retro.escapedDays`). Fixes looked at: {sig['fixes']}; confirmed findings placed: {sig['findings']}. "
              f"Escaped: {sig['escaped']} ({sig['fromFixes']} fixes of reviewed lines, {sig['fromFindings']} findings in code "
              f"the same lens passed before). Share: {_fmt(sig['share'])}."]
     if sig["untold"]:

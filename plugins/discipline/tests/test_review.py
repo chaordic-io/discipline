@@ -442,6 +442,7 @@ class StateTest(unittest.TestCase):
         with mock.patch.object(review, "snapshot_tree", return_value="T1"), \
                 mock.patch.object(review, "tree_exists", return_value=True), \
                 mock.patch.object(review, "newly_covered", return_value=["lib/new.py"]) as covered, \
+                mock.patch.object(review, "differing", return_value=[]), \
                 mock.patch.object(review, "tree_without", return_value="T0-lib") as without, \
                 mock.patch.object(review, "pin_trees") as pin, \
                 mock.patch.object(review, "changed_files", return_value=["lib/new.py"]) as changed, redirect_stdout(out):
@@ -452,6 +453,27 @@ class StateTest(unittest.TestCase):
         pin.assert_called_once_with({"T0-lib"})
         self.assertEqual((picked["since"], picked["newlyCovered"]), ("T0-lib", ["lib/new.py"]))
         self.assertEqual(changed.call_args_list[0].args[0], "T0-lib")
+        self.assertNotIn("newlyCoveredChanged", picked)
+
+    def test_plan_names_the_taken_in_files_that_were_also_edited(self):
+        # Regression (delta1#1): a taken-in file edited since the base must stay a change of the unit.
+        import json
+        u = next(u for u in review.UNITS["units"] if len(u["lenses"]) >= 2)
+        write_trees({u["id"]: "T0"})
+        write_ledger({u["id"]: {l: "stale" for l in u["lenses"]}})
+        out = io.StringIO()
+        with mock.patch.object(review, "snapshot_tree", return_value="T1"), \
+                mock.patch.object(review, "tree_exists", return_value=True), \
+                mock.patch.object(review, "newly_covered", return_value=["lib/new.py", "lib/old.py"]), \
+                mock.patch.object(review, "differing", return_value=["lib/new.py"]) as differing, \
+                mock.patch.object(review, "tree_without", return_value="T0-lib"), \
+                mock.patch.object(review, "pin_trees"), \
+                mock.patch.object(review, "changed_files", return_value=["lib/new.py", "lib/old.py"]), redirect_stdout(out):
+            review.cmd_plan(argparse.Namespace(unit=[u["id"]], lens=None, max_units=1, stop_at=101))
+        picked = json.loads(out.getvalue())["selected"][0]
+        differing.assert_called_once_with("T0", "T1", ["lib/new.py", "lib/old.py"])
+        self.assertEqual((picked["newlyCovered"], picked["newlyCoveredChanged"]),
+                         (["lib/new.py", "lib/old.py"], ["lib/new.py"]))
 
     def test_requeue_makes_reviewed_pairs_due_again_in_full(self):
         import json
@@ -902,6 +924,33 @@ class ContextTest(GitRepoCase):
         ctx = self.commit({".claude/review/units.json": json.dumps(old).encode(), "api/openapi.yaml": b"v1"})
         self.assertEqual(review.newly_covered({**widened, "context": {"contracts": ["api/**"]}}, ctx),
                          ["api/openapi.yaml", "lib/new.py"])
+        # Which taken-in files changed since the base: an edited one, not an untouched one (delta1#1).
+        self.assertEqual(review.differing(base, now, ["lib/new.py"]), [])
+        edited = self.commit({"a/x.txt": b"1", "lib/new.py": b"code v2", "lib/more.py": b"m", "b/other.txt": b"o",
+                              ".claude/review/units.json": json.dumps(old).encode()})
+        self.assertEqual(review.differing(base, edited, ["lib/new.py", "lib/more.py", "b/other.txt", "lib/new.py"]),
+                         ["lib/more.py", "lib/new.py"])
+
+    def test_newly_covered_over_old_definitions_that_differ_or_are_malformed(self):
+        # The base's units.json is read as data from an older tree: anything it can't say counts as not covered.
+        import json
+
+        def base_with(units) -> str:
+            return self.commit({"a/x.txt": b"1", "lib/new.py": b"code", "b/other.txt": b"o",
+                                ".claude/review/units.json": json.dumps({"units": units}).encode()})
+        widened = {"id": "u", "include": ["a/**", "lib/**"], "lenses": ["tests"]}
+        # An old `exclude` that hid a file the unit now covers: the file was taken in.
+        hid = base_with([{"id": "u", "include": ["a/**", "lib/**"], "exclude": ["lib/new.py"]}])
+        self.assertEqual(review.newly_covered(widened, hid), ["lib/new.py"])
+        # Malformed patterns cover nothing: every file the unit covers now is read in full.
+        bad = base_with([{"id": "u", "include": "a/**", "context": ["lib/**"]}])
+        self.assertEqual(review.newly_covered(widened, bad), ["a/x.txt", "lib/new.py"])
+        # Patterns that aren't strings are skipped, the rest still count.
+        mixed = base_with([{"id": "u", "include": ["a/**", 3, None], "context": {"tests": "lib/**"}}])
+        self.assertEqual(review.newly_covered(widened, mixed), ["lib/new.py"])
+        # A unit the old units.json doesn't know (a renamed id): every file it covers now.
+        renamed = base_with([{"id": "old-name", "include": ["a/**", "lib/**"]}, "not a unit"])
+        self.assertEqual(review.newly_covered(widened, renamed), ["a/x.txt", "lib/new.py"])
 
     def test_a_snapshot_never_records_its_own_index_or_lock(self):
         # Regression: `git add -A` with the private index saw that index's own `.lock` (the ignore line

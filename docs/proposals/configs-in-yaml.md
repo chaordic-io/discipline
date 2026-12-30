@@ -1,6 +1,6 @@
 ---
 title: Configs in YAML - the files people edit in YAML, read by a strict standard-library subset parser
-status: accepted             # proposal | accepted | building | built | dropped
+status: building             # proposal | accepted | building | built | dropped
 date: 2026-12-30
 accepted-by: [maintainer]    # who accepted it (names or roles); set by `discipline proposals accept`
 accepted: 2026-12-30         # the date it was accepted

@@ -1,13 +1,19 @@
 ---
 title: 'yamlconf.py: the YAML subset parser and the canonical writer'
 proposal: docs/proposals/configs-in-yaml.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/yamlconf.py, plugins/discipline/tests/test_yamlconf.py, plugins/discipline/tests/yaml_cases/] # the paths this task changes; nobody else edits them meanwhile
 depends-on: []               # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [5]                    # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_yamlconf.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-30T14:55:59.272Z'
+base: 98a61069d662e586448c1c6cd6f9a4beaacc7053
+built: '2026-12-30T15:33:47.446Z'
+built-tree: 5d6a1ceabbe86135625fe599d104f96b2740760a
+units: [records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -91,3 +97,13 @@ Done: `python3 -m unittest tests.test_yamlconf` passes with the tests below, and
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- `plugins/discipline/src/discipline/yamlconf.py`: `loads`, `loads_with_lines`, `dumps`, `resolve`,
+  `YamlError`; SPEC §5 gains the config-format paragraph. The core-schema table was checked against
+  YAML 1.2.2 §10.3.2; the yaml-test-suite was fetched (tag data-2022-01-17): 63 cases the subset
+  accepts are golden files, the other 339 (245 valid YAML outside the subset, 94 invalid) must be
+  refused at their line (`tests/yaml_cases/cases.json`).
+- Conventions and the tab, multi-line and end-of-file choices:
+  docs/decisions/2026-12-30-yamlconf-refuses-tabs-in-leading-whitespace-and-multi-line-s.md.
+- Assumptions reported to the workflow: a scalar continued over several lines is refused rather than
+  folded; tabs in leading whitespace are refused on blank and comment lines too.

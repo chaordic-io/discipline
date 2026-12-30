@@ -1,14 +1,20 @@
 ---
 title: 'Change: What window limits escaped defects → A setting of its own (e.g. `retro.escapedDays`) with a longer default such '
 proposal: docs/proposals/harness-independence.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/signals.py, plugins/discipline/src/discipline/report.py, plugins/discipline/tests/test_signals.py, plugins/discipline/tests/test_report.py, docs/SPEC.md, README.md, CHANGELOG.md] # the paths this task changes; nobody else edits them meanwhile
 depends-on: []               # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
-spec: ["6.1"]                # the docs/SPEC.md section(s)
+spec: [6.1]                  # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_signals.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
 from: 'docs/assumptions/harness-independence.md#a15' # the answered assumption it builds (docs/assumptions/…#aN): the answer approves it
+started: '2026-12-30T14:50:22.435Z'
+base: c04d583aebf08413522da5632234d38d9dd0578f
+built: '2026-12-30T14:55:02.275Z'
+built-tree: 3e2272deb63b6f1bfe14ab2b387e89af7a91b3e3
+units: [cli, feedback, gate, method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -37,3 +43,13 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+- `signals.escaped_days` reads `retro.escapedDays` with the same rule as `rework_days` (one shared
+  `_days_setting`); default `ESCAPED_DAYS = 90`. `retro()` passes it to `escaped_signal` only; rework keeps
+  `reworkDays`. `retro --json` gains `escapedDays` (a new key, none renamed).
+- `discipline report`: the escaped chart reads "Window: N days after the review (retro.escapedDays)"; the
+  header names both windows, and leaves the escaped one out for retro data from before this key.
+- Markdown (`discipline retro`) names the setting on the escaped section's window line too.
+- Tests: `test_signals` (default, configured, malformed values, each setting apart from the other; an
+  end-to-end retro where a fix and a finding 30 days after review count with reworkDays 14, and drop out
+  with escapedDays 20); `test_report` (the chart and header name the window). The fresh-retro expectation
+  for `escaped.days` changes 14 to 90, citing the decision.

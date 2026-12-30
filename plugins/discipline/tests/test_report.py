@@ -93,7 +93,7 @@ def fixture() -> tuple[dict, list[dict]]:
     pairs = [{"unit": "core", "lens": "tests", "state": "stale", "last": T0},
              {"unit": "core", "lens": "security", "state": "ok", "last": NOW - DAY},
              {"unit": "docs", "lens": "tests", "state": "never", "last": None}]
-    data = {"version": 1, "generated": NOW, "since": "2026-11-01", "reworkDays": 14, "signals": {
+    data = {"version": 1, "generated": NOW, "since": "2026-11-01", "reworkDays": 14, "escapedDays": 90, "signals": {
         "findings": signals.findings(history, [], ["tests"]),
         "kinds": signals.kinds(history),
         "assumptions": signals.assumptions_signal(items, NOW),
@@ -107,7 +107,7 @@ def fixture() -> tuple[dict, list[dict]]:
         "quality": signals.quality(gates, task_rows + [{"id": "p/03", "built": T0 + 3 * DAY, "units": ["core"]}],
                                    history, events),
         "verified": signals.verified(VERIFIED_COMMITS),
-        "escaped": signals.escaped(ESCAPED_FIXES, 4, ESCAPED_FINDINGS, 3, {"noLine": 1, "noTree": 0, "noPassTree": 1}, 14),
+        "escaped": signals.escaped(ESCAPED_FIXES, 4, ESCAPED_FINDINGS, 3, {"noLine": 1, "noTree": 0, "noPassTree": 1}, 90),
     }}
     return data, pairs
 
@@ -446,7 +446,15 @@ class SelfContainedTest(unittest.TestCase):
         per lens, each event in a table (the fix, the commit or tree it escaped from, the lens, the days),
         what the records can't place, and the weeks; record text is escaped; without data it says so."""
         data, pairs = fixture()
-        out = sections(report.render(data, pairs))["escaped"]
+        html = report.render(data, pairs)
+        out = sections(html)["escaped"]
+        # Its own window (harness-independence/06, docs/decisions/2026-12-30-escaped-defects-have-their-own-window-
+        # retro-escapeddays-90-d.md), named in the chart and in the header beside the rework window.
+        self.assertIn("Window: 90 days after the review (<code>retro.escapedDays</code>).", out)
+        self.assertIn("Rework window: 14 days; escaped-defect window: 90 days.", html)
+        older = report.render({k: v for k, v in data.items() if k != "escapedDays"}, pairs)  # retro data from before
+        self.assertIn("Rework window: 14 days. Nothing in this file", older)
+        self.assertNotIn("escaped-defect window", older)
         self.assertIn("Fixes looked at: 4; confirmed findings placed: 3. Escaped: 2 (1 fixes of reviewed lines, 1 findings "
                       "in code the same lens passed before). Share: 0.29.", out)
         self.assertIn("<title>fixes: escaped 1</title>", out)

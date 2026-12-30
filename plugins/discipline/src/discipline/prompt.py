@@ -265,6 +265,10 @@ class ReviewRun:
         self.changed: set[str] = set()
         self.full: set[str] = set()
         self.edits: dict[str, list] = {}
+        # Files a unit took in since its last review (units.json widened): existing code, not a change.
+        self.taken: dict[str, list[str]] = {}
+        # Those of them also edited since that review: a change like any other (docs/SPEC.md §6.2).
+        self.taken_edited: dict[str, list[str]] = {}
         for s in self.selected:
             u = s["unit"]
             self.why[u] = s["why"] if isinstance(s.get("why"), str) else ""
@@ -272,6 +276,16 @@ class ReviewRun:
                 self.edits[u] = s["checksEdited"]
             own = s.get("ownChanged") if isinstance(s.get("ownChanged"), list) else \
                 s.get("changed") if isinstance(s.get("changed"), list) else []
+            taken = [x for x in s["newlyCovered"] if isinstance(x, str)] \
+                if isinstance(s.get("newlyCovered"), list) else []
+            edited = [x for x in s["newlyCoveredChanged"] if isinstance(x, str)] \
+                if isinstance(s.get("newlyCoveredChanged"), list) else []
+            if taken:
+                self.taken[u] = taken
+            if edited:
+                self.taken_edited[u] = [x for x in edited if x in taken]
+            # A taken-in file edited since the last review stays a change of the unit's own.
+            own = [x for x in own if x not in taken or x in edited]
             if s.get("reason") == "never reviewed":
                 self.first.add(u)
             # The unit's own changed files decide: a changed context file alone is no change to explain.
@@ -295,6 +309,8 @@ class ReviewRun:
             return f"Unit {u} has never been reviewed; no task or proposal on record names its paths."
         if u in self.changed:
             return f"Unit {u}: no task, commit message or proposal on record explains these changes."
+        if u in self.taken:
+            return f"Unit {u}: its only change since its last review is the files it took in, below."
         if u in self.full:
             return f"Unit {u}: no change to its files since its last review is on record; it is reviewed in full."
         return (f"Unit {u}: its files have not changed since its last review; it is due because a lens, a checklist or a "
@@ -305,8 +321,22 @@ class ReviewRun:
         known = [u for u in dict.fromkeys(u for u in units if truthy(u)) if u in self.why]
         if not known:
             return ""
-        text = "\n\n".join(self.why[u].strip() or self.fallback(u) for u in known)
+        text = "\n\n".join((self.why[u].strip() or self.fallback(u)) + self.taken_in(u) for u in known)
         return f"\nWhy this changed (`{RP} context <unit>`):\n{text}\n\n"
+
+    def taken_in(self, u: str) -> str:
+        """The files unit `u` took in since its last review (its paths in units.json widened), or ""."""
+        if u not in self.taken:
+            return ""
+        text = (f"\nUnit {u} took in these files since its last review (its paths in units.json were widened): "
+                f"{', '.join(js(x) for x in self.taken[u])}. The diff shows them as added, but they are existing code, "
+                "not a change: read them in full and review them as code never reviewed; that no task, commit message "
+                "or proposal explains them is not a finding.")
+        edited = self.taken_edited.get(u)
+        if edited:
+            text += (f" Of these, {', '.join(js(x) for x in edited)} also changed since that review: that change is a "
+                     "change of the unit like any other, not existing code.")
+        return text
 
     def why_then(self, units: list, how: str) -> str:
         w = self.why_section(units)

@@ -16,6 +16,13 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Yes, and it wins over the lens's own `when`
   - [x] Other: neither; lenses become project-owned config generated from the plugin's starter templates, with no overrides. Commit task 03 as built; a separate proposal (after phase 1) replaces `overrides.rules`, with provenance and an upgrade diff, profile changes suggesting lenses, and a migration from today's config
 
+- [ ] **A25. What does the report header show when the retro data it renders has no `escapedDays` (JSON written before this change)?** — built (task harness-independence/06 · plugins/discipline/src/discipline/report.py render() header (escaped_window))
+  The brief asks the report to name the escaped-defect window but doesn't cover older retro JSON passed to the report. The chart itself always shows the signal's own `days`.
+  - [x] Leave the escaped-defect window out of the header and show only the rework window _(recommended, built)_
+  - [ ] Show a dash for the missing window
+  - [ ] Assume the 90-day default
+  - [ ] Other:
+
 ## Settled
 
 - A1. How do read-only agents (skeptic, second verifier, delta reviewer) get the inputs only the workflow has? → An `input:<step>` low-effort agent writes a JSON file before each read-only agent, which then runs `discipline prompt <role> --input FILE` (about one extra cheap agent per verifier or delta call) (maintainer, 2026-12-28) → docs/decisions/2026-12-28-read-only-agents-get-their-inputs-from-an-input-writer-step.md (task harness-independence/01)

@@ -53,6 +53,33 @@ the rule; the gate fails on a rule no test names. -->
 
 <!-- UI patterns, formats, localisation, error shapes. -->
 
+**The config format (YAML subset).** The config files people edit are YAML, read and written by
+`yamlconf.py` (standard library only; docs/proposals/configs-in-yaml.md §3.2, §3.4, Q2 (a)). Every
+document it accepts means what it means under YAML 1.2.2; whatever falls outside the subset is an error
+naming the file and the line, never a value read some other way.
+- **Accepted:** block mappings and block lists (lists of mappings included, and a list at its key's own
+  indentation), indented with spaces; keys that are identifiers (letters, digits, `_`, `-`, `.`, `/`,
+  starting with a letter or `_`) or quoted strings; flow lists of scalars on one line (`[a, 'b c']`,
+  `[]`) and the empty mapping `{}`; plain, `'single'` and `"double"` quoted scalars on one line, with
+  YAML 1.2's escapes; `|` and `>` text blocks with the default (clip) chomping, where the end of the
+  file counts as a line break; comments on their own line and after whitespace (`a#b` is a string); an
+  optional `---` on the first line.
+- **Typing:** the YAML 1.2.2 core schema (§10.3.2). `true`/`false` in their three cases are booleans;
+  `null`, `Null`, `NULL`, `~` and an empty value are null; decimal, `0o` and `0x` integers are
+  integers; numbers with a point or an exponent, `.inf` and `.nan` are floats; every other plain scalar
+  is a string, so `yes`, `no`, `on`, `off` and `NO` stay strings. A float where a file's schema wants a
+  string is that schema's error, never a coercion.
+- **Refused** with `<file>:<line>: <what> is not supported in discipline's YAML`: tabs in a line's
+  leading whitespace (blank and comment lines included) and after `-`, anchors and aliases, tags,
+  merge keys, directives, `---` after the first line and `...`, complex keys (`?`), flow mappings other
+  than `{}`, nested flow collections, plain keys that aren't identifiers, a scalar continued over
+  several lines, the block scalar indicators (`|-`, `|+`, `|2`), and a key twice in one mapping.
+- **Writing a new file** gives one canonical form: two-space indentation, block style except a list of
+  scalars that fits on one 80-column line, mapping order kept, a string quoted whenever it would read
+  back as anything else, a multi-line string as a `|` block when that reads back the same (else
+  double-quoted), and comments from the caller before their keys. Writing and reading back gives the
+  same value.
+
 ## 6. Quality workflow
 
 The gate, the slow suites and the review loop (see CLAUDE.md and /discipline:working). What discipline
@@ -421,8 +448,10 @@ One signal counts the defects that got past review (docs/proposals/harness-indep
 build step 4):
 - **`escaped`, escaped defects:** two kinds of event, each naming the fix, what it escaped from, the
   lens where known and the days between, within the escaped-defect window, `retro.escapedDays`, 90 days
-  by default (decision docs/decisions/2026-12-30-escaped-defects-have-their-own-window-retro-escapeddays-90-d.md;
-  until task harness-independence/06 builds it, the code still uses the rework window, `retro.reworkDays`).
+  by default (`.claude/review/project.json`; a whole number of days of at least 1, else 90; decision
+  docs/decisions/2026-12-30-escaped-defects-have-their-own-window-retro-escapeddays-90-d.md). It is apart
+  from the rework window: `retro.reworkDays` limits rework only. `discipline retro --json` reports it as
+  `escapedDays` beside `reworkDays`, and `discipline report` names it on the escaped-defect chart.
   (a) A fix of reviewed lines: a commit (merges aside) carrying `Fixes:`, or whose `Task:` trailer names
   a fix task (in a commit that also names tasks that are not fix tasks, only the files the fix tasks
   own are blamed; a commit whose tasks are all fix tasks, or that has only a hand-written `Fixes:`, is

@@ -109,7 +109,10 @@
         "plugins/discipline/tests/test_proposals.py",
         "plugins/discipline/tests/test_tasks.py",
         "plugins/discipline/tests/test_team.py",
-        "plugins/discipline/tests/test_trace.py"
+        "plugins/discipline/tests/test_trace.py",
+        "plugins/discipline/src/discipline/yamlconf.py",
+        "plugins/discipline/tests/test_yamlconf.py",
+        "plugins/discipline/tests/yaml_cases/**"
       ],
       "lenses": [
         "security",

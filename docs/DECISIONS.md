@@ -8,6 +8,7 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
+| 2026-12-30 | [yamlconf refuses tabs in leading whitespace and multi-line scalars, and takes golden cases from the yaml-test-suite](decisions/2026-12-30-yamlconf-refuses-tabs-in-leading-whitespace-and-multi-line-s.md) | technical | agent | method |  |
 | 2026-12-30 | [The harness-independence subsection is appended as SPEC section 6.8](decisions/2026-12-30-the-harness-independence-subsection-is-appended-as-spec-sect.md) | product | people (maintainer) | method |  |
 | 2026-12-30 | [The CHANGELOG says in one line that overrides.rules may be replaced before 0.9.0](decisions/2026-12-30-the-changelog-says-in-one-line-that-overrides-rules-may-be-r.md) | product | people (maintainer) | method |  |
 | 2026-12-30 | [STATUS marks a phase done in the change that completes it](decisions/2026-12-30-status-marks-a-phase-done-in-the-change-that-completes-it.md) | product | people (maintainer) | method |  |

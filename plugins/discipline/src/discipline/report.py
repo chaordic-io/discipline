@@ -450,7 +450,8 @@ def body(name: str, sig: dict, ids: Ids, pairs: list[dict] | None, now: int) -> 
 def escaped_part(sig: dict, ids: Ids) -> list[str]:
     """Escaped defects (`signals.escaped`): the counts as bars, per lens, the events in a table and over weeks."""
     why = sig.get("untoldWhy") or {}
-    out = [_p(f"Window: {num(sig['days'])} days. Fixes looked at: {num(sig['fixes'])}; confirmed findings placed: "
+    out = [_p(f"Window: {num(sig['days'])} days after the review (<code>retro.escapedDays</code>). "
+              f"Fixes looked at: {num(sig['fixes'])}; confirmed findings placed: "
               f"{num(sig['findings'])}. Escaped: {num(sig['escaped'])} ({num(sig['fromFixes'])} fixes of reviewed lines, "
               f"{num(sig['fromFindings'])} findings in code the same lens passed before). Share: {num(sig['share'])}."),
            "<h3>What was looked at, and what escaped</h3>",
@@ -505,6 +506,9 @@ def render(data: dict, pairs: list[dict] | None = None) -> str:
     now = data.get("generated") or 0
     sigs = data.get("signals") or {}
     since = f" since {esc(data['since'])}" if data.get("since") else ""
+    # retro data from before harness-independence/06 has no escapedDays: the header leaves it out.
+    escaped_window = (f"; escaped-defect window: {num(data['escapedDays'])} days"
+                      if data.get("escapedDays") is not None else "")
     nav = "".join(f'<li><a href="#sig-{esc(n)}">{esc(s["title"])}</a></li>' for n, s in sigs.items())
     head = ['<!DOCTYPE html>', '<html lang="en">', "<head>", '<meta charset="utf-8">',
             '<meta name="viewport" content="width=device-width, initial-scale=1">',
@@ -512,7 +516,7 @@ def render(data: dict, pairs: list[dict] | None = None) -> str:
             "<header>", f"<h1>discipline report{since}</h1>",
             _p(f"Generated {esc(_day(now))} by <code>discipline report</code> from this repository's records (the "
                f"same data as <code>discipline retro --json</code>). Rework window: {num(data.get('reworkDays'))} "
-               "days. Nothing in this file is fetched from anywhere.", "meta"),
+               f"days{escaped_window}. Nothing in this file is fetched from anywhere.", "meta"),
             f"<nav><ul>{nav}</ul></nav>", "</header>", "<main>"]
     parts = [section(n, s, ids, pairs, now) for n, s in sigs.items()]
     if not parts:

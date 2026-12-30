@@ -68,6 +68,22 @@ class HelpersTest(unittest.TestCase):
             self.assertEqual(signals.rework_days({"retro": {"reworkDays": bad}}), 14, bad)
         self.assertEqual(signals.rework_days({"retro": "7"}), 14)
 
+    def test_escaped_defects_have_a_window_of_their_own(self):
+        """`retro.escapedDays` (harness-independence/06; docs/decisions/2026-12-30-escaped-defects-have-their-
+        own-window-retro-escapeddays-90-d.md): default 90, read like `reworkDays`, and apart from it."""
+        self.assertEqual(signals.escaped_days({}), 90)
+        self.assertEqual(signals.escaped_days({"retro": {"escapedDays": 30}}), 30)
+        self.assertEqual(signals.escaped_days({"retro": {"escapedDays": 1}}), 1)
+        for bad in (0, -3, "30", True, False, 2.5, None, [30], {"days": 30}):
+            self.assertEqual(signals.escaped_days({"retro": {"escapedDays": bad}}), 90, bad)
+        self.assertEqual(signals.escaped_days({"retro": "30"}), 90)
+        self.assertEqual(signals.escaped_days({"retro": None}), 90)
+        # Each setting is read on its own: one doesn't move the other.
+        self.assertEqual(signals.escaped_days({"retro": {"reworkDays": 7}}), 90)
+        self.assertEqual(signals.rework_days({"retro": {"escapedDays": 30}}), 14)
+        both = {"retro": {"reworkDays": 7, "escapedDays": 30}}
+        self.assertEqual((signals.rework_days(both), signals.escaped_days(both)), (7, 30))
+
     def test_a_signal_without_enough_data_says_so(self):
         self.assertEqual(signals.judged("flow", 0, "nothing")["status"], "none")
         little = signals.judged("findings", 3, "nothing")
@@ -598,6 +614,7 @@ class ReworkTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         data = json.loads(out.stdout)
         self.assertEqual((data["version"], data["since"], data["reworkDays"]), (1, None, 14))
+        self.assertEqual((data["escapedDays"], data["signals"]["escaped"]["days"]), (90, 90))  # harness-independence/06
         # gates and quality were added by docs/proposals/gate-speed.md §3.1, verified by §3.8, escaped by
         # docs/proposals/harness-independence.md §3.12 (new keys, none renamed).
         self.assertEqual(list(data["signals"]), ["findings", "kinds", "assumptions", "tasks", "flakes", "rework", "flow",
@@ -618,7 +635,7 @@ class ReworkTest(unittest.TestCase):
     def test_retro_reads_the_records_and_the_window(self):
         r = self.repo
         project = json.loads((r.root / ".claude/review/project.json").read_text())
-        project["retro"] = {"reworkDays": 40}
+        project["retro"] = {"reworkDays": 40, "escapedDays": 120}
         r.write(".claude/review/project.json", json.dumps(project))
         now = BASE * 1000
         r.write(".claude/review/history.jsonl", "".join(json.dumps(x) + "\n" for x in [
@@ -630,7 +647,7 @@ class ReworkTest(unittest.TestCase):
         self.commit({"src/x.py": "2\n"}, 20)
         data = json.loads(r.run("retro", "--json").stdout)
         s = data["signals"]
-        self.assertEqual(data["reworkDays"], 40)
+        self.assertEqual((data["reworkDays"], data["escapedDays"], s["escaped"]["days"]), (40, 120, 120))
         self.assertEqual((s["rework"]["lines"], s["rework"]["taskCommits"]), (1, 1))
         self.assertEqual(s["kinds"]["repeated"], ["missing-test"])
         self.assertEqual(s["flakes"]["lenses"], [{"lens": "tests", "flakes": 1}])
@@ -1133,9 +1150,40 @@ class EscapedTest(unittest.TestCase):
         self.commit({"src/x.py": self.lines(1, "two", 3)}, 1, f"Fixes: {reviewed[:7]}")
         data = json.loads(r.run("retro", "--json").stdout)
         e = data["signals"]["escaped"]
-        self.assertEqual((e["status"], e["fixes"], e["fromFixes"], e["days"]), ("little", 1, 1, 14))
+        # 90, not 14: escaped defects have their own window, retro.escapedDays (docs/decisions/2026-12-30-escaped-
+        # defects-have-their-own-window-retro-escapeddays-90-d.md); it was the rework window before.
+        self.assertEqual((e["status"], e["fixes"], e["fromFixes"], e["days"]), ("little", 1, 1, 90))
         self.assertEqual(e["events"][0]["escapedFrom"], reviewed[:10])
         self.assertIn("## Escaped defects", r.run("retro").stdout)
+
+    def test_a_fix_and_a_finding_a_month_after_their_review_count_while_rework_is_two_weeks(self):
+        """harness-independence/06: with `reworkDays` 14 (the default), a fix and a finding 30 days after
+        their review still count, in the 90-day `escapedDays` window; `escapedDays` 20 leaves them out, and
+        `reworkDays` 60 doesn't bring them back."""
+        r = self.repo
+        reviewed = self.commit({"src/x.py": self.lines(1, 2, 3)}, 0, "Verified: gate, review")
+        passed = self.tree()
+        self.commit({"src/x.py": self.lines(1, "two", 3, 4)}, 30, f"Fixes: {reviewed[:8]}")
+        raised = self.tree()
+        r.write(".claude/review/ledger.jsonl", json.dumps({"unit": "core", "lens": "tests", "hash": "h", "at": self.ms(0.5)}) + "\n")
+        r.write(".claude/review/trees.jsonl", json.dumps({"unit": "core", "tree": passed, "at": self.ms(0.5)}) + "\n")
+        r.write(".claude/review/history.jsonl", json.dumps(
+            {"unit": "core", "lens": "tests", "file": "src/x.py", "line": 3, "title": "line three", "status": "fixed",
+             "at": self.ms(30.5), "run": raised, "type": "defect"}) + "\n")
+        project_file = r.root / ".claude/review/project.json"
+        project = json.loads(project_file.read_text())
+
+        def escaped(retro: dict | None) -> tuple:
+            r.write(".claude/review/project.json", json.dumps({**project, **({"retro": retro} if retro else {})}))
+            data = json.loads(r.run("retro", "--json").stdout)
+            e = data["signals"]["escaped"]
+            return (data["reworkDays"], e["days"], e["fromFixes"], e["fromFindings"],
+                    sorted((x["kind"], x["afterDays"]) for x in e["events"]))
+
+        self.assertEqual(escaped(None), (14, 90, 1, 1, [("finding", 30.0), ("fix", 30.0)]))
+        self.assertEqual(escaped({"reworkDays": 14, "escapedDays": "ninety"}), (14, 90, 1, 1, [("finding", 30.0), ("fix", 30.0)]))
+        self.assertEqual(escaped({"escapedDays": 20}), (14, 20, 0, 0, []))
+        self.assertEqual(escaped({"reworkDays": 60, "escapedDays": 20}), (60, 20, 0, 0, []))
 
 
 if __name__ == "__main__":

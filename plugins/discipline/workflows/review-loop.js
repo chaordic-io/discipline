@@ -139,6 +139,8 @@ const PLAN = {
           since: { type: 'string', description: 'git tree the unit was last fully reviewed at; present => diff-only review' },
           changed: { type: 'array', items: { type: 'string' }, description: 'with since: the unit files changed since then (copy verbatim)' },
           ownChanged: { type: 'array', items: { type: 'string' }, description: 'with since: the same without context files (copy verbatim)' },
+          newlyCovered: { type: 'array', items: { type: 'string' }, description: 'with since: files the unit took in since its last review, existing code read in full (copy verbatim)' },
+          newlyCoveredChanged: { type: 'array', items: { type: 'string' }, description: 'with since: those of newlyCovered also edited since the last review, a change to explain (copy verbatim)' },
           why: { type: 'string', description: 'why the unit changed since its last review: the tasks, commits and proposals behind it (copy verbatim; empty when nothing is known)' },
           checksBase: { type: 'string', description: 'the git tree the checks that judge this unit come from (copy verbatim; empty for the working tree)' },
           checksEdited: { type: 'array', items: { type: 'string' }, description: 'the checks this unit\'s change edits (copy verbatim)' },

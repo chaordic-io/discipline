@@ -417,6 +417,52 @@ class WorkflowPromptTest(unittest.TestCase):
         self.assertNotIn("no task, commit message or proposal on record explains these changes", prompt)
         self.assertNotIn("itself worth a finding", prompt)
 
+    def test_files_a_unit_took_in_are_named_as_existing_code_not_unexplained_changes(self):
+        # Regression (review-loop#1): the plan's `newlyCovered` was dropped, so a module a widened unit
+        # took in looked like a new file no record explains, and drew "unexplained change" findings.
+        prompts = self.run_loop([{"unit": "core", "lenses": ["behaviour"], "reason": "changed", "since": "t",
+                                  "changed": ["src/old.py"], "ownChanged": ["src/old.py"], "newlyCovered": ["src/old.py"],
+                                  "why": ""}])
+        for key in ("review:core", "verify:core"):
+            prompt = prompts[key]
+            self.assertIn("Unit core took in these files since its last review (its paths in units.json were widened): "
+                          "src/old.py.", prompt)
+            self.assertIn("they are existing code, not a change: read them in full", prompt)
+            self.assertIn("Unit core: its only change since its last review is the files it took in, below.", prompt)
+            self.assertNotIn("no task, commit message or proposal on record explains these changes", prompt)
+        self.assertNotIn("itself worth a finding", prompts["review:core"])
+
+    def test_a_taken_in_file_that_was_also_edited_is_still_an_unexplained_change(self):
+        # Regression (delta1#1): every taken-in file was dropped from the unit's own changes, so an edit to
+        # one that no record explains (the edit that widened the unit) was reviewed as long-standing code.
+        prompts = self.run_loop([{"unit": "core", "lenses": ["behaviour"], "reason": "changed", "since": "t",
+                                  "changed": ["src/new.py", "src/old.py"], "ownChanged": ["src/new.py", "src/old.py"],
+                                  "newlyCovered": ["src/new.py", "src/old.py"], "newlyCoveredChanged": ["src/new.py"],
+                                  "why": ""}])
+        for key in ("review:core", "verify:core"):
+            prompt = prompts[key]
+            self.assertIn("no task, commit message or proposal on record explains these changes", prompt)
+            self.assertIn("Unit core took in these files since its last review", prompt)
+            self.assertIn("Of these, src/new.py also changed since that review: that change is a change of the unit "
+                          "like any other, not existing code.", prompt)
+            self.assertNotIn("its only change since its last review is the files it took in", prompt)
+        self.assertIn("itself worth a finding", prompts["review:core"])
+        # A file the plan says changed but the unit didn't take in is not named as taken in and edited.
+        prompts = self.run_loop([{"unit": "core", "lenses": ["behaviour"], "reason": "changed", "since": "t",
+                                  "changed": ["src/old.py"], "ownChanged": ["src/old.py"], "newlyCovered": ["src/old.py"],
+                                  "newlyCoveredChanged": ["src/other.py", 3], "why": ""}])
+        self.assertNotIn("Of these,", prompts["review:core"])
+        self.assertNotIn("itself worth a finding", prompts["review:core"])
+
+    def test_a_unit_that_took_in_files_and_changed_others_is_still_changed(self):
+        prompts = self.run_loop([{"unit": "core", "lenses": ["behaviour"], "reason": "changed", "since": "t",
+                                  "changed": ["src/a.py", "src/old.py"], "ownChanged": ["src/a.py", "src/old.py"],
+                                  "newlyCovered": ["src/old.py"], "why": ""}])
+        prompt = prompts["review:core"]
+        self.assertIn("no task, commit message or proposal on record explains these changes", prompt)
+        self.assertIn("itself worth a finding", prompt)
+        self.assertIn("Unit core took in these files since its last review", prompt)
+
     def test_the_delta_reviewer_gets_only_the_context_of_the_units_the_fixer_worked_on(self):
         prompts = self.run_loop([{"unit": "core", "lenses": ["behaviour"], "reason": "changed", "since": "t", "changed": ["src/a.py"],
                                   "why": self.WHY},
@@ -434,6 +480,8 @@ class WorkflowPromptTest(unittest.TestCase):
         text = (PLUGIN / "workflows" / "review-loop.js").read_text()
         plan = text.split("const PLAN = {", 1)[1].split("\n}\n", 1)[0]
         self.assertIn("why: { type: 'string'", plan)
+        self.assertIn("newlyCovered: { type: 'array'", plan)
+        self.assertIn("newlyCoveredChanged: { type: 'array'", plan)
 
 
 if __name__ == "__main__":

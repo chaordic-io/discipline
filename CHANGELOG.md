@@ -44,8 +44,10 @@ adapters are later phases, each a proposal of its own.
   `fixes:` in its front matter, `discipline tasks new --fixes <ref>`, or one building an answer that
   changed what was built); `discipline trace` shows it per commit, flagging a value that is neither a
   commit nor a task id. `discipline retro` gains the `escaped` signal (fixes whose changed lines blame to
-  reviewed commits, and confirmed findings in code the same lens passed before, within
-  `retro.reworkDays`), and `discipline report` draws it. The working guide and the `.agents/WORKING.md`
+  reviewed commits, and confirmed findings in code the same lens passed before, within a window of its
+  own, `retro.escapedDays` in `.claude/review/project.json`, 90 days by default; `retro.reworkDays`
+  keeps limiting rework only), `retro --json` gains `escapedDays` beside `reworkDays`, and
+  `discipline report` draws it, naming the window. The working guide and the `.agents/WORKING.md`
   template ask for the trailer on a fix committed by hand (docs/SPEC.md §6.1).
 - **The guides.** The retro guide reads the escaped defects and the per-step figures; the README says
   which harness runs the loops and what is harness-neutral already.

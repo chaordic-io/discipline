@@ -684,8 +684,12 @@ def cmd_plan(a) -> None:
             # Files the unit took in since its base are read in full: the diff is against the base without them.
             added = newly_covered(units[entry["unit"]], entry["since"])
             if added:
+                # Those also edited since the base are a change too, for reviewers to explain (§6.2).
+                edited = differing(entry["since"], tree, added)
                 entry["since"] = tree_without(entry["since"], added)
                 entry["newlyCovered"] = added
+                if edited:
+                    entry["newlyCoveredChanged"] = edited
                 pin_trees({entry["since"]})
             entry["changed"] = changed_files(entry["since"], tree, units[entry["unit"]])
             # The unit's own files only: a changed context file (a contract) makes a lens stale, but it
@@ -1197,6 +1201,12 @@ def newly_covered(unit: dict, since: str) -> list[str]:
     known = [u for u in then.get("units") or [] if isinstance(u, dict) and u.get("id") == unit["id"]]
     old = known[0] if known else {}
     return sorted(p for p in tree_entries(since) if _covers(unit, p) and not _covers(old, p))
+
+
+def differing(a: str, b: str, paths: list[str]) -> list[str]:
+    """The `paths` whose content differs between trees `a` and `b` (added, removed or edited), sorted."""
+    ea, eb = tree_entries(a), tree_entries(b)
+    return sorted(p for p in set(paths) if ea.get(p) != eb.get(p))
 
 
 def tree_without(tree: str, paths: list[str]) -> str:
