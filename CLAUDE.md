@@ -127,8 +127,8 @@ sweep. It is incremental and cheap when little has changed:
 - **Who answers review questions and assumptions:** the maintainer (`.agents/USER.md`).
 - **Branches:** review on the branch before its pull request; CI runs the gate on every pull request.
   The ledger, history, trees and runs log in `.claude/review/` are committed and merge by keeping both sides.
-- **Units and lenses:** `.claude/review/units.json` splits the repo into units, each with the lenses
-  that apply to it. Which lenses exist at all follows from `.agents/profile.json`
+- **Units and lenses:** `.claude/review/units.yaml` splits the repo into units, each with the lenses
+  that apply to it. Which lenses exist at all follows from `.agents/profile.yaml`
   (`discipline lenses show`); after changing the profile, run `discipline lenses apply` and add
   any new lens to the units where it applies. A unit's `context` lists files outside it that also make
   a lens stale (the API contract for the contracts lens).

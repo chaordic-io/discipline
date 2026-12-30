@@ -6,12 +6,12 @@ disable-model-invocation: true
 # Upgrade a repository to the current discipline version
 
 1. **Versions.** `discipline --version` is the plugin's version. The project's is `discipline` in
-   `.agents/profile.json` (missing means it was set up before versions were stamped: treat it as the
-   oldest). If they are equal, say so and stop.
+   `.agents/profile.yaml` (`.agents/profile.json` in a project set up before 0.9.0; missing means it
+   was set up before versions were stamped: treat it as the oldest). If they are equal, say so and stop.
 2. **Read the changelog** between the two versions: `CHANGELOG.md` at the root of the plugin's
    repository (https://github.com/chaordic-io/discipline). Each release lists its migration notes:
-   renamed or moved files, new profile fields, changed `units.json` or `project.json` formats, new
-   lenses.
+   renamed or moved files, new profile fields, changed `units.yaml` or `project.yaml` formats
+   (`units.json` and `project.json` before 0.9.0), new lenses.
 3. **New files:** `discipline init --dry-run` lists templates the project doesn't have yet; run
    `discipline init` to add them (it never overwrites). For each existing file that a migration note
    says changed in the templates, compare it with the plugin's
@@ -22,11 +22,21 @@ disable-model-invocation: true
    overlay (`discipline overlays` lists them), tell the user, so they can check it still fits.
 4. **Apply the migration notes** in order, one release at a time. Show the user any note that needs a
    decision (a new lens, a new profile question) as one batch, with a recommendation each.
+   **Configs in YAML** (0.9.0, where its migration note asks for it): while `.agents/profile.json`,
+   `.claude/review/project.json` or `.claude/review/units.json` is there (`discipline check` warns
+   "is the old format"), run `discipline config migrate --dry-run` and show the user what it prints: the
+   YAML it would write and the JSON files it would delete. Check `git status` for those JSON files too:
+   git keeps only a file committed as it is, so tell the user which ones have uncommitted changes or were
+   never committed (or commit them first). With their go-ahead, run `discipline config migrate`: it
+   writes each YAML file, checks it loads to the JSON's value, then deletes the JSON file and names it,
+   saying whether git still has it. A config it kept (exit 1) says why: both files present (delete the
+   one the user doesn't want, then run it again), a JSON file that doesn't parse or fails the schema (fix it, then
+   run it again). Do this before the steps below, which edit the configs.
 5. **Profile and lenses:** answer any new profile fields, then `discipline lenses apply`; add newly
    enabled lenses to the units where they apply and fill their sections of
    `.agents/review-context.md`. **Reserved lens names:** a custom lens may not be named `builder` or
    after a plugin skill, and a release that adds a skill reserves its name (0.7.0 the existing skills,
-   0.8.0 `tasks`). Check `customLenses` in `.agents/profile.json` for one (`discipline check` fails on
+   0.8.0 `tasks`). Check `customLenses` in `.agents/profile.yaml` for one (`discipline check` fails on
    it and lists the reserved names); propose a new name to the user, then rename it with the steps the
    release's migration note gives (the profile key and `overrides`, the checklist file, the
    review-context section, the units). An overlay named after the old lens is the project's: ask the
@@ -37,7 +47,7 @@ disable-model-invocation: true
    says, to be committed on its own, apart from the rest of the upgrade). Never record an acceptance
    on your own judgement.
 7. **Pin the new version** in the gate (the `uvx --from "git+…@v<version>…"` line) and set
-   `discipline` in `.agents/profile.json` to the new version.
+   `discipline` in `.agents/profile.yaml` to the new version.
 8. **Verify:** `discipline check`, then the full gate. Fix what fails.
 9. **Record** a decision in `docs/decisions/` ("Upgraded discipline from <old> to <new>") with what changed
    for this project and the decisions taken; update this branch's work file and, if the roadmap

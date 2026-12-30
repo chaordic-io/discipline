@@ -118,8 +118,8 @@ def old_format_warnings(root: Path | str | None = None) -> list[str]:
 
 
 def _both(yaml_rel: str, json_rel: str) -> ConfigError:
-    return ConfigError(f"two sources of truth: `{yaml_rel}` and `{json_rel}`; keep one (`discipline config migrate` "
-                       "keeps the YAML)", yaml_rel, reason="both")
+    return ConfigError(f"two sources of truth: `{yaml_rel}` and `{json_rel}`; keep one: delete the file you "
+                       "don't want (git keeps a committed one)", yaml_rel, reason="both")
 
 
 def parse(text: str, source: str) -> tuple[object, dict]:
@@ -582,3 +582,198 @@ def report(root: Path | str | None = None) -> Report:
             continue
         out.issues += [i for i in found_issues if not (name == "profile" and i.level == PROBLEM)]
     return out
+
+
+# ---------------------------------------------------------------- migration
+
+COMMENT = "_comment"  # the older JSON files' comments: a string, or a list of strings one line each
+_WRAP = 100  # columns a migrated comment is wrapped to
+
+
+def _comment_text(value, indent: int) -> str:
+    """A `_comment` value as the lines of a YAML comment: each string (each item of a list) wrapped to
+    `_WRAP` columns at `indent`; anything else as its JSON."""
+    import textwrap  # noqa: PLC0415  (only the migration needs it)
+    items = value if isinstance(value, list) else [value]
+    width = max(40, _WRAP - indent - 2)
+    out: list[str] = []
+    for item in items:
+        text = item if isinstance(item, str) else json.dumps(item)
+        out += textwrap.wrap(text, width, break_long_words=False, break_on_hyphens=False) or [""]
+    return "\n".join(out)
+
+
+def _uncommented(value, path_: tuple, comments: dict):
+    """`value` without its `_comment` keys (at every depth), each one's text put in `comments` under the
+    path of the mapping that held it."""
+    if isinstance(value, dict):
+        if COMMENT in value:
+            comments[path_] = _comment_text(value[COMMENT], 2 * len(path_))
+        return {k: _uncommented(v, (*path_, k), comments) for k, v in value.items() if k != COMMENT}
+    if isinstance(value, list):
+        return [_uncommented(v, (*path_, n), comments) for n, v in enumerate(value)]
+    return value
+
+
+def template_file(name: str) -> Path | None:
+    """The plugin's bootstrap template of config `name` (its YAML file), None when the plugin has none."""
+    from . import init  # noqa: PLC0415  (init imports this module)
+    yaml_rel = names(name)[0]
+    for src, dst in init.MAPPING:
+        if src.endswith("/") and yaml_rel.startswith(dst):
+            file = init.templates() / (src + yaml_rel[len(dst):])
+            return file if file.is_file() else None
+    return None
+
+
+def template_comments(text: str, source: str = "<template>") -> dict[tuple, str]:
+    """The comment written directly before each mapping key of a YAML text (no blank line between, at
+    the key's indentation), by key path; keys inside lists are left out (a project's list items aren't
+    the template's). The comment at the top of the file, apart from the first key by a blank line, is
+    not a key's."""
+    parser = yamlconf._Parser(text, source)  # noqa: SLF001  (the key positions only the parser knows)
+    parser.document()
+    out: dict[tuple, str] = {}
+    for path_, (line, col, _after) in parser.keys.items():
+        if not path_ or not all(isinstance(k, str) for k in path_):
+            continue
+        above: list[str] = []
+        i = line - 1
+        while i >= 0:
+            raw = parser.raw[i]
+            stripped = raw.lstrip(" ")
+            if not stripped.startswith("#") or len(raw) - len(stripped) != col:
+                break
+            above.append(stripped[1:].removeprefix(" ").rstrip())
+            i -= 1
+        if above:
+            out[path_] = "\n".join(reversed(above))
+    return out
+
+
+def _keys_of(value, path_: tuple = ()):
+    """The paths of `value`'s mapping keys reached through mappings only."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield (*path_, k)
+            yield from _keys_of(v, (*path_, k))
+
+
+def _spaced(text: str, header: int) -> str:
+    """`dumps`' text laid out as the templates are: a blank line after the comment at the top (its first
+    `header` lines) and, when any top-level key has a comment, between the top-level keys (a key's
+    comment goes with it)."""
+    lines = text.split("\n")
+    body = lines[header:]
+    out = lines[:header] + ([""] if header and body and body[0] else [])
+    spaced = any(line.startswith("#") for line in body)
+    for line in body:
+        top = line[:1] not in ("", " ", "-")
+        if spaced and top and out and out[-1] and not out[-1].startswith("#"):
+            out.append("")
+        out.append(line)
+    return "\n".join(out)
+
+
+def to_yaml(value, template: str | None = None) -> tuple[object, str]:
+    """(the value without its `_comment` keys, its YAML text) for a config's older JSON value: the
+    top-level `_comment` the comment at the top, deeper ones a comment before their mapping, and the
+    template's (`template`, its YAML text) comment before each key the value has."""
+    comments: dict[tuple, str] = {}
+    plain = _uncommented(value, (), comments)
+    if template:
+        keys = set(_keys_of(plain))
+        for path_, text in template_comments(template).items():
+            if path_ in keys:
+                comments[path_] = f"{text}\n{comments[path_]}" if path_ in comments else text
+    header = len(comments[()].split("\n")) if () in comments else 0
+    return plain, _spaced(yamlconf.dumps(plain, comments), header)
+
+
+def _committed(root: Path, rel_path: str) -> bool:
+    """Whether git has `rel_path` as it is in the working tree, in HEAD."""
+    blob = _blob("HEAD", rel_path, root)
+    try:
+        return blob is not None and blob == (root / rel_path).read_bytes()
+    except OSError:
+        return False
+
+
+def migrate(root: Path | str | None = None, dry_run: bool = False, show=print) -> int:
+    """`discipline config migrate`: each config that has only its JSON file gets its YAML file, written by
+    `to_yaml`, checked to load (schema included) to the same value as the JSON (`_comment` keys aside), and
+    only then its JSON file deleted. One line per file through `show`. 0 when every config was migrated or
+    already YAML, 1 otherwise; `dry_run` says what it would write and delete, and changes nothing."""
+    base = _root(root)
+    ok, any_found = True, False
+    for name in CONFIGS:
+        yaml_rel, json_rel = names(name)
+        has_yaml, has_json = (base / yaml_rel).is_file(), (base / json_rel).is_file()
+        if not has_json:
+            if has_yaml:
+                any_found = True
+                show(f"{yaml_rel}: already YAML, left as it is")
+            continue
+        any_found = True
+        if has_yaml:
+            ok = False
+            show(f"kept {json_rel}: {_both(yaml_rel, json_rel)}; nothing written")
+            continue
+        try:
+            value = _finish(name, (base / json_rel).read_text(encoding="utf-8"), json_rel, validate=True)
+            tpl = template_file(name)
+            plain, text = to_yaml(value, tpl.read_text(encoding="utf-8") if tpl else None)
+            back = _finish(name, text, yaml_rel, validate=True)
+            if not yamlconf._same(back, plain):  # noqa: SLF001  (the one comparison of loaded values)
+                raise ConfigError(f"{yaml_rel} would not load to the value of {json_rel}", yaml_rel)
+        except (ConfigError, OSError, UnicodeDecodeError, yamlconf.YamlError) as e:
+            ok = False
+            show(f"kept {json_rel}: {e}; nothing written")
+            continue
+        if dry_run:
+            show(f"would write {yaml_rel} (the value of {json_rel}):")
+            show("\n".join(f"    {line}" if line else "" for line in text.rstrip("\n").split("\n")))
+            show(f"would delete {json_rel}")
+            continue
+        committed = _committed(base, json_rel)
+        (base / yaml_rel).write_text(text, encoding="utf-8")
+        try:
+            same = yamlconf._same(load_file(name, base / yaml_rel), plain)  # noqa: SLF001  (as above)
+        except ConfigError:
+            same = False
+        if not same:
+            (base / yaml_rel).unlink()
+            ok = False
+            show(f"kept {json_rel}: {yaml_rel} did not read back as written; removed it, nothing changed")
+            continue
+        (base / json_rel).unlink()
+        show(f"wrote {yaml_rel} (the value of {json_rel})")
+        show(f"deleted {json_rel} " + ("(git still has it)" if committed else
+                                       "(it wasn't committed as it was: git doesn't have it; its value is in "
+                                       f"{yaml_rel})"))
+    if not any_found:
+        show("no config files: nothing to migrate")
+    return 0 if ok else 1
+
+
+CONFIG_HELP = """The config files people edit (.agents/profile.yaml, .claude/review/project.yaml,
+.claude/review/units.yaml).
+
+    discipline config migrate [--dry-run]
+
+migrate: each config that has only its older JSON file gets its YAML file, with the same value (checked,
+schema included, before anything is deleted); its `_comment` keys become comments, and the template's
+comment is added before each key the file has. Then the JSON file is deleted, and the command says so,
+and whether git still has it (only when it was committed as it is). A config already in YAML is left
+alone; one with both files is an error, with nothing written. --dry-run prints what it would write and
+delete, and changes nothing. Exit 0 when every config was migrated or already YAML, 1 otherwise."""
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse  # noqa: PLC0415  (only the command needs it)
+    p = argparse.ArgumentParser(prog="discipline config", description=CONFIG_HELP,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("cmd", choices=["migrate"])
+    p.add_argument("--dry-run", action="store_true", help="print what it would write and delete; change nothing")
+    a = p.parse_args(argv)
+    return migrate(dry_run=a.dry_run)

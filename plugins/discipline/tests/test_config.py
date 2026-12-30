@@ -10,6 +10,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1]
@@ -91,7 +92,10 @@ class LoadTest(unittest.TestCase):
         with self.assertRaises(config.ConfigError) as e:
             config.load("project", self.f.root)
         self.assertIn(f"two sources of truth: `{PROJECT_YAML}` and `{PROJECT_JSON}`", str(e.exception))
-        self.assertIn("`discipline config migrate` keeps the YAML", str(e.exception))
+        # docs/SPEC.md §5 (`discipline config migrate`): with both files present migrate writes nothing, so
+        # the hint names what resolves it (review finding method#2), not migrate keeping the YAML.
+        self.assertIn("keep one: delete the file you don't want (git keeps a committed one)", str(e.exception))
+        self.assertNotIn("`discipline config migrate` keeps", str(e.exception))
         self.assertEqual(config.old_format(self.f.root), [], "a JSON file next to its YAML file is not read")
 
     def test_neither_file_gives_the_default(self):
@@ -713,6 +717,757 @@ class SessionHookTest(unittest.TestCase):
     def test_it_stays_quiet_without_a_profile(self):
         (self.repo.root / PROFILE_JSON).unlink()
         self.assertEqual(self.hook().strip(), "")
+
+
+def _plain(value):
+    """A JSON config's value without its `_comment` keys, at every depth: what its YAML file loads to."""
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items() if k != "_comment"}
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    return value
+
+
+class GitFolder(Folder):
+    """A real git repository in a temporary folder (E5) holding only the configs a test writes."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        for args in (("init", "-q", "-b", "main"), ("config", "user.email", "t@example.invalid"),
+                     ("config", "user.name", "t"), ("config", "commit.gpgsign", "false")):
+            self.git(*args)
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, text=True,
+                              env=clean_env()).stdout
+
+    def commit(self) -> None:
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "configs")
+
+    def files(self) -> dict:
+        """Every file under the folder but .git, with its bytes."""
+        return {p.relative_to(self.root).as_posix(): p.read_bytes() for p in sorted(self.root.rglob("*"))
+                if p.is_file() and ".git" not in p.relative_to(self.root).parts}
+
+    def migrate(self, dry_run: bool = False) -> tuple[int, str]:
+        out: list[str] = []
+        rc = config.migrate(self.root, dry_run, out.append)
+        return rc, "\n".join(out)
+
+    def cli(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([str(PLUGIN / "bin" / "discipline"), *args], capture_output=True, text=True,
+                              env=clean_env(), cwd=self.root)
+
+
+class MigrateTest(unittest.TestCase):
+    """`discipline config migrate` (docs/proposals/configs-in-yaml.md §3.5; docs/SPEC.md §5 "The config files
+    and their loader"): each JSON-only config becomes YAML loading to the same value, `_comment` keys aside,
+    and only then is the JSON file deleted, the command naming it."""
+
+    def setUp(self):
+        self.f = GitFolder()
+
+    def tearDown(self):
+        self.f.close()
+
+    def assert_migrates(self, texts: dict[str, str]) -> str:
+        """`texts` ({config name: its JSON text}) written and committed, then migrated: exit 0, each YAML file
+        loading to its JSON value without `_comment`, each JSON file gone and named as deleted. The output."""
+        for name, text in texts.items():
+            self.f.write(config.names(name)[1], text)
+        self.f.commit()
+        rc, out = self.f.migrate()
+        self.assertEqual(rc, 0, out)
+        for name, text in texts.items():
+            yaml_rel, json_rel = config.names(name)
+            self.assertFalse((self.f.root / json_rel).exists(), json_rel)
+            self.assertEqual(config.load(name, self.f.root), _plain(json.loads(text)), name)
+            self.assertEqual(config.rel(name, self.f.root), yaml_rel)
+            self.assertIn(f"wrote {yaml_rel} (the value of {json_rel})", out)
+            self.assertIn(f"deleted {json_rel} (git still has it)", out)
+        self.assertEqual(config.old_format(self.f.root), [])
+        return out
+
+    def test_the_old_templates_json_configs_migrate_to_the_same_value(self):
+        self.assert_migrates({"profile": TEMPLATE_PROFILE_JSON, "project": TEMPLATE_PROJECT_JSON,
+                              "units": TEMPLATE_UNITS_JSON})
+
+    def test_this_repositorys_json_configs_migrate_to_the_same_value(self):
+        self.assert_migrates({"profile": OWN_PROFILE_JSON, "project": OWN_PROJECT_JSON, "units": OWN_UNITS_JSON})
+        text = (self.f.root / UNITS_YAML).read_text()
+        # The top-level `_comment` is the comment at the top, apart from the first key's by a blank line.
+        self.assertTrue(text.startswith("# Review units for the review-loop workflow (ADAPT: "), text[:200])
+        self.assertIn("\n\n# Every lens in use, written by `discipline lenses apply`", text)
+        header = text[:text.index("\n\n")].splitlines()
+        self.assertEqual(len(header), 10)
+        self.assertTrue(all(len(line) <= 100 for line in header), header)
+
+    def test_each_config_migrates_alone(self):
+        for name, text in (("profile", OWN_PROFILE_JSON), ("project", TEMPLATE_PROJECT_JSON), ("units", OWN_UNITS_JSON)):
+            with self.subTest(name):
+                self.f.close()
+                self.f = GitFolder()
+                out = self.assert_migrates({name: text})
+                self.assertEqual(len(out.splitlines()), 2, out)
+
+    def test_the_test_fixtures_json_configs_migrate_through_the_command(self):
+        repo = json_era(Repo())
+        try:
+            values = {n: _plain(json.loads((repo.root / config.names(n)[1]).read_text())) for n in config.CONFIGS}
+            r = repo.run("config", "migrate")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            for name in config.CONFIGS:
+                yaml_rel, json_rel = config.names(name)
+                self.assertEqual(config.load(name, repo.root), values[name])
+                self.assertIn(f"deleted {json_rel} (git still has it)", r.stdout)
+                self.assertIn(f"# {name} settings\n", (repo.root / yaml_rel).read_text())
+            self.assertEqual(repo.run("check").returncode, 0)
+        finally:
+            repo.close()
+
+    def test_comments_top_level_and_nested_and_the_templates_per_key_ones(self):
+        self.f.write(PROJECT_JSON, json.dumps({
+            "_comment": ["Our settings.", "Second line."],
+            "gate": "make check",
+            "commits": {"_comment": "Agents commit here.", "by": "agent", "push": "user"},
+            "build": {"batch": {"_comment": "Batches of two.", "tasks": 2}},
+            "testGlobs": ["tests/**"]}))
+        self.f.commit()
+        self.assertEqual(self.f.migrate()[0], 0)
+        text = (self.f.root / PROJECT_YAML).read_text()
+        self.assertTrue(text.startswith("# Our settings.\n# Second line.\n\n# The full gate: a runnable command."), text)
+        self.assertIn("# The full gate: a runnable command. `discipline tasks built` runs it, and it passes before "
+                      "every commit.\ngate: make check\n", text)
+        # The template's comment on `commits`, then the file's own.
+        self.assertRegex(text, r"# The commit policy for tools\.[^\n]*\n(#[^\n]*\n)*# Agents commit here\.\ncommits:\n")
+        self.assertIn("  # Batches of two.\n  batch:\n    tasks: 2\n", text)
+        # Keys the file doesn't have get no comment; a key the template doesn't comment gets none.
+        self.assertNotIn("starts the product and checks it from outside", text)
+        self.assertNotIn("# The project's name", text)
+        self.assertIn("\ntestGlobs: [tests/**]\n", text)
+        self.assertNotIn("_comment", text)
+        self.assertEqual(config.load("project", self.f.root),
+                         {"gate": "make check", "commits": {"by": "agent", "push": "user"},
+                          "build": {"batch": {"tasks": 2}}, "testGlobs": ["tests/**"]})
+
+    def test_a_comment_on_a_list_item(self):
+        self.f.write(UNITS_JSON, json.dumps({"lenses": ["security"], "units": [
+            {"_comment": "The core.", "id": "core", "include": ["src/**"], "lenses": ["security"]}]}))
+        self.f.commit()
+        self.assertEqual(self.f.migrate()[0], 0)
+        self.assertIn("units:\n  # The core.\n  - id: core\n", (self.f.root / UNITS_YAML).read_text())
+
+    def test_template_comments(self):
+        text = textwrap.dedent("""\
+            # the top of the file
+
+            # a's comment
+            a: 1
+            b:
+              # c's comment,
+              # two lines
+              c: 2
+                # not d's: deeper than it
+              d: 3
+            # e's
+            e:
+              - id: x  # items are left out
+            """)
+        self.assertEqual(config.template_comments(text),
+                         {("a",): "a's comment", ("b", "c"): "c's comment,\ntwo lines", ("e",): "e's"})
+
+    def test_dry_run_changes_no_file_and_says_what_it_would_do(self):
+        self.f.write(PROFILE_JSON, OWN_PROFILE_JSON)
+        self.f.write(PROJECT_JSON, OWN_PROJECT_JSON)
+        self.f.commit()
+        before = self.f.files()
+        rc, out = self.f.migrate(dry_run=True)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.f.files(), before)
+        for name in ("profile", "project"):
+            yaml_rel, json_rel = config.names(name)
+            self.assertIn(f"would write {yaml_rel} (the value of {json_rel}):", out)
+            self.assertIn(f"would delete {json_rel}", out)
+        self.assertIn("    discipline: 0.8.1\n", out)
+        self.assertNotIn("wrote ", out)
+        self.assertNotIn("deleted ", out)
+
+    def test_a_second_run_is_a_no_op(self):
+        self.assert_migrates({"profile": OWN_PROFILE_JSON, "units": OWN_UNITS_JSON})
+        after = self.f.files()
+        rc, out = self.f.migrate()
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.f.files(), after)
+        self.assertEqual(out.splitlines(), [f"{PROFILE_YAML}: already YAML, left as it is",
+                                            f"{UNITS_YAML}: already YAML, left as it is"])
+
+    def test_both_files_present_is_an_error_with_nothing_written(self):
+        self.f.write(PROJECT_JSON, OWN_PROJECT_JSON)
+        self.f.write(PROJECT_YAML, "gate: make test\n")
+        self.f.write(PROFILE_JSON, OWN_PROFILE_JSON)
+        self.f.commit()
+        rc, out = self.f.migrate()
+        self.assertEqual(rc, 1)
+        self.assertIn(f"kept {PROJECT_JSON}: two sources of truth: `{PROJECT_YAML}` and `{PROJECT_JSON}`", out)
+        self.assertEqual((self.f.root / PROJECT_YAML).read_text(), "gate: make test\n")
+        self.assertEqual((self.f.root / PROJECT_JSON).read_text(), OWN_PROJECT_JSON)
+        # The other configs are still migrated.
+        self.assertIn(f"deleted {PROFILE_JSON} (git still has it)", out)
+
+    def test_a_value_failing_the_schema_keeps_its_json_file_and_exits_1(self):
+        self.f.write(PROJECT_JSON, json.dumps({"gate": 3}))
+        self.f.write(UNITS_JSON, "{not json")
+        self.f.commit()
+        before = self.f.files()
+        rc, out = self.f.migrate()
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.f.files(), before)
+        self.assertIn(f"kept {PROJECT_JSON}: `gate` in {PROJECT_JSON} must be a string or null, not 3; nothing written", out)
+        self.assertIn(f"kept {UNITS_JSON}: {UNITS_JSON}: not valid JSON", out)
+        self.assertTrue(all(line.endswith("nothing written") for line in out.splitlines()), out)
+
+    def test_a_value_that_does_not_round_trip_keeps_its_json_file(self):
+        # The YAML text is checked against the JSON value before anything is written: a writer that changed
+        # a value (here simulated) stops that file.
+        self.f.write(PROJECT_JSON, json.dumps({"gate": "make check"}))
+        self.f.commit()
+        before = self.f.files()
+        with unittest.mock.patch.object(config, "_spaced", lambda text, header: text.replace("make check", "make test")):
+            rc, out = self.f.migrate()
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.f.files(), before)
+        self.assertEqual(out, f"kept {PROJECT_JSON}: {PROJECT_YAML} would not load to the value of {PROJECT_JSON}; "
+                              "nothing written")
+
+    def test_an_uncommitted_json_file_is_named_as_not_in_git(self):
+        self.f.write(PROFILE_JSON, OWN_PROFILE_JSON)
+        rc, out = self.f.migrate()
+        self.assertEqual(rc, 0)
+        self.assertIn(f"deleted {PROFILE_JSON} (it wasn't committed as it was: git doesn't have it; its value is "
+                      f"in {PROFILE_YAML})", out)
+        self.assertNotIn("git still has it", out)
+
+    def test_no_configs_is_nothing_to_migrate(self):
+        self.assertEqual(self.f.migrate(), (0, "no config files: nothing to migrate"))
+
+    def test_the_command_and_its_help(self):
+        r = self.f.cli("config", "--help")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("discipline config migrate [--dry-run]", r.stdout)
+        self.f.write(PROFILE_JSON, OWN_PROFILE_JSON)
+        self.f.commit()
+        r = self.f.cli("config", "migrate", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"would delete {PROFILE_JSON}", r.stdout)
+        self.assertTrue((self.f.root / PROFILE_JSON).exists())
+        r = self.f.cli("config", "migrate")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"deleted {PROFILE_JSON} (git still has it)", r.stdout)
+
+
+class MigrateChangesNoCheckTest(unittest.TestCase):
+    """docs/SPEC.md §6.3: the checks come from before the change, and `config.load_at` compares by value, so
+    running `config migrate` on a reviewed repository makes no unit stale."""
+
+    def test_the_command_alone_makes_no_unit_stale(self):
+        repo = json_era(Repo())
+        try:
+            repo.review_everything()
+            repo.commit("reviewed")
+            r = repo.run("config", "migrate")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            plan = json.loads(repo.run("review", "plan", "--max-units", "10").stdout)
+            self.assertEqual(plan["selected"], [])
+            self.assertEqual(repo.status_row().count("ok"), len(repo.status_row()))
+        finally:
+            repo.close()
+
+
+# ---------------------------------------------------------------- fixtures of `config migrate`
+# The bootstrap templates' JSON configs as the plugin shipped them before they became YAML (commit f71d7b3^,
+# docs/tasks/configs-in-yaml/05), and this repository's own three JSON configs as they were before
+# configs-in-yaml/04 migrated them: kept here, so the migration is tested on them in a temporary folder
+# (E5), never on this repository, and stays tested after the files themselves are gone.
+TEMPLATE_PROFILE_JSON = r'''{
+  "_comment": "The project profile: what kind of product this is. discipline lenses turns it into the review lenses (show / apply / check). Fill it from the bootstrap questions; allowed values are listed in discipline lenses. Re-run `discipline lenses apply` whenever it changes. 'specRules' is null, or switches on the gate check that every business rule in the spec is pinned by a test (see discipline spec-rules). 'ai' lists how the product uses models (rag, assistive, agentic; [] for none); with any mode, 'aiEvals' says where prompts and their eval sets live (see discipline ai-evals). 'decisionsElsewhere' lists folders of decisions recorded before discipline was adopted (e.g. [\"docs/adr\"]), which stay where they are and are searched too. 'overrides' turns a lens on or off by hand, with the reason ('add', 'remove'), or replaces a built-in lens's rule ('rules': {lens: {when, why}}). 'customLenses' adds the project's own lenses, {name: {checklist, why, secondOpinion?, when?}}: create one with `discipline lenses new`; with 'when', it is on only while that rule holds.",
+  "product": "<PROJECT>: one line on what it is and who it is for",
+  "kinds": [],
+  "languages": ["en"],
+  "interfaces": [],
+  "performance": "normal",
+  "data": "<PROJECT>: the sensitive data it holds (personal data, payments, health, several tenants), or none",
+  "specRules": null,
+  "ai": [],
+  "aiEvals": null,
+  "decisionsElsewhere": [],
+  "customLenses": {},
+  "overrides": {
+    "add": {},
+    "remove": {}
+  }
+}
+'''
+
+TEMPLATE_PROJECT_JSON = r'''{
+  "_comment": "This project's settings for the review-loop workflow; the workflow itself is generic. Every field is optional: a missing one uses the workflow's generic default. A worked example is in /discipline:stack (reference/examples/go-react-postgres.md). `gate` must be a runnable command: `discipline tasks built` runs it. `affectedGate` (optional; empty means none) is a command that runs only the checks affected by the changed files, which builders and fixers run through `discipline gate --affected` while building (the full gate still runs before every commit): it gets the changed files in place of `{files}` (space separated, shell quoted) or, without `{files}`, on standard input, one per line; the stack's own tools decide what is affected (examples: Go's test cache, `nx affected`, `pytest --testmon`). `smoke` (optional; empty means none) is a command that starts the product and checks it from outside (examples: an HTTP health check after start-up, a browser script, a run of the CLI), for products with something to run (web apps, services, mobile and desktop apps): `discipline tasks built --strict` and `discipline build commit` run it after the gate passes, a failure fails like the gate's, and the commit's `Verified:` line names it; it gets 300 seconds unless given as {\"command\": \"...\", \"timeout\": seconds}, and its process group is stopped when it ends (what it starts outside that group, such as containers or detached daemons, it stops itself, for example with a trap that runs `docker compose down`); lint and tests stay the gate.`testGlobs` says which files are tests (fnmatch globs like units.json, such as **/test_* or src/**/*.spec.ts; left out, as here, the generic defaults apply: test_*, *_test.*, *.test.*, *.spec.*, tests/, test/, __tests__/, spec/, specs/). `build` sets the build loop: `concurrency` (tasks built at once; more than 1 builds in parallel worktrees), `maxTasks` per run and `batch` (`{\"tasks\": N, \"lines\": M}`: how many tasks, and changed lines of code, it builds before one review, one full gate and one commit for them all; 1 task by default, and always 1 without an `affectedGate`; retro proposes a larger batch only once the records show it costs no first-time quality). `commits` is the commit policy for tools: `by` (user | agent: whether the build loop commits), `push` (user | agent: whether the build loop pushes the branch to its upstream after each commit, with `discipline build push`, never forced; user when absent), `pushDefault` (true lets it push the default branch; false when absent),`granularity` (task | proposal: per proposal means a branch per proposal, a commit per task on it, squash-merged) and `since` (the date this policy took effect; commits after it carry Task:/Proposal: trailers). `.agents/WORKING.md` \"Git\" says the same in words, and `discipline check` fails when `by` or `push` disagrees with it.",
+  "name": "<PROJECT>",
+  "docs": "CLAUDE.md and docs/SPEC.md",
+  "gate": "make check",
+  "affectedGate": "",
+  "smoke": "",
+  "fixGate": "`make lint` and `discipline check`",
+  "affectedTests": "the test files covering the files you changed, and those of modules importing them",
+  "targetedChecks": "the single test files or packages you touched, and the linter for the touched part of the repo",
+  "scriptCheckable": "lockfiles (check them through the manifest, `git diff` and targeted searches)",
+  "deltaFocus": "bugs or regressions introduced, new code without tests (or tests that don't assert the behaviour), and tests weakened or re-pinned to match the code without a spec change or decision behind it",
+  "_adapt": "ADAPT: set name, gate, affectedGate (or leave it empty), smoke (or leave it empty when there is nothing to run), fixGate, affectedTests and targetedChecks to this project's commands; add translation catalogues to scriptCheckable if localisation is on",
+  "build": {
+    "concurrency": 1,
+    "maxTasks": 8,
+    "batch": {
+      "tasks": 1
+    }
+  },
+  "commits": {
+    "by": "user",
+    "push": "user",
+    "granularity": "task",
+    "since": "<YYYY-MM-DD>"
+  }
+}
+'''
+
+TEMPLATE_UNITS_JSON = r'''{
+  "_comment": "Review units for the review-loop workflow (ADAPT: replace the example units with your repository's). The 'lenses' list is written by `discipline lenses apply` from .agents/profile.json; don't edit it by hand. Each unit is reviewed by the listed lenses; a (unit, lens) pair is re-reviewed only when its content hash changes. 'context' lists, per lens, files outside the unit whose changes also make that lens stale (e.g. the API contract for the contracts lens). Order = priority for never-reviewed units: put security-sensitive units first. Globs are fnmatch patterns on repo-relative paths ('*' matches within one path segment, '**' across segments). 'exclude' wins over 'include'. Every file under 'roots' must belong to exactly one unit (discipline check fails otherwise). Generated files and build output go in globalExclude; lockfiles do not: they belong to the dependencies unit, so a dependency change is reviewed. 'human': true (optional, false when absent) marks a unit that always needs a person (billing, user data, security, logging in, credentials, where the product has them): the build loop builds, verifies and reviews a task that changes it, but it is committed only once a person approves it with `discipline build approve <task>`.",
+  "lenses": [
+    "security",
+    "behaviour",
+    "tests",
+    "architecture",
+    "duplication",
+    "simplicity",
+    "performance",
+    "supply-chain",
+    "contracts",
+    "ai",
+    "localisation"
+  ],
+  "globalExclude": [
+    "**/node_modules/**",
+    "**/__pycache__/**",
+    "**/*.pyc",
+    ".claude/review/**",
+    "**/dist/**",
+    "**/coverage/**",
+    "**/*.png",
+    "**/*.svg"
+  ],
+  "roots": [
+    "src/",
+    "tests/",
+    "api/",
+    "scripts/",
+    ".github/",
+    "Makefile",
+    "Dockerfile",
+    "package.json",
+    "package-lock.json",
+    "prompts/",
+    "evals/"
+  ],
+  "units": [
+    {
+      "id": "auth",
+      "include": [
+        "src/auth/**",
+        "tests/auth/**"
+      ],
+      "lenses": [
+        "security",
+        "behaviour",
+        "tests",
+        "architecture",
+        "duplication",
+        "simplicity",
+        "performance",
+        "contracts"
+      ],
+      "context": {
+        "contracts": [
+          "api/**"
+        ]
+      }
+    },
+    {
+      "id": "dependencies",
+      "include": [
+        "package.json",
+        "package-lock.json",
+        "Dockerfile",
+        ".github/**"
+      ],
+      "lenses": [
+        "supply-chain",
+        "security"
+      ]
+    },
+    {
+      "id": "core",
+      "include": [
+        "src/**",
+        "tests/**"
+      ],
+      "exclude": [
+        "src/auth/**",
+        "tests/auth/**",
+        "src/ai/**",
+        "tests/ai/**"
+      ],
+      "lenses": [
+        "security",
+        "behaviour",
+        "tests",
+        "architecture",
+        "duplication",
+        "simplicity",
+        "performance",
+        "contracts",
+        "localisation"
+      ],
+      "context": {
+        "contracts": [
+          "api/**"
+        ]
+      }
+    },
+    {
+      "id": "ai",
+      "include": [
+        "src/ai/**",
+        "tests/ai/**",
+        "prompts/**",
+        "evals/**"
+      ],
+      "lenses": [
+        "ai",
+        "security",
+        "behaviour",
+        "tests",
+        "architecture",
+        "simplicity"
+      ]
+    },
+    {
+      "id": "api-contract",
+      "include": [
+        "api/**"
+      ],
+      "lenses": [
+        "contracts",
+        "architecture"
+      ]
+    },
+    {
+      "id": "infra",
+      "include": [
+        "scripts/**",
+        "Makefile"
+      ],
+      "lenses": [
+        "security",
+        "architecture",
+        "duplication"
+      ]
+    }
+  ]
+}
+'''
+
+OWN_PROFILE_JSON = r'''{
+  "_comment": "The project profile: what kind of product this is. discipline lenses turns it into the review lenses (show / apply / check). Fill it from the bootstrap questions; allowed values are listed in discipline lenses. Re-run `discipline lenses apply` whenever it changes. 'specRules' is null, or switches on the gate check that every business rule in the spec is pinned by a test (see discipline spec-rules). 'ai' lists how the product uses models (rag, assistive, agentic; [] for none); with any mode, 'aiEvals' says where prompts and their eval sets live (see discipline ai-evals). 'decisionsElsewhere' lists folders of decisions recorded before discipline was adopted (e.g. [\"docs/adr\"]), which stay where they are and are searched too. 'overrides' turns a lens on or off by hand, with the reason. 'customLenses' adds the project's own lenses, {name: {checklist, why, secondOpinion?}}: create one with `discipline lenses new`.",
+  "discipline": "0.8.1",
+  "product": "discipline: a Claude Code plugin and CLI that give coding agents a dependable working method (spec first, one gate, incremental multi-agent review, tasks and assumptions, handover files), for teams who let agents work unattended",
+  "kinds": [
+    "cli",
+    "library"
+  ],
+  "languages": [
+    "en"
+  ],
+  "interfaces": [
+    "published-library"
+  ],
+  "performance": "minor",
+  "data": "none of its own; it runs hooks and commands inside users' Claude Code sessions and repositories",
+  "specRules": null,
+  "ai": [],
+  "aiEvals": null,
+  "decisionsElsewhere": [],
+  "customLenses": {},
+  "overrides": {
+    "add": {
+      "ai": "the skills, the lens checklists and the review-loop workflow are prompts that drive agents; ai stays [] until they have eval sets"
+    },
+    "remove": {}
+  }
+}
+'''
+
+OWN_PROJECT_JSON = r'''{
+  "_comment": "This project's settings for the review-loop workflow; the workflow itself is generic. Every field is optional: a missing one uses the workflow's generic default. A worked example is in /discipline:stack (reference/examples/go-react-postgres.md).",
+  "name": "discipline",
+  "docs": "CLAUDE.md, the plugin's skills (plugins/discipline/skills/, which are the method's specification), README.md and CHANGELOG.md",
+  "gate": "make check",
+  "affectedGate": "python3 .github/affected.py {files}",
+  "fixGate": "`make lint` (syntax of every Python module and of the workflow) and `plugins/discipline/bin/discipline check`",
+  "affectedTests": "the test modules in plugins/discipline/tests/ covering the modules you changed (python3 -m unittest tests.test_<name>, run in plugins/discipline); test_team and test_tasks exercise most modules end to end",
+  "targetedChecks": "python3 -m unittest tests.test_<module> in plugins/discipline, and `node -e` parsing of review-loop.js",
+  "scriptCheckable": "",
+  "deltaFocus": "bugs or regressions introduced, new code without tests (or tests that don't assert the behaviour), and tests weakened or re-pinned to match the code without a spec change or decision behind it",
+  "testGlobs": [
+    "plugins/discipline/tests/**"
+  ],
+  "build": {
+    "concurrency": 1,
+    "maxTasks": 8,
+    "batch": {
+      "tasks": 3
+    }
+  },
+  "commits": {
+    "by": "agent",
+    "push": "user",
+    "granularity": "task",
+    "since": "2026-12-01"
+  }
+}
+'''
+
+OWN_UNITS_JSON = r'''{
+  "_comment": "Review units for the review-loop workflow (ADAPT: replace the example units with your repository's). The 'lenses' list is written by `discipline lenses apply` from .agents/profile.json; don't edit it by hand. Each unit is reviewed by the listed lenses; a (unit, lens) pair is re-reviewed only when its content hash changes. 'context' lists, per lens, files outside the unit whose changes also make that lens stale (e.g. the API contract for the contracts lens). Order = priority for never-reviewed units: put security-sensitive units first. Globs are fnmatch patterns on repo-relative paths ('*' matches within one path segment, '**' across segments). 'exclude' wins over 'include'. Every file under 'roots' must belong to exactly one unit (discipline check fails otherwise). Generated files and build output go in globalExclude; lockfiles do not: they belong to the dependencies unit, so a dependency change is reviewed.",
+  "lenses": [
+    "security",
+    "behaviour",
+    "tests",
+    "architecture",
+    "duplication",
+    "simplicity",
+    "supply-chain",
+    "contracts",
+    "ai"
+  ],
+  "globalExclude": [
+    "**/__pycache__/**",
+    "**/*.pyc",
+    ".claude/review/**",
+    "**/dist/**",
+    "**/*.egg-info/**"
+  ],
+  "roots": [
+    "plugins/discipline/",
+    ".claude-plugin/",
+    "README.md",
+    "PRACTICE.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "Makefile",
+    ".github/"
+  ],
+  "units": [
+    {
+      "id": "review-loop",
+      "include": [
+        "plugins/discipline/agents/**",
+        "plugins/discipline/hooks/readonly_guard.py",
+        "plugins/discipline/src/discipline/lenses.py",
+        "plugins/discipline/src/discipline/lenses.yaml",
+        "plugins/discipline/src/discipline/prompt.py",
+        "plugins/discipline/src/discipline/review.py",
+        "plugins/discipline/tests/parse_workflow.js",
+        "plugins/discipline/tests/run_workflow.js",
+        "plugins/discipline/tests/test_build_loop.py",
+        "plugins/discipline/tests/test_checks_from_base.py",
+        "plugins/discipline/tests/test_guard.py",
+        "plugins/discipline/tests/test_lenses.py",
+        "plugins/discipline/tests/test_prompt.py",
+        "plugins/discipline/tests/test_review.py",
+        "plugins/discipline/tests/test_review_context.py",
+        "plugins/discipline/workflows/**"
+      ],
+      "lenses": [
+        "security",
+        "behaviour",
+        "tests",
+        "architecture",
+        "duplication",
+        "simplicity",
+        "contracts",
+        "ai"
+      ],
+      "context": {
+        "contracts": [
+          "CHANGELOG.md"
+        ]
+      }
+    },
+    {
+      "id": "gate",
+      "include": [
+        "plugins/discipline/src/discipline/check.py",
+        "plugins/discipline/src/discipline/spec_rules.py",
+        "plugins/discipline/src/discipline/ai_evals.py",
+        "plugins/discipline/src/discipline/handover.py",
+        "plugins/discipline/tests/test_check.py"
+      ],
+      "lenses": [
+        "security",
+        "behaviour",
+        "tests",
+        "architecture",
+        "duplication",
+        "simplicity",
+        "contracts"
+      ],
+      "context": {
+        "contracts": [
+          "CHANGELOG.md"
+        ]
+      }
+    },
+    {
+      "id": "records",
+      "include": [
+        "plugins/discipline/hooks/session_hooks.py",
+        "plugins/discipline/src/discipline/assumptions.py",
+        "plugins/discipline/src/discipline/build.py",
+        "plugins/discipline/src/discipline/decisions.py",
+        "plugins/discipline/src/discipline/frontmatter.py",
+        "plugins/discipline/src/discipline/gate.py",
+        "plugins/discipline/src/discipline/proposals.py",
+        "plugins/discipline/src/discipline/tasks.py",
+        "plugins/discipline/src/discipline/trace.py",
+        "plugins/discipline/src/discipline/work.py",
+        "plugins/discipline/tests/test_assumptions.py",
+        "plugins/discipline/tests/test_build.py",
+        "plugins/discipline/tests/test_decisions.py",
+        "plugins/discipline/tests/test_gate_cache.py",
+        "plugins/discipline/tests/test_proposals.py",
+        "plugins/discipline/tests/test_tasks.py",
+        "plugins/discipline/tests/test_team.py",
+        "plugins/discipline/tests/test_trace.py",
+        "plugins/discipline/src/discipline/yamlconf.py",
+        "plugins/discipline/tests/test_yamlconf.py",
+        "plugins/discipline/tests/yaml_cases/**",
+        "plugins/discipline/src/discipline/config.py",
+        "plugins/discipline/tests/test_config.py"
+      ],
+      "lenses": [
+        "security",
+        "behaviour",
+        "tests",
+        "architecture",
+        "duplication",
+        "simplicity",
+        "contracts"
+      ],
+      "context": {
+        "contracts": [
+          "CHANGELOG.md"
+        ]
+      }
+    },
+    {
+      "id": "feedback",
+      "include": [
+        "plugins/discipline/src/discipline/signals.py",
+        "plugins/discipline/src/discipline/report.py",
+        "plugins/discipline/src/discipline/overlays.py",
+        "plugins/discipline/tests/test_signals.py",
+        "plugins/discipline/tests/test_report.py",
+        "plugins/discipline/tests/test_overlays.py"
+      ],
+      "lenses": [
+        "security",
+        "behaviour",
+        "tests",
+        "architecture",
+        "duplication",
+        "simplicity",
+        "contracts"
+      ],
+      "context": {
+        "contracts": [
+          "CHANGELOG.md"
+        ]
+      }
+    },
+    {
+      "id": "cli",
+      "include": [
+        "plugins/discipline/src/discipline/cli.py",
+        "plugins/discipline/src/discipline/__init__.py",
+        "plugins/discipline/src/discipline/__main__.py",
+        "plugins/discipline/src/discipline/init.py",
+        "plugins/discipline/src/discipline/doc.py",
+        "plugins/discipline/src/discipline/plugin.py",
+        "plugins/discipline/bin/**",
+        "plugins/discipline/tests/test_plugin.py"
+      ],
+      "lenses": [
+        "security",
+        "behaviour",
+        "tests",
+        "architecture",
+        "duplication",
+        "simplicity",
+        "contracts"
+      ],
+      "context": {
+        "contracts": [
+          "CHANGELOG.md"
+        ]
+      }
+    },
+    {
+      "id": "method",
+      "include": [
+        "plugins/discipline/skills/**",
+        "README.md",
+        "PRACTICE.md",
+        "plugins/discipline/README.md",
+        "CHANGELOG.md"
+      ],
+      "lenses": [
+        "behaviour",
+        "ai",
+        "contracts",
+        "duplication",
+        "simplicity",
+        "security"
+      ]
+    },
+    {
+      "id": "packaging",
+      "include": [
+        "plugins/discipline/pyproject.toml",
+        "plugins/discipline/.claude-plugin/**",
+        ".claude-plugin/**",
+        "plugins/discipline/hooks/hooks.json",
+        "LICENSE",
+        "Makefile",
+        ".github/**"
+      ],
+      "lenses": [
+        "supply-chain",
+        "security",
+        "contracts",
+        "architecture"
+      ]
+    }
+  ]
+}
+'''
 
 
 if __name__ == "__main__":

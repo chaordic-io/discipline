@@ -368,9 +368,13 @@ class BuildTest(unittest.TestCase):
         self.assertIn("not reviewed since they were built: invoicing/02", out.stderr)
         self.assertEqual(r.git("log", "-1", "--format=%s").strip(), "tasks")  # no commit made
         r.review_all("core")
-        r.ok("build", "commit", "invoicing/01", "--reviewed")
+        out = r.ok("build", "commit", "invoicing/01", "--reviewed")
         trailers = r.git("log", "-1", "--format=%(trailers:key=Task,valueonly)").split()
         self.assertEqual(sorted(trailers), ["invoicing/01", "invoicing/02"])
+        # The output names every task the commit holds, and says which came along unnamed.
+        sha = r.git("rev-parse", "--short", "HEAD").strip()
+        self.assertIn(f"committed {sha}: invoicing/01, invoicing/02 (invoicing/02 came along: its built work "
+                      "was in the tree)", out)
 
     def test_a_task_building_in_its_worktree_does_not_hold_back_a_commit(self):
         r = self.repo

@@ -1,0 +1,184 @@
+# Review units for the review-loop workflow. Each unit is reviewed by its listed lenses; a (unit, lens)
+# pair is re-reviewed only when its content hash changes. Globs are fnmatch patterns on
+# repository-relative paths ('*' matches within one path segment, '**' across segments).
+
+# Every lens in use, written by `discipline lenses apply` from .agents/profile.yaml: don't edit it by hand.
+lenses:
+  - security
+  - behaviour
+  - tests
+  - architecture
+  - duplication
+  - simplicity
+  - supply-chain
+  - contracts
+  - ai
+
+# Files no unit reviews: generated files and build output. Lockfiles do not go here: they belong to the
+# dependencies unit, so a dependency change is reviewed.
+globalExclude:
+  - '**/__pycache__/**'
+  - '**/*.pyc'
+  - .claude/review/**
+  - '**/dist/**'
+  - '**/*.egg-info/**'
+
+# Every file under these belongs to exactly one unit (`discipline check` fails otherwise).
+roots:
+  - plugins/discipline/
+  - .claude-plugin/
+  - README.md
+  - PRACTICE.md
+  - CHANGELOG.md
+  - LICENSE
+  - Makefile
+  - .github/
+
+# The units, in priority order for never-reviewed ones: put security-sensitive units first. Each has:
+# - `id`; `include` and `exclude` (globs; `exclude` wins over `include`);
+# - `lenses`: the lenses that review it (`discipline lenses apply` keeps them in step with the profile,
+#   but never adds a lens to a unit: only you know where a newly enabled lens applies);
+# - `context` (optional): per lens, files outside the unit whose changes also make that lens stale
+#   (e.g. the API contract for the contracts lens);
+# - `human` (optional, false when absent): true marks a unit that always needs a person (billing, user
+#   data, security, logging in, credentials, where the product has them): the build loop builds,
+#   verifies and reviews a task that changes it, but it is committed only once a person approves it
+#   with `discipline build approve <task>`.
+units:
+  - id: review-loop
+    include:
+      - plugins/discipline/agents/**
+      - plugins/discipline/hooks/readonly_guard.py
+      - plugins/discipline/src/discipline/lenses.py
+      - plugins/discipline/src/discipline/lenses.yaml
+      - plugins/discipline/src/discipline/prompt.py
+      - plugins/discipline/src/discipline/review.py
+      - plugins/discipline/tests/parse_workflow.js
+      - plugins/discipline/tests/run_workflow.js
+      - plugins/discipline/tests/test_build_loop.py
+      - plugins/discipline/tests/test_checks_from_base.py
+      - plugins/discipline/tests/test_guard.py
+      - plugins/discipline/tests/test_lenses.py
+      - plugins/discipline/tests/test_prompt.py
+      - plugins/discipline/tests/test_review.py
+      - plugins/discipline/tests/test_review_context.py
+      - plugins/discipline/workflows/**
+    lenses:
+      - security
+      - behaviour
+      - tests
+      - architecture
+      - duplication
+      - simplicity
+      - contracts
+      - ai
+    context:
+      contracts: [CHANGELOG.md]
+  - id: gate
+    include:
+      - plugins/discipline/src/discipline/check.py
+      - plugins/discipline/src/discipline/spec_rules.py
+      - plugins/discipline/src/discipline/ai_evals.py
+      - plugins/discipline/src/discipline/handover.py
+      - plugins/discipline/tests/test_check.py
+    lenses:
+      - security
+      - behaviour
+      - tests
+      - architecture
+      - duplication
+      - simplicity
+      - contracts
+    context:
+      contracts: [CHANGELOG.md]
+  - id: records
+    include:
+      - plugins/discipline/hooks/session_hooks.py
+      - plugins/discipline/src/discipline/assumptions.py
+      - plugins/discipline/src/discipline/build.py
+      - plugins/discipline/src/discipline/decisions.py
+      - plugins/discipline/src/discipline/frontmatter.py
+      - plugins/discipline/src/discipline/gate.py
+      - plugins/discipline/src/discipline/proposals.py
+      - plugins/discipline/src/discipline/tasks.py
+      - plugins/discipline/src/discipline/trace.py
+      - plugins/discipline/src/discipline/work.py
+      - plugins/discipline/tests/test_assumptions.py
+      - plugins/discipline/tests/test_build.py
+      - plugins/discipline/tests/test_decisions.py
+      - plugins/discipline/tests/test_gate_cache.py
+      - plugins/discipline/tests/test_proposals.py
+      - plugins/discipline/tests/test_tasks.py
+      - plugins/discipline/tests/test_team.py
+      - plugins/discipline/tests/test_trace.py
+      - plugins/discipline/src/discipline/yamlconf.py
+      - plugins/discipline/tests/test_yamlconf.py
+      - plugins/discipline/tests/yaml_cases/**
+      - plugins/discipline/src/discipline/config.py
+      - plugins/discipline/tests/test_config.py
+    lenses:
+      - security
+      - behaviour
+      - tests
+      - architecture
+      - duplication
+      - simplicity
+      - contracts
+    context:
+      contracts: [CHANGELOG.md]
+  - id: feedback
+    include:
+      - plugins/discipline/src/discipline/signals.py
+      - plugins/discipline/src/discipline/report.py
+      - plugins/discipline/src/discipline/overlays.py
+      - plugins/discipline/tests/test_signals.py
+      - plugins/discipline/tests/test_report.py
+      - plugins/discipline/tests/test_overlays.py
+    lenses:
+      - security
+      - behaviour
+      - tests
+      - architecture
+      - duplication
+      - simplicity
+      - contracts
+    context:
+      contracts: [CHANGELOG.md]
+  - id: cli
+    include:
+      - plugins/discipline/src/discipline/cli.py
+      - plugins/discipline/src/discipline/__init__.py
+      - plugins/discipline/src/discipline/__main__.py
+      - plugins/discipline/src/discipline/init.py
+      - plugins/discipline/src/discipline/doc.py
+      - plugins/discipline/src/discipline/plugin.py
+      - plugins/discipline/bin/**
+      - plugins/discipline/tests/test_plugin.py
+    lenses:
+      - security
+      - behaviour
+      - tests
+      - architecture
+      - duplication
+      - simplicity
+      - contracts
+    context:
+      contracts: [CHANGELOG.md]
+  - id: method
+    include:
+      - plugins/discipline/skills/**
+      - README.md
+      - PRACTICE.md
+      - plugins/discipline/README.md
+      - CHANGELOG.md
+    lenses: [behaviour, ai, contracts, duplication, simplicity, security]
+  - id: packaging
+    include:
+      - plugins/discipline/pyproject.toml
+      - plugins/discipline/.claude-plugin/**
+      - .claude-plugin/**
+      - plugins/discipline/hooks/hooks.json
+      - LICENSE
+      - Makefile
+      - .github/**
+    lenses: [supply-chain, security, contracts, architecture]

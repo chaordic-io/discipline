@@ -1529,7 +1529,9 @@ class SmokeTest(unittest.TestCase):
                            ({"smoke": {"command": None, "timeout": 600}}, "but no `command`"),
                            # Regression (review open#1): the null command was listed as a key it has.
                            ({"smoke": {"command": None, "timeout": 600}}, "has `timeout` but no `command` (`smoke.command` is null)"),
-                           ({"smoke": {"command": None}}, "`smoke.command` in .claude/review/project.json is null, so no smoke command runs")):
+                           # The config file in use, not a fixed name: this repository's configs moved to YAML
+                           # (docs/proposals/configs-in-yaml.md §3.5).
+                           ({"smoke": {"command": None}}, f"`smoke.command` in {config.rel('project')} is null, so no smoke command runs")):
             with self.subTest(bad=bad):
                 problems = self.smoke_problems(bad)
                 self.assertEqual(len(problems), 1, problems)

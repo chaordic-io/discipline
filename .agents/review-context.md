@@ -70,7 +70,7 @@ with the plugin itself.
 ## simplicity
 
 - **Seams kept on purpose:** one module per command; the JSON the CLI prints for the workflow; the
-  generic workflow with per-project data in `project.json`.
+  generic workflow with per-project data in `project.yaml`.
 - **Shared machinery to use instead of re-building:** the helpers above; `argparse` subcommands.
 
 ## supply-chain
@@ -87,8 +87,9 @@ with the plugin itself.
 - No contract-diff tool. The contracts are the formats and commands users' repositories depend on across
   versions: the CLI's commands, flags and exit codes (used in users' gates and CI); the JSON the CLI
   prints for the workflow (`review plan`, `tasks plan`; the workflow's schemas consume it); the file
-  formats (`units.json`, `project.json`, `profile.json`, the JSONL state, decision, proposal, task and
-  work-file front matter, the assumptions checklist, the spec markers); the template files.
+  formats (`units.yaml`, `project.yaml`, `profile.yaml` and their older `.json` files, read until 1.0;
+  the JSONL state, decision, proposal, task and work-file front matter, the assumptions checklist, the
+  spec markers); the template files.
 - Implemented by `plugins/discipline/src/discipline/`; consumed by users' repositories (older versions
   of the state must keep reading) and by `workflows/review-loop.js` (released together).
 - A breaking change needs a migration note in `CHANGELOG.md` for its release (E13).

@@ -1,0 +1,65 @@
+# This project's settings for the review-loop and build-loop workflows; the workflows themselves are
+# generic. Every setting is optional: a missing one uses the workflow's generic default. A worked example
+# is in /discipline:stack (reference/examples/go-react-postgres.md).
+
+# The project's name, as the agents' prompts give it.
+name: discipline
+
+# Where the agents read how the project works and what it must do.
+docs: CLAUDE.md, the plugin's skills (plugins/discipline/skills/, which are the method's specification), README.md and CHANGELOG.md
+
+# The full gate: a runnable command. `discipline tasks built` runs it, and it passes before every commit.
+gate: make check
+
+# Optional ('' means none): a command that runs only the checks affected by the changed files, which
+# builders and fixers run through `discipline gate --affected` while building (the full gate still runs
+# before every commit). It gets the changed files in place of `{files}` (space separated, shell quoted)
+# or, without `{files}`, on standard input, one per line; the stack's own tools decide what is affected
+# (examples: Go's test cache, `nx affected`, `pytest --testmon`).
+affectedGate: python3 .github/affected.py {files}
+
+# The checks the fixer runs after its fixes, in words for its prompt.
+fixGate: '`make lint` (syntax of every Python module and of the workflow) and `plugins/discipline/bin/discipline check`'
+
+# The tests the fixer runs for what it changed, in words for its prompt.
+affectedTests: the test modules in plugins/discipline/tests/ covering the modules you changed (python3 -m unittest tests.test_<name>, run in plugins/discipline); test_team and test_tasks exercise most modules end to end
+
+# The checks builders and fixers run while iterating, in words for their prompts.
+targetedChecks: python3 -m unittest tests.test_<module> in plugins/discipline, and `node -e` parsing of review-loop.js
+
+# Files reviewers check with scripts rather than by reading them, in words for their prompts.
+scriptCheckable: ''
+
+# What the reviewer of the fixer's diff looks for, in words for its prompt.
+deltaFocus: bugs or regressions introduced, new code without tests (or tests that don't assert the behaviour), and tests weakened or re-pinned to match the code without a spec change or decision behind it
+
+# Which files are tests: fnmatch globs, as in units.yaml.
+testGlobs: [plugins/discipline/tests/**]
+
+# The build loop:
+# - `concurrency`: tasks built at once; more than 1 builds in parallel worktrees.
+# - `maxTasks`: tasks built per run.
+# - `batch`: {tasks: N, lines: M}, how many tasks, and changed lines of code, it builds before one
+#   review, one full gate and one commit for them all; 1 task by default, and always 1 without an
+#   `affectedGate`. Retro proposes a larger batch only once the records show it costs no first-time
+#   quality.
+build:
+  concurrency: 1
+  maxTasks: 8
+  batch:
+    tasks: 3
+
+# The commit policy for tools. `.agents/WORKING.md` "Git" says the same in words, and `discipline check`
+# fails when `by` or `push` disagrees with it.
+# - `by`: user | agent, whether the build loop commits.
+# - `push`: user | agent, whether the build loop pushes the branch to its upstream after each commit,
+#   with `discipline build push`, never forced; user when absent.
+# - `pushDefault` (not set here): true lets it push the default branch; false when absent.
+# - `granularity`: task | proposal; per proposal means a branch per proposal, a commit per task on it,
+#   squash-merged.
+# - `since`: the date this policy took effect; commits after it carry Task:/Proposal: trailers.
+commits:
+  by: agent
+  push: user
+  granularity: task
+  since: 2026-12-01

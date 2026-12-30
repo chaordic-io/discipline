@@ -89,7 +89,8 @@ review questions`). Answers become decisions in docs/decisions/. -->
   the docs task's acceptance.
 - From the gate-speed build: the guard doesn't refuse `discipline build approve` to the read-only
   reviewers or the review loop's fixer (only the working skill's rule stops them); an invalid
-  `units.json` crashes every command on import (review.py loads it at module level); the `quality`
+  units file crashed every command on import (review.py loaded it at module level; read on use since
+  configs-in-yaml/02); the `quality`
   signal can take a `scope: smoke` row as a task's first verify row; `discipline gate` can't run the
   smoke by hand; the `(assumed …)` marker check misses markers wrapped over two lines.
 - From the 0.7.1 sweep (same class as the generated-code stall, not fixed yet):
@@ -97,7 +98,7 @@ review questions`). Answers become decisions in docs/decisions/. -->
   reviewed or the fixer touched, so a concurrent edit (another session, a person) elsewhere is recorded
   as reviewed (review.py `cmd_mark`); the build loop counts a review with partial units or units left
   over (`remainingUnits`) as complete, so the commit refuses and the loop stops again
-  (build-loop.js `reviewUnits`); `tasks.unreviewed` takes the lenses from the current units.json, the
+  (build-loop.js `reviewUnits`); `tasks.unreviewed` takes the lenses from the current units.yaml, the
   review from the base's, so a task adding a lens needs a second review run; symlinks are hashed by
   target in the working tree but left out of git-tree hashes (`repo_files` vs `tree_entries`); the
   retro's review timing (`signals.reviewed_at`) doesn't count pairs already current.

@@ -49,6 +49,16 @@ class GuardTest(unittest.TestCase):
         ]:
             self.assertTrue(self.denied(bash(cmd)), cmd)
 
+    def test_config_migrate_is_denied_to_the_reader_but_its_dry_run_is_not(self):
+        """Review finding cli#1: `discipline config migrate` writes the YAML configs and deletes the JSON
+        ones; `--dry-run` only prints what it would do."""
+        for cmd in ("discipline config migrate", "plugins/discipline/bin/discipline config migrate",
+                    "discipline config migrate --dry-run; discipline config migrate",
+                    "discipline config migrate | echo --dry-run"):
+            self.assertTrue(self.denied(bash(cmd)), cmd)
+        for cmd in ("discipline config migrate --dry-run", "discipline config --help"):
+            self.assertFalse(self.denied(bash(cmd)), cmd)
+
     def test_reading_bash_is_allowed(self):
         for cmd in [
             "git diff HEAD~1", "git log --oneline -5", "git show HEAD:src/a.go", "grep -rn TODO src",
@@ -161,6 +171,15 @@ class BuilderGuardTest(unittest.TestCase):
         for command in ("git diff", "git status", "python3 -m unittest", "discipline decisions new X --kind technical --by agent",
                         "discipline tasks list", "make check"):
             self.assertFalse(self.denied(command), command)
+
+    def test_config_migrate_is_denied_to_a_builder_and_a_slicing_but_its_dry_run_is_not(self):
+        """Review finding cli#1: it deletes configs outside a task's paths."""
+        for command in ("discipline config migrate", "discipline config migrate && make check"):
+            self.assertTrue(self.denied(command), command)
+        self.assertFalse(self.denied("discipline config migrate --dry-run"))
+        self.slicing()
+        self.assertTrue(self.slicer("discipline config migrate"))
+        self.assertFalse(self.slicer("discipline config migrate --dry-run"))
 
     def denied(self, command: str) -> bool:
         out = guard.decide(bash(command, "discipline:builder"))

@@ -19,7 +19,7 @@
     discipline gate [--affected] [--since REV] [--no-cache] [--json]
                                       run the project's gate, or with --affected only the checks
                                       affected by the changed files (`affectedGate` in
-                                      .claude/review/project.json; without one, the full gate)
+                                      .claude/review/project.yaml; without one, the full gate)
     discipline tasks new|list|plan|start|built|set
                                       the build steps of accepted proposals: what can be built next,
                                       and when a task is done (built, then reviewed); `built --strict`
@@ -54,6 +54,9 @@
     discipline report [--since D] [--out PATH]
                                       the same signals as one self-contained HTML file with charts
                                       (default .claude/report.html); no scripts, nothing fetched
+    discipline config migrate [--dry-run]
+                                      the older JSON configs (profile, project, units) as YAML, the
+                                      same value checked before the JSON file is deleted
     discipline --version
 
 All commands act on the git repository around the current directory.
@@ -85,6 +88,7 @@ COMMANDS = {
     "handover": ("handover", "main"),
     "retro": ("signals", "main"),
     "report": ("report", "main"),
+    "config": ("config", "main"),
 }
 
 

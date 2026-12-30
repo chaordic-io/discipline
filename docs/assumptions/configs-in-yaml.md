@@ -132,4 +132,41 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Say only 'kept (older JSON format)' until task 04 lands
   - [ ] Other:
 
+- [ ] **A21. What should `config migrate --dry-run` print?** — built (task configs-in-yaml/04 · plugins/discipline/src/discipline/config.py migrate(); docs/SPEC.md §5)
+  The upgrade guide shows the dry run to the user before anything is deleted, so the content is shown.
+  - [x] The full YAML it would write, indented under a 'would write' line, then 'would delete <json>' _(recommended, built)_
+  - [ ] Only the names of the files it would write and delete
+  - [ ] Other:
+
+- [ ] **A22. When does the 'deleted' line say "git still has it"?** — built (task configs-in-yaml/04 · plugins/discipline/src/discipline/config.py _committed()/migrate())
+  Saying it always would be false for an uncommitted or edited JSON file.
+  - [x] Only when HEAD has the JSON file byte for byte; otherwise it says git doesn't have it and its value is in the YAML file _(recommended, built)_
+  - [ ] Always
+  - [ ] Other:
+
+- [ ] **A23. Where does a nested `_comment` go when the template also comments that key?** — built (task configs-in-yaml/04 · plugins/discipline/src/discipline/config.py to_yaml())
+  The brief asks for both, but doesn't say in which order.
+  - [x] Template comment first, then the file's own `_comment` text _(recommended, built)_
+  - [ ] The file's own comment only
+  - [ ] The file's own comment first
+  - [ ] Other:
+
+- [ ] **A24. How is a long top-level `_comment` string laid out?** — built (task configs-in-yaml/04 · plugins/discipline/src/discipline/config.py _comment_text())
+  The old `_comment` values are single lines of 500+ characters; unwrapped they wouldn't read well.
+  - [x] Wrapped to 100 columns; each item of a list starts a new line (and is wrapped too) _(recommended, built)_
+  - [ ] One line per string, unwrapped
+  - [ ] Other:
+
+- [ ] **A25. What does the command print for a config that has no file at all?** — built (task configs-in-yaml/04 · plugins/discipline/src/discipline/config.py migrate())
+  Not every project has every config.
+  - [x] Nothing; 'no config files: nothing to migrate' when none of the three exists _(recommended, built)_
+  - [ ] A line per missing config
+  - [ ] Other:
+
+- [ ] **A26. Should this repository's migrated files keep the old `_comment` text as their top comment?** — built (task configs-in-yaml/04 · .agents/profile.yaml, .claude/review/project.yaml, .claude/review/units.yaml (lines 1-3))
+  The brief asks for a review of the result so that the comments read well; the values are unchanged (checked).
+  - [x] Shortened by hand to a three-line header (the old text repeated the per-key comments and named profile.json), with a comment added before testGlobs _(recommended, built)_
+  - [ ] Keep exactly what the command wrote
+  - [ ] Other:
+
 ## Settled

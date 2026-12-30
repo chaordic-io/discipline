@@ -1,0 +1,57 @@
+# The project profile: what kind of product this is. `discipline lenses` turns it into the review
+# lenses (show / apply / check); re-run `discipline lenses apply` whenever it changes. Each setting is
+# explained by the comment before it.
+
+# The discipline version that set this repository up, written by `discipline init` (leave it to the
+# tools: `discipline check` compares it with the plugin and asks for /discipline:upgrade when older).
+discipline: 0.8.1
+
+# One line on what the product is and who it is for.
+product: 'discipline: a Claude Code plugin and CLI that give coding agents a dependable working method (spec first, one gate, incremental multi-agent review, tasks and assumptions, handover files), for teams who let agents work unattended'
+
+# What kind of product it is, one or more of: web-app, mobile-app, desktop-app, internal-tool,
+# static-site, public-api, backend-service, library, cli, data-pipeline.
+kinds: [cli, library]
+
+# The languages users read it in (language codes); more than one, in a product with a user interface,
+# switches the localisation lens on.
+languages: [en]
+
+# The interfaces that separately built or released parts depend on, any of: frontend-backend,
+# mobile-backend, public-api, service-to-service, published-library ([] for none). Any switches the
+# contracts lens on.
+interfaces: [published-library]
+
+# How much performance matters: critical (latency or throughput budgets are part of the product),
+# normal (it must stay fast at the expected sizes) or minor (small data, few users, or nothing on a hot
+# path; the performance lens is off).
+performance: minor
+
+# The sensitive data it holds (personal data, payments, health, several tenants), or none.
+data: none of its own; it runs hooks and commands inside users' Claude Code sessions and repositories
+
+# null, or switches on the gate check that every business rule in the spec is pinned by a test
+# (see `discipline spec-rules`).
+specRules: null
+
+# How the product uses models, any of: rag, assistive, agentic ([] for none). Any switches the ai lens on.
+ai: []
+
+# With any `ai` mode: where the prompts and their eval sets live (see `discipline ai-evals`); null
+# without one.
+aiEvals: null
+
+# Folders of decisions recorded before discipline was adopted (e.g. [docs/adr]); they stay where they
+# are and are searched too.
+decisionsElsewhere: []
+
+# The project's own lenses, {name: {checklist, why, secondOpinion?, when?}}: create one with
+# `discipline lenses new`; with `when`, it is on only while that rule holds.
+customLenses: {}
+
+# Turns a lens on (`add`) or off (`remove`) by hand, each with the reason ({lens: reason}), or replaces
+# a built-in lens's rule (`rules`: {lens: {when, why}}).
+overrides:
+  add:
+    ai: the skills, the lens checklists and the review-loop workflow are prompts that drive agents; ai stays [] until they have eval sets
+  remove: {}

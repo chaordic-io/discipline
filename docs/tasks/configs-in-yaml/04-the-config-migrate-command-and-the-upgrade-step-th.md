@@ -1,14 +1,20 @@
 ---
 title: 'The config migrate command and the upgrade step; this repository''s configs migrated'
 proposal: docs/proposals/configs-in-yaml.md
-status: ready                # draft | ready | building | built | blocked | dropped
-owns: [plugins/discipline/src/discipline/config.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/tests/test_config.py, plugins/discipline/skills/upgrade/SKILL.md, .agents/profile.json, .agents/profile.yaml, .claude/review/project.json, .claude/review/project.yaml, .claude/review/units.json, .claude/review/units.yaml, CLAUDE.md, .agents/README.md, .agents/ENGINEERING.md, .agents/STATUS.md, .agents/review-context.md, .github/affected.py] # the paths this task changes; nobody else edits them meanwhile
+status: built                # draft | ready | building | built | blocked | dropped
+owns: [plugins/discipline/src/discipline/config.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/tests/test_config.py, plugins/discipline/skills/upgrade/SKILL.md, .agents/profile.json, .agents/profile.yaml, .claude/review/project.json, .claude/review/project.yaml, .claude/review/units.json, .claude/review/units.yaml, CLAUDE.md, .agents/README.md, .agents/ENGINEERING.md, .agents/STATUS.md, .agents/review-context.md, .github/affected.py, README.md, plugins/discipline/tests/test_plugin.py, plugins/discipline/tests/test_tasks.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [configs-in-yaml/02, configs-in-yaml/03, configs-in-yaml/05] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 alone: yes                   # yes: committed in a batch of its own (migrations, shared configuration, the gate)
 spec: [5, 6.3]               # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_config.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-30T20:03:04.379Z'
+base: e4bcefa30b58000481dfb409380345b94b23bac1
+built: '2026-12-30T20:44:17.868Z'
+built-tree: d566b1ad8ad1b850ae8d3729d24e2db918d88558
+units: [cli, method, packaging, records]
+blocked-by:
 ---
 
 ## Brief
@@ -72,3 +78,22 @@ Done: the tests below pass, this repository's configs are YAML, `make check` pas
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- `discipline config migrate [--dry-run]` in `config.py` (`migrate`, `to_yaml`, `template_comments`,
+  `template_file`), registered in `cli.py`; docs/SPEC.md §5 has its rule; decision
+  docs/decisions/2026-12-30-config-migrate-checks-the-yaml-in-memory-before-writing-and-.md.
+- `/discipline:upgrade` runs it in step 4 (`--dry-run` first, shown to the user) and names the YAML
+  files, with the older JSON ones.
+- This repository's three configs migrated with the command (values unchanged, `review status`
+  unchanged); their top comments (the old `_comment` texts, which repeated the per-key comments and named
+  `profile.json`) shortened by hand, and a comment added before `testGlobs`.
+- Conventions taken without asking (reported as assumptions by the builder): `--dry-run` prints the
+  YAML it would write; "git still has it" only when HEAD has the JSON file as it is; a template's
+  comment comes before the file's own nested `_comment`; a top-level `_comment` string is wrapped to 100
+  columns; configs with no file print nothing.
+- Not done here (outside this task's paths, so the gate fails until they change): the README's command
+  table needs a row for `discipline config migrate` (`tests/test_plugin.py` pins it); three tests in
+  `tests/test_plugin.py` (lines 1037, 1143, 1425) read this repository's `.agents/profile.json` and
+  `.claude/review/project.json` with `json.loads` and need `config.load`; `tests/test_tasks.py:1530`
+  expects `.claude/review/project.json` in a message whose file is this repository's config in use
+  (`config.messages` without a source), and should name `config.rel("project")` or pass a source.

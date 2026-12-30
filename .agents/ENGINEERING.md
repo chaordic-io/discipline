@@ -11,6 +11,6 @@ the reason. A rule here that would hold in any project belongs in the plugin ins
   `uvx`; a dependency would have to be installed in every user's environment (E6).
 - **E12. A hook never breaks a session.** Hooks run in users' sessions on every tool call: on any error
   they let the call through, and they stay fast and silent.
-- **E13. Formats are contracts.** The ledger, history, front matter, checklists and `units.json` live in
-  users' repositories across versions: read what older versions wrote, and give every breaking change a
-  migration note (`CHANGELOG.md`).
+- **E13. Formats are contracts.** The ledger, history, front matter, checklists and `units.yaml`
+  (`units.json` before 0.9.0) live in users' repositories across versions: read what older versions
+  wrote, and give every breaking change a migration note (`CHANGELOG.md`).

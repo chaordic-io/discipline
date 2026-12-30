@@ -628,9 +628,10 @@ def new_files_for(ts: list[tasks.Task]) -> tuple[list[str], list[str]]:
 
 
 def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = False,
-           cache: bool = True) -> tuple[str, list[str], str]:
-    """Commit built tasks through the gate: (the short commit, the new files left out, and when the gate
-    passed on this code before, "" when it ran). The gate isn't run again on code it already passed on
+           cache: bool = True) -> tuple[str, list[str], str, list[str]]:
+    """Commit built tasks through the gate: (the short commit, the new files left out, when the gate passed
+    on this code before ("" when it ran), and the tasks that came along: `built_along`, committed under
+    their own trailers though not named). The gate isn't run again on code it already passed on
     (`gate.run_gate`), as after `tasks built` when the review changed no code, unless `cache` is off."""
     restore_aside()  # what an interrupted commit set aside comes back first
     ts = [tasks.find_valid(tid) for tid in tids]
@@ -666,7 +667,7 @@ def commit(tids: list[str], text: str = "", gate: bool = True, reviewed: bool = 
     if aside:
         set_aside(aside, before)
     try:
-        return _commit(ts, text, gate, reviewed, cache)
+        return (*_commit(ts, text, gate, reviewed, cache), [t.id for t in along])
     finally:
         if aside:
             restore_aside()
@@ -1169,10 +1170,12 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "integrate":
             print(json.dumps(integrate(a.id)))
         elif a.cmd == "commit":
-            sha, left, reused = commit(a.ids, a.message, reviewed=a.reviewed, cache=not a.no_cache)
+            sha, left, reused, along = commit(a.ids, a.message, reviewed=a.reviewed, cache=not a.no_cache)
             if reused:
                 print(f"the gate passed on this code at {reused}; not run again (`--no-cache` runs it)")
-            print(f"committed {sha}: {', '.join(a.ids)}")
+            came = (f" ({', '.join(along)} came along: {'its' if len(along) == 1 else 'their'} built work "
+                    "was in the tree)") if along else ""
+            print(f"committed {sha}: {', '.join([*a.ids, *along])}{came}")
             if left:
                 print(f"left out, new files outside the tasks' paths and the records: {', '.join(left)}")  # the build loop logs this line
         elif a.cmd == "approve":

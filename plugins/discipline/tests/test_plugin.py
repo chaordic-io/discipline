@@ -1034,7 +1034,8 @@ class GateSpeedDocsTest(unittest.TestCase):
         # §Q-a 3: `build.batch` 3 here first; agents commit, the maintainer pushes. That project.json agrees
         # with .agents/WORKING.md is `discipline check`'s job (build.policy_problems), not this test's, and
         # the handover files' wording is not pinned here. Without an `affectedGate` the batch is one task.
-        project = json.loads((REPO / ".claude/review/project.json").read_text())
+        # Read through the loader: this repository's configs moved to YAML (docs/proposals/configs-in-yaml.md §3.5).
+        project = config.load("project", REPO)
         self.assertEqual(project["build"]["batch"], {"tasks": 3})
         self.assertEqual((project["commits"]["by"], project["commits"]["push"]), ("agent", "user"))
         affected = bool(str(project.get("affectedGate") or "").strip())
@@ -1140,7 +1141,8 @@ class AcceptToBuildDocsTest(unittest.TestCase):
         import runpy  # noqa: PLC0415 -- the release script is not a module on the path
         carried = runpy.run_path(str(REPO / ".github/release.py"))["versions"](REPO)
         self.assertEqual(set(carried.values()), {__version__}, carried)
-        profile = json.loads((REPO / ".agents/profile.json").read_text())
+        # Read through the loader: this repository's configs moved to YAML (docs/proposals/configs-in-yaml.md §3.5).
+        profile = config.load("profile", REPO)
         self.assertEqual(profile["discipline"], __version__)
 
     def test_the_claude_md_template_says_the_loop_writes_the_tasks_and_the_migration_says_merge_it(self) -> None:
@@ -1422,7 +1424,8 @@ class AffectedGateScriptTest(unittest.TestCase):
         self.assertIn("lenses", imports((src / "review.py").read_text()))
 
     def test_this_repository_uses_it_as_its_affected_gate(self) -> None:
-        settings = json.loads((REPO / ".claude/review/project.json").read_text())
+        # Read through the loader: this repository's configs moved to YAML (docs/proposals/configs-in-yaml.md §3.5).
+        settings = config.load("project", REPO)
         self.assertEqual(settings["affectedGate"], "python3 .github/affected.py {files}")
 
 

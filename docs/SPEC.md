@@ -120,6 +120,21 @@ naming the file and the line, never a value read some other way.
   that the profile is still the template. A config already there under either name is kept: init never
   adds the YAML file beside an older JSON one (that would be two sources of truth), and leaves the JSON
   one as it is, neither stamped nor converted, saying "`discipline config migrate` converts it".
+- **`discipline config migrate [--dry-run]`** (docs/proposals/configs-in-yaml.md §3.5, Q4 (a)): for
+  each config that has only its JSON file, it checks the JSON against the schema, writes `<name>.yaml`
+  (`yamlconf.dumps`) and checks that it loads, schema included, to the JSON's value without its
+  `_comment` keys; only then does it delete the JSON file. Comments: a top-level `_comment` becomes the
+  comment at the top of the file (a string wrapped to 100 columns, a list of strings a line each),
+  deeper ones a comment before their mapping (or list item), and the plugin's YAML template's comment
+  for a key is added before each key the file has (keys the template doesn't comment get none). It
+  prints a line per file: written, deleted (with "git still has it" when HEAD has the file as it was,
+  else that git doesn't have it), already YAML, or kept with the reason ("nothing written"). Both files
+  present is the loader's "two sources of truth" error for that config, and nothing is written for it; a
+  JSON file that doesn't parse, fails the schema or doesn't round-trip is kept. `--dry-run` prints the
+  YAML it would write and the files it would delete, and changes nothing. Exit 0 when every config was
+  migrated or already YAML, 1 otherwise. A run on migrated files is a no-op. Since a tree's configs
+  compare by value (above), the migration alone makes no unit stale and edits no check (§6.3).
+  `/discipline:upgrade` runs it, `--dry-run` first, shown to the user.
 
 ## 6. Quality workflow
 
@@ -273,7 +288,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   verification that fills it, when a task fails, and at the task limit. Closing: one review of the
   batch's units, then `discipline build commit` with every task (the full gate, cached when the code is
   unchanged, then one commit). A closing review that doesn't complete stops the loop, the batch
-  reported uncommitted: its work stays in the tree, and the next task's commit would take it in. A batch's commit subject names its tasks (`<n> tasks: <id>, <id>`) and
+  reported uncommitted: its work stays in the tree, and the next task's commit would take it in. So `discipline build commit` takes along every other built task whose build isn't committed (built in this tree, not in a worktree, not waiting for a person, and HEAD's copy of its task file without this `built` stamp): its `Task:` and `Proposal:` trailers go in with its work, `--reviewed` refuses while it is not reviewed since it was built, as for the tasks named, and the command's `committed <sha>: <ids>` line names it after them, `(<ids> came along: ...)` (fixed 2026-12-30: two reviewed tasks went in under a third task's trailer). A task building in this tree, not in a worktree, refuses the commit: its changes are unverified. A batch's commit subject names its tasks (`<n> tasks: <id>, <id>`) and
   its body lists each with its title, before every task's `Task:` and `Proposal:` trailers. When the
   commit's gate fails (its message starts `nothing committed: the gate`), one repair builder gets the
   gate's output and every task's brief, confined to their joint paths (`discipline build repair

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""This repository's affected gate (`affectedGate` in .claude/review/project.json): the checks the
+"""This repository's affected gate (`affectedGate` in .claude/review/project.yaml): the checks the
 changed files affect, for the build loop's tasks inside a batch. The batch's commit still passes the
 full gate (`make check`); this only catches a breakage early and cheaply.
 
