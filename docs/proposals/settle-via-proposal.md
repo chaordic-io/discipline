@@ -1,9 +1,9 @@
 ---
 title: Settling a changed answer through a proposal - `assumptions settle --via-proposal`
-status: proposal             # proposal | accepted | building | built | dropped
+status: accepted             # proposal | accepted | building | built | dropped
 date: 2026-12-30
-accepted-by:                 # who accepted it (names or roles); set by `discipline proposals accept`
-accepted:                    # the date it was accepted
+accepted-by: [maintainer]    # who accepted it (names or roles); set by `discipline proposals accept`
+accepted: 2026-12-30         # the date it was accepted
 area: [method]
 decisions: []                # the docs/decisions/ files this proposal led to
 ---
@@ -91,5 +91,6 @@ None.
 ## Q-a. Answers
 
 - The maintainer chose this option for settling harness-independence#a10, 2026-12-30.
+- Accepted by maintainer, 2026-12-30.
 
 ## Built
