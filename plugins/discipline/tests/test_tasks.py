@@ -13,7 +13,7 @@ from unittest import mock
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from discipline import frontmatter, gate, tasks  # noqa: E402
+from discipline import config, frontmatter, gate, tasks  # noqa: E402
 from test_team import Repo, clean_env  # noqa: E402
 
 PROPOSAL = "---\ntitle: Invoicing\nstatus: {status}             # proposal | accepted | building | built | dropped\ndate: 2026-12-01\narea: [invoicing]\ndecisions: []\n---\n\n## Summary\n"
@@ -695,7 +695,7 @@ class NewFilesInUnitsTest(unittest.TestCase):
         self.path.write_text(text)
         base = self.repo.meta("docs/tasks/invoicing/01-feed.md")["base"]
         with mock.patch.object(tasks.review, "ROOT", self.repo.root):
-            return tasks.units_change_refusal(base, [tasks.UNITS_REL])
+            return tasks.units_change_refusal(base, [tasks.config.rel("units")])
 
     def test_a_new_unit_without_a_lenses_list(self):
         # records#2: the review tooling reads every unit's lenses as a list of names.
@@ -1502,11 +1502,16 @@ class SmokeTest(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(tasks.smoke_settings(value), want)
 
+    @staticmethod
+    def smoke_problems(project_settings: dict) -> list[str]:
+        """What `discipline check` reports of the `smoke` setting: the project schema's check (`config`)."""
+        return config.messages("project", {"smoke": project_settings.get("smoke")}, only=("smoke",))
+
     def test_problems_name_values_of_the_wrong_type(self):
         for ok in ({}, {"smoke": None}, {"smoke": ""}, {"smoke": "make smoke"}, {"smoke": {"command": "x"}},
                    {"smoke": {"command": "x", "timeout": 60}}, {"smoke": {"command": "x", "timeout": 0.5}},
                    {"smoke": {}}, {"smoke": {"command": ""}}, {"smoke": {"command": "", "timeout": 60}}):
-            self.assertEqual(tasks.smoke_problems(ok), [], ok)
+            self.assertEqual(self.smoke_problems(ok), [], ok)
         for bad, words in (({"smoke": 3}, "must be a command (a string) or"), ({"smoke": ["make", "smoke"]}, "not list"),
                            ({"smoke": True}, "not bool"), ({"smoke": {"command": 3}}, "`smoke.command`"),
                            ({"smoke": {"command": "x", "timeout": "60"}}, "`smoke.timeout`"),
@@ -1520,7 +1525,7 @@ class SmokeTest(unittest.TestCase):
                            ({"smoke": {"command": None, "timeout": 600}}, "has `timeout` but no `command` (`smoke.command` is null)"),
                            ({"smoke": {"command": None}}, "`smoke.command` in .claude/review/project.json is null, so no smoke command runs")):
             with self.subTest(bad=bad):
-                problems = tasks.smoke_problems(bad)
+                problems = self.smoke_problems(bad)
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn(words, problems[0])
 

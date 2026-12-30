@@ -14,7 +14,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 REPO = PLUGIN.parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from discipline import __version__, build, init, lenses, overlays, plugin, prompt, tasks  # noqa: E402
+from discipline import __version__, build, config, init, lenses, overlays, plugin, prompt, tasks  # noqa: E402
 from test_team import clean_env  # noqa: E402
 from test_build_loop import rendered  # noqa: E402
 from test_prompt import reviewed  # noqa: E402
@@ -447,7 +447,7 @@ class ProjectTemplateTest(unittest.TestCase):
         template = json.loads((PLUGIN / "skills/bootstrap/templates/claude/review/project.json").read_text())
         self.assertEqual(template["smoke"], "")
         self.assertEqual(tasks.smoke_settings(template["smoke"]), ("", tasks.SMOKE_TIMEOUT))
-        self.assertEqual(tasks.smoke_problems(template), [])
+        self.assertEqual(config.messages("project", template, only=("smoke",)), [])
         for words in ("`smoke`", "`discipline tasks built --strict`", "`discipline build commit`", "300 seconds",
                       "\"timeout\": seconds", "lint and tests stay the gate"):
             self.assertIn(words, template["_comment"])

@@ -1,7 +1,7 @@
 ---
 title: 'config.py: one loader with the JSON fallback, a schema per file, every reader switched to it'
 proposal: docs/proposals/configs-in-yaml.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/config.py, plugins/discipline/tests/test_config.py, plugins/discipline/src/discipline/review.py, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/lenses.py, plugins/discipline/src/discipline/check.py, plugins/discipline/src/discipline/init.py, plugins/discipline/src/discipline/signals.py, plugins/discipline/src/discipline/tasks.py, plugins/discipline/src/discipline/gate.py, plugins/discipline/src/discipline/decisions.py, plugins/discipline/src/discipline/spec_rules.py, plugins/discipline/src/discipline/ai_evals.py, plugins/discipline/src/discipline/work.py, plugins/discipline/hooks/session_hooks.py, plugins/discipline/tests/test_review.py, plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_check.py, plugins/discipline/tests/test_lenses.py, plugins/discipline/tests/test_checks_from_base.py, plugins/discipline/tests/test_signals.py, plugins/discipline/tests/test_tasks.py, plugins/discipline/tests/test_guard.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [configs-in-yaml/01, harness-independence/06] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
@@ -9,6 +9,12 @@ alone: yes                   # yes: committed in a batch of its own (migrations,
 spec: [5, 6.3, 6.7]          # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_config.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-30T16:03:23.272Z'
+base: 5b3110e5f27f2c402cf9998e3ef34509f0afca1c
+built: '2026-12-30T16:40:01.120Z'
+built-tree: e531d726b18bf8ac2d7ec2886db50ee826c70809
+units: [cli, feedback, gate, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -101,3 +107,14 @@ the tests below exist.
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- `plugins/discipline/src/discipline/config.py`: the table, `load`, `load_at`, `load_file`, `path`/`rel`,
+  `exists`, `alike`, `old_format`, the three schemas and `report` for `discipline check`. Decision:
+  docs/decisions/2026-12-30-config-schema-issues-have-three-levels-load-error-check-prob.md.
+- Readers switched: review.py (`units_config()`, `review.UNITS` read on first use, `value_at`,
+  `config_at(tree, name)`), tasks.py (`project()`, the units-change rule by value, `owned` treating a
+  config's two names alike), build.py, lenses.py, check.py, gate.py, signals.py, decisions.py,
+  spec_rules.py, ai_evals.py, work.py (the hook's file test), init.py (keeps an existing YAML config).
+- Assumptions (listed by the build loop): today's check problems stay check problems, not load errors;
+  unknown keys are warnings; `discipline lenses` refuses to rewrite a YAML file until the in-place edits
+  (step 3); the fix text ("write ...") is given for YAML sources only, so JSON messages stay as they were.

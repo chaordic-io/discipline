@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Choose the review lenses from the project profile (.agents/profile.json).
+"""Choose the review lenses from the project profile (.agents/profile.yaml, or the older profile.json).
 
     discipline lenses show    # each lens, on or off, and why
-    discipline lenses apply   # write the selection into .claude/review/units.json
-    discipline lenses check   # exit 1 if units.json and the profile disagree
+    discipline lenses apply   # write the selection into .claude/review/units.yaml (or units.json)
+    discipline lenses check   # exit 1 if the units and the profile disagree
     discipline lenses new NAME --why REASON [--checklist PATH] [--second-opinion]
                               # add a project's own lens: its checklist, profile entry and context section
 
@@ -35,11 +35,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import ai_evals, frontmatter, plugin, review, spec_rules
+from . import ai_evals, config, frontmatter, plugin, review, spec_rules
 
 ROOT = review.ROOT
-PROFILE = ROOT / ".agents" / "profile.json"
-UNITS_FILE = review.UNITS_FILE
 
 KINDS = {
     "web-app": "an application used in a browser",
@@ -298,15 +296,20 @@ def _decide_cases(cases, profile: dict, sets: dict) -> tuple[bool, str]:
     raise AssertionError("the last case is always")  # parse_registry guarantees it
 
 
-def load_profile(path: Path = PROFILE) -> dict:
-    return json.loads(path.read_text())
+def load_profile(path: Path | None = None) -> dict:
+    """The profile (`config.load("profile")`), or the file `path` (YAML, or JSON by its suffix); ProfileError
+    when it is missing or unreadable, naming the file and, for YAML, the line."""
+    try:
+        return config.load("profile", ROOT) if path is None else config.load_file("profile", path)
+    except config.ConfigError as e:
+        raise ProfileError(str(e)) from e
 
 
 def project_profile() -> dict:
-    """This repository's profile, or {} when there is none yet or it isn't valid JSON."""
+    """This repository's profile, or {} when there is none yet or it can't be read."""
     try:
         return load_profile()
-    except (OSError, ValueError):
+    except ProfileError:
         return {}
 
 
@@ -335,7 +338,7 @@ def checklist_text(lens: str, tree: str = "") -> str:
     file the profile in `tree` names (`checklist_path`), as `tree` has it (the working tree's profile when
     `tree` has none: `review.config_at`). ProfileError when the lens isn't known there or its checklist is
     missing."""
-    profile = review.config_at(tree, review.PROFILE_REL) if tree else project_profile()
+    profile = review.config_at(tree, "profile") if tree else project_profile()
     path = checklist_path(lens, profile, f" in the checks of {tree[:12]} (from before the change)" if tree else "")
     if lens in CATALOGUE:
         if not path.is_file():
@@ -370,26 +373,26 @@ def plugin_skills() -> set[str]:
     return {p.name for p in folder.iterdir() if (p / "SKILL.md").is_file()} if folder.is_dir() else set()
 
 
-def validate(profile: dict) -> None:
-    problems = []
+def validate(profile: dict, source: str | None = None, lines: dict | None = None, text: str = "") -> None:
+    """ProfileError naming every problem of the profile: the types the profile schema gives (`config`,
+    each with its file `source` and, from YAML, its line from `lines` and what to write from `text`:
+    `config.where` gives the three, without them the file in use is named and no line), then the values:
+    kinds, interfaces, performance and AI modes from the catalogues, the custom lenses' names, checklists
+    and reasons, the rules, the overrides, `specRules` and `aiEvals`."""
+    problems = config.type_problems("profile", profile, source, lines, text)
+    if problems:
+        raise ProfileError("; ".join(problems))
 
     def known(field: str, allowed, values) -> None:
-        if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
-            problems.append(f"{field} must be a list of strings")
-            return
         problems.extend(f"{field}: unknown value {v!r} (one of {', '.join(allowed)})" for v in values if v not in allowed)
 
     known("kinds", KINDS, profile.get("kinds", []))
     known("interfaces", INTERFACES, profile.get("interfaces", []))
-    langs = profile.get("languages", [])
-    if not isinstance(langs, list) or not langs or not all(isinstance(v, str) and v for v in langs):
+    if not profile.get("languages", []) or not all(profile["languages"]):
         problems.append("languages must list at least one language the product's users read")
     if profile.get("performance") not in PERFORMANCE:
         problems.append(f"performance must be one of {', '.join(PERFORMANCE)}")
     own = profile.get("customLenses", {})
-    if not isinstance(own, dict):
-        problems.append("customLenses must map a lens name to {checklist, why}")
-        own = {}
     for lens, entry in own.items():
         if lens in CATALOGUE:
             problems.append(f"customLenses: {lens!r} is a built-in lens (use overrides.add to turn it on)")
@@ -399,62 +402,39 @@ def validate(profile: dict) -> None:
             reserved = ", ".join(sorted(set(RESERVED) | plugin_skills()))
             problems.append(f"customLenses: {lens!r} is the name of the builder brief or a plugin skill, so "
                             f".agents/overlays/{lens}.md would add to both; rename the lens (its key here, "
-                            f"its checklist and its units in .claude/review/units.json) to a name outside "
+                            f"its checklist and its units in {config.rel('units', ROOT)}) to a name outside "
                             f"these reserved ones: {reserved}")
-        if not isinstance(entry, dict):
-            problems.append(f"customLenses.{lens} must be {{checklist, why}}")
-            continue
         checklist = entry.get("checklist")
         if not isinstance(checklist, str) or not checklist.strip() or checklist.startswith("/") or ".." in Path(checklist).parts:
             problems.append(f"customLenses.{lens}.checklist must be a repository-relative path")
-        if not isinstance(entry.get("why"), str) or not entry["why"].strip():
+        if not entry.get("why", "").strip():
             problems.append(f"customLenses.{lens}.why: give the reason")
-        if not isinstance(entry.get("secondOpinion", False), bool):
-            problems.append(f"customLenses.{lens}.secondOpinion must be true or false")
         if "when" in entry:
             problems.extend(rule_problems(entry["when"], f"customLenses.{lens}.when", REGISTRY.sets))
-        stray = sorted(set(entry) - {"checklist", "why", "secondOpinion", "when"})
-        if stray:
-            problems.append(f"customLenses.{lens}: unknown fields {stray}")
     overrides = profile.get("overrides", {})
     rules = overrides.get("rules", {})
-    if not isinstance(rules, dict):
-        problems.append("overrides.rules must map a built-in lens to {when, why}")
-        rules = {}
     for lens, entry in rules.items():
         if lens not in CATALOGUE:
             hint = f" (set customLenses.{lens}.when instead)" if lens in own else ""
             problems.append(f"overrides.rules: {lens!r} is no built-in lens{hint}")
             continue
-        if not isinstance(entry, dict) or "when" not in entry:
+        if "when" not in entry:
             problems.append(f"overrides.rules.{lens} must be {{when, why}}")
             continue
         problems.extend(rule_problems(entry["when"], f"overrides.rules.{lens}.when", REGISTRY.sets))
-        if not isinstance(entry.get("why"), str) or not entry["why"].strip():
+        if not entry.get("why", "").strip():
             problems.append(f"overrides.rules.{lens}.why: give the reason")
-        stray = sorted(set(entry) - {"when", "why"})
-        if stray:
-            problems.append(f"overrides.rules.{lens}: unknown fields {stray}")
     for side in ("add", "remove"):
-        entries = overrides.get(side, {})
-        if not isinstance(entries, dict):
-            problems.append(f"overrides.{side} must map a lens to the reason for the override")
-            continue
-        for lens, reason in entries.items():
+        for lens, reason in overrides.get(side, {}).items():
             if lens not in CATALOGUE and lens not in own:
                 problems.append(f"overrides.{side}: unknown lens {lens!r}")
-            if not isinstance(reason, str) or not reason.strip():
+            if not reason.strip():
                 problems.append(f"overrides.{side}.{lens}: give the reason")
     problems.extend(spec_rules.validate_config(profile.get("specRules")))
-    earlier = profile.get("decisionsElsewhere", [])
-    if not isinstance(earlier, list) or not all(isinstance(d, str) and d.strip("/") for d in earlier):
+    if not all(d.strip("/") for d in profile.get("decisionsElsewhere", [])):
         problems.append("decisionsElsewhere must be a list of folders (repository-relative)")
     ai = profile.get("ai", [])
-    if not isinstance(ai, list) or not all(isinstance(m, str) for m in ai):
-        problems.append("ai must be a list of modes ([] for none)")
-        ai = []
-    else:
-        problems.extend(f"ai: unknown mode {m!r} (one of {', '.join(ai_evals.MODES)}; [] for none)" for m in ai if m not in ai_evals.MODES)
+    problems.extend(f"ai: unknown mode {m!r} (one of {', '.join(ai_evals.MODES)}; [] for none)" for m in ai if m not in ai_evals.MODES)
     problems.extend(ai_evals.validate_config(profile.get("aiEvals"), ai))
     both = set(overrides.get("add", {})) & set(overrides.get("remove", {}))
     if both:
@@ -498,7 +478,7 @@ def selected(profile: dict) -> list[str]:
 
 
 def names(units: dict) -> list[str]:
-    """The lens names configured in units.json (a list; older files had a {lens: path} map)."""
+    """The lens names configured in the units (a list; older files had a {lens: path} map)."""
     return list(units.get("lenses") or [])
 
 
@@ -525,16 +505,17 @@ def apply(profile: dict, units: dict) -> tuple[dict, dict[str, list[str]], list[
 
 
 def check(profile: dict, units: dict) -> list[str]:
-    """Problems that make units.json disagree with the profile (empty when they agree)."""
+    """Problems that make the units (units.yaml) disagree with the profile (empty when they agree)."""
     want = selected(profile)
     problems = []
     if names(units) != want:
-        problems.append(f"units.json lenses {names(units)} != profile {want} (run `discipline lenses apply`)")
+        problems.append(f"{config.path('units', ROOT).name} lenses {names(units)} != profile {want} (run `discipline lenses apply`)")
     for u in units["units"]:
-        extra = [l for l in u["lenses"] if l not in want]
+        own = u.get("lenses") or []  # a unit without `lenses` is the units schema's problem (`config`)
+        extra = [l for l in own if l not in want]
         if extra:
             problems.append(f"unit {u['id']} uses lenses the profile turns off: {extra}")
-        stray = [l for l in (u.get("context") or {}) if l not in u["lenses"]]
+        stray = [l for l in (u.get("context") or {}) if l not in own]
         if stray:
             problems.append(f"unit {u['id']} has context for lenses it does not use: {stray}")
     for lens, entry in custom(profile).items():
@@ -544,6 +525,22 @@ def check(profile: dict, units: dict) -> list[str]:
 
 
 CONTEXT_FILE = ROOT / ".agents" / "review-context.md"
+
+
+def _write(path: Path, value: dict, what: str) -> None:
+    """Write a config the CLI changed as JSON. A YAML file isn't written here: rewriting it would drop the
+    person's comments and layout (edits that keep them are docs/proposals/configs-in-yaml.md §3.4), so it is
+    refused with the change to make by hand."""
+    if path.suffix != ".json":
+        raise ProfileError(f"{path.name} is YAML, which `discipline lenses` doesn't edit yet: {what} by hand")
+    path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
+
+
+def _units(path: Path) -> dict:
+    try:
+        return config.load_file("units", path)
+    except config.ConfigError as e:
+        raise ProfileError(str(e)) from e
 
 
 def new_lens(name: str, why: str, checklist: str | None, second: bool, profile_path: Path,
@@ -557,9 +554,26 @@ def new_lens(name: str, why: str, checklist: str | None, second: bool, profile_p
     if second:
         entry["secondOpinion"] = True
     candidate = {**profile, "customLenses": {**custom(profile), name: entry}}
-    validate(candidate)  # name, clash with a built-in lens, path, reason
+    validate(candidate, **config.where("profile", file=profile_path))  # name, clash with a built-in lens, path, reason
     if name in custom(profile):
         raise ProfileError(f"{name} is already a custom lens in {profile_path.name}")
+    units = _units(units_path) if units_path.exists() else None
+    roots = [r + "**" if r.endswith("/") else r for r in (units or {}).get("roots", [])]
+    exclude = units is not None and review.matches(checklist, roots) and not review.matches(
+        checklist, units.get("globalExclude", []))
+    # Every write is decided before any is made: a YAML file to change refuses the whole command with
+    # nothing written, naming every change (a8), so that doing them by hand leaves nothing out.
+    yaml = [p for p in (profile_path, *([units_path] if exclude else [])) if p.suffix != ".json"]
+    if yaml:
+        steps = [f"add {name} to customLenses in {profile_path.name}: {json.dumps(entry)}",
+                 f"write its checklist {checklist} (the template is the plugin's "
+                 "skills/bootstrap/reference/lens-checklist.md)" if not (ROOT / checklist).exists() else "",
+                 f"add a `## {name}` section to .agents/review-context.md"
+                 if CONTEXT_FILE.exists() and f"\n## {name}\n" not in CONTEXT_FILE.read_text(encoding="utf-8") else "",
+                 f"add {checklist} to globalExclude in {units_path.name}" if exclude else ""]
+        raise ProfileError(f"{', '.join(p.name for p in yaml)} {'is' if len(yaml) == 1 else 'are'} YAML, which "
+                           "`discipline lenses` doesn't edit yet, so nothing was written; by hand: "
+                           + "; ".join(s for s in steps if s))
     done = []
     path = ROOT / checklist
     if path.exists():
@@ -571,19 +585,16 @@ def new_lens(name: str, why: str, checklist: str | None, second: bool, profile_p
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         done.append(f"wrote {checklist} (fill in its ADAPT parts)")
-    profile_path.write_text(json.dumps(candidate, indent=2, ensure_ascii=False) + "\n")
+    _write(profile_path, candidate, f"add {name} to customLenses: {json.dumps(entry)}")
     done.append(f"added {name} to customLenses in {profile_path.name}")
     if CONTEXT_FILE.exists() and f"\n## {name}\n" not in CONTEXT_FILE.read_text(encoding="utf-8"):
         with CONTEXT_FILE.open("a", encoding="utf-8") as fh:
             fh.write(f"\n## {name}\n\n- <!-- ADAPT: this project's specifics for the {name} lens -->\n")
         done.append(f"added a ## {name} section to .agents/review-context.md")
-    if units_path.exists():
-        units = json.loads(units_path.read_text())
-        roots = [r + "**" if r.endswith("/") else r for r in units.get("roots", [])]
-        if review.matches(checklist, roots) and not review.matches(checklist, units.get("globalExclude", [])):
-            units["globalExclude"] = [*units.get("globalExclude", []), checklist]
-            units_path.write_text(json.dumps(units, indent=2, ensure_ascii=False) + "\n")
-            done.append(f"added {checklist} to globalExclude in units.json (a checklist is not reviewed code)")
+    if exclude:
+        units["globalExclude"] = [*units.get("globalExclude", []), checklist]
+        _write(units_path, units, f"add {checklist} to globalExclude")
+        done.append(f"added {checklist} to globalExclude in {units_path.name} (a checklist is not reviewed code)")
     return done
 
 
@@ -595,9 +606,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--checklist", help="new: where the checklist goes (default .claude/agents/NAME-reviewer.md)")
     p.add_argument("--second-opinion", action="store_true",
                    help="new: refuted critical/high findings of this lens get a second verifier")
-    p.add_argument("--profile", type=Path, default=PROFILE)
-    p.add_argument("--units", type=Path, default=UNITS_FILE)
+    p.add_argument("--profile", type=Path, help="the profile (default: .agents/profile.yaml, or the older .json)")
+    p.add_argument("--units", type=Path, help="the units (default: .claude/review/units.yaml, or the older .json)")
     a = p.parse_args(argv)
+    a.profile = a.profile or config.path("profile", ROOT)
+    a.units = a.units or config.path("units", ROOT)
+    try:
+        return _main(p, a)
+    except ProfileError as e:
+        print(f"discipline lenses: {e}", file=sys.stderr)
+        return 2
+
+
+def _main(p: argparse.ArgumentParser, a: argparse.Namespace) -> int:
     profile = load_profile(a.profile)
     if not is_filled(profile):
         print(f"{a.profile} is still the template: fill it in first (see /discipline:bootstrap)", file=sys.stderr)
@@ -618,11 +639,12 @@ def main(argv: list[str] | None = None) -> int:
     if a.name:
         p.error(f"{a.cmd} takes no lens name")
     try:
+        validate(profile, **config.where("profile", file=a.profile))  # the types with their file and line
         decisions = decide(profile)
     except ProfileError as e:
         print(f"invalid profile: {e}", file=sys.stderr)
         return 2
-    units = json.loads(a.units.read_text())
+    units = _units(a.units)
     if a.cmd == "show":
         for lens, on, why in decisions:
             print(f"{'on ' if on else 'off'}  {lens:13} {why}")
@@ -633,7 +655,8 @@ def main(argv: list[str] | None = None) -> int:
             print(problem)
         return 1 if problems else 0
     new, removed, unused = apply(profile, units)
-    a.units.write_text(json.dumps(new, indent=2, ensure_ascii=False) + "\n")
+    if new != units or a.units.suffix == ".json":  # a YAML file that already agrees needs no edit
+        _write(a.units, new, f"set the lenses to {new['lenses']} and each unit's lenses to those of them it uses")
     for lens, on, why in decisions:
         print(f"{'on ' if on else 'off'}  {lens:13} {why}")
     for uid, gone in removed.items():

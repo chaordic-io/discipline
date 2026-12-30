@@ -45,7 +45,7 @@ the proposal is the approval: only tasks of proposals that are `accepted` or `bu
                  batch: the other tasks of a batch `build reopen` put back to building, whose paths
                  `tasks built --strict` then allows, as they were built and repaired together)
     approved, approved-by, approved-tree: written by `discipline build approve` for a task that changed a
-                 unit that always needs a person (`"human": true` in units.json): when, who, and the
+                 unit that always needs a person (`"human": true` in units.yaml): when, who, and the
                  working tree approved
 
 Done is not a status: a built task is done when every lens of every unit it changed has been reviewed
@@ -54,7 +54,7 @@ the tasks that depend on it start, so the review loop's fixes never land under w
 review question in a task's units holds it back (it shows as waiting); assumptions don't: they are built
 and listed in docs/assumptions/ for people to confirm or change (`discipline assumptions`).
 
-A unit may always need a person (`"human": true` in .claude/review/units.json: billing, user data,
+A unit may always need a person (`human: true` in .claude/review/units.yaml: billing, user data,
 security, logging in, credentials; docs/proposals/gate-speed.md §3.8). A built task whose recorded units
 include one is verified and reviewed as usual, but then waits for a person's approval (state `approval`)
 until it is approved for the code as it is (`discipline build approve`) or committed: the tasks that depend
@@ -79,7 +79,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import frontmatter, lenses, review
+from . import config, frontmatter, lenses, review
 
 if TYPE_CHECKING:
     from .gate import GateRun
@@ -371,10 +371,10 @@ def _marked(config: dict | None) -> set[str]:
 
 def human_units(base: str = "") -> set[str]:
     """The units that always need a person before an agent commits a change to them (`"human": true` in
-    .claude/review/units.json; docs/proposals/gate-speed.md §3.8): marked now, or in units.json as the tree
+    .claude/review/units.yaml; docs/proposals/gate-speed.md §3.8): marked now, or in the units as the tree
     `base` has it (the tree a task started from), so a task can't take the mark off its own change (the
     checks come from before the change)."""
-    return _marked(review.UNITS) | (_marked(review.json_at(base, UNITS_REL)) if base else set())
+    return _marked(review.UNITS) | (_marked(review.value_at(base, "units")) if base else set())
 
 
 def needs_person(t: Task) -> list[str]:
@@ -453,15 +453,19 @@ def _prefix(path: str) -> str:
 
 
 def overlaps(a: list[str], b: list[str]) -> bool:
-    for x in map(_prefix, a):
-        for y in map(_prefix, b):
+    """Whether two lists of owned paths share any path; a config file's two names (`config.alike`) are one
+    path, as in `owned`."""
+    for x in [_prefix(n) for o in a for n in config.alike(o)]:
+        for y in [_prefix(n) for o in b for n in config.alike(o)]:
             if not x or not y or x == y or x.startswith(y + "/") or y.startswith(x + "/"):
                 return True
     return False
 
 
 def owned(path: str, owns: list[str]) -> bool:
-    return any(_prefix(o) == "" or path == _prefix(o) or path.startswith(_prefix(o) + "/") for o in owns)
+    """Whether `path` is under the paths `owns`; a config file's two names (units.yaml and the older
+    units.json, `config.alike`) are owned alike."""
+    return any(_prefix(o) == "" or p == _prefix(o) or p.startswith(_prefix(o) + "/") for o in owns for p in config.alike(path))
 
 
 @lru_cache(maxsize=1)
@@ -818,7 +822,7 @@ def task_lines(t: Task) -> int:
     return changed_lines(t.base, t.built_tree)
 
 
-# Which files are tests, unless the project says (`testGlobs` in .claude/review/project.json).
+# Which files are tests, unless the project says (`testGlobs` in .claude/review/project.yaml).
 DEFAULT_TEST_GLOBS = ["**/test_*", "**/*_test.*", "**/*.test.*", "**/*.spec.*", "**/tests/**",
                       "**/test/**", "**/__tests__/**", "**/spec/**", "**/specs/**"]
 
@@ -830,7 +834,7 @@ _GATE_FROM: list[str] = []
 
 @contextmanager
 def checks_from(tree: str) -> Iterator[None]:
-    """While inside, `project()` gives `gate`, `affectedGate` and `smoke` as project.json in the git tree
+    """While inside, `project()` gives `gate`, `affectedGate` and `smoke` as project.yaml in the git tree
     `tree` has them (`review.gate_settings_from`): the gate that judges a change comes from before it
     (docs/SPEC.md §6.3). `tree` "" (or one git doesn't have) changes nothing."""
     _GATE_FROM.append(tree if tree and review.tree_exists(tree) else "")
@@ -841,15 +845,14 @@ def checks_from(tree: str) -> Iterator[None]:
 
 
 def project() -> dict:
-    """The project's settings (.claude/review/project.json), {} when there is none; TaskError when it is
-    hand-edited into something unreadable, which commands report rather than crash on. Inside
+    """The project's settings (.claude/review/project.yaml, or the older project.json: `config.load`), {}
+    when there is none; TaskError when it is hand-edited into something unreadable or of the wrong shape
+    (naming the file, and for YAML the line), which commands report rather than crash on. Inside
     `checks_from`, the gate commands come from that tree."""
     try:
-        out = review.load(review.PROJECT_FILE, {})
-    except (OSError, ValueError) as e:
-        raise TaskError(f"invalid .claude/review/project.json: {e}") from e
-    if not isinstance(out, dict):
-        raise TaskError("invalid .claude/review/project.json: not a JSON object")
+        out = config.load("project", review.ROOT, default={})
+    except config.ConfigError as e:
+        raise TaskError(f"invalid {e}") from e
     if _GATE_FROM and _GATE_FROM[-1]:
         out = review.gate_settings_from(out, _GATE_FROM[-1])
     return out
@@ -866,10 +869,9 @@ def checks_tasks(units: list[str] | None = None, all_tasks_: list[Task] | None =
     return sorted(out, key=lambda t: stamp_ms(t.started))
 
 
-# The smoke command (docs/proposals/gate-speed.md §3.8, build step 12): `smoke` in project.json, optional,
+# The smoke command (docs/proposals/gate-speed.md §3.8, build step 12): `smoke` in project.yaml, optional,
 # a command that starts the product and checks it from outside. How long it may run, unless it says.
 SMOKE_TIMEOUT = 300.0
-SMOKE_KEYS = ("command", "timeout")
 
 
 def smoke_settings(value: object) -> tuple[str, float]:
@@ -877,7 +879,7 @@ def smoke_settings(value: object) -> tuple[str, float]:
     timeout (`SMOKE_TIMEOUT`); an object gives `command` and `timeout` (a positive number of seconds).
     The command is "" (no smoke) when unset, not a string, empty or a template placeholder (`<...>`), and
     backticks around it are dropped, as for `gate`; a timeout that isn't a positive number is the default.
-    `discipline check` reports the values of the wrong type (`smoke_problems`)."""
+    `discipline check` reports the values of the wrong type (the project schema's `smoke` check, `config`)."""
     command, timeout = value, None
     if isinstance(value, dict):
         command, timeout = value.get("command"), value.get("timeout")
@@ -886,36 +888,6 @@ def smoke_settings(value: object) -> tuple[str, float]:
         command = ""
     ok = isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0
     return command, float(timeout) if ok else SMOKE_TIMEOUT
-
-
-def smoke_problems(project_settings: dict) -> list[str]:
-    """What is wrong with the `smoke` setting, for `discipline check`: absent, null, "" or {} is unset; a
-    string is the command; an object holds only `command` (a string) and `timeout` (a positive number of
-    seconds), and an object with other keys but no `command` is reported (it would turn smoke off silently)."""
-    value = project_settings.get("smoke")
-    where = "in .claude/review/project.json"
-    if value is None or isinstance(value, str):
-        return []
-    if not isinstance(value, dict):
-        return [f"`smoke` {where} must be a command (a string) or {{\"command\": ..., \"timeout\": seconds}}, not "
-                f"{type(value).__name__}: the command that starts the product and checks it from outside"]
-    out = [f"`smoke` {where} has keys it doesn't know: {', '.join(sorted(k for k in value if k not in SMOKE_KEYS))} "
-           "(only `command` and `timeout`)"] if any(k not in SMOKE_KEYS for k in value) else []
-    command, timeout = value.get("command"), value.get("timeout")
-    if command is not None and not isinstance(command, str):
-        out.append(f"`smoke.command` {where} must be a command (a string), not {type(command).__name__}")
-    elif command is None and value and not out:
-        # Settings with no command would turn the smoke run off without a word: `{"command": ""}` says so.
-        # (A misspelt key is reported as unknown above, which already names the problem.)
-        # An explicit null `command` is named as such, not listed among the keys it has (review open#1).
-        others = sorted(k for k in value if k != "command")
-        null = "`smoke.command` is null" if "command" in value else ""
-        what = (f"`smoke` {where} has {', '.join(f'`{k}`' for k in others)} but no `command`{f' ({null})' if null else ''}"
-                if others else f"`smoke.command` {where} is null")
-        out.append(f"{what}, so no smoke command runs; give the command, or `{{\"command\": \"\"}}` (or no `smoke`) for none")
-    if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0):
-        out.append(f"`smoke.timeout` {where} must be a positive number of seconds, not {json.dumps(timeout)}")
-    return out
 
 
 def smoke_command() -> str:
@@ -958,7 +930,7 @@ def _stop_group(proc, sig) -> None:
 
 
 def run_smoke(for_tasks: list[str] | tuple[str, ...] = (), step: str = "", tree: str = "") -> SmokeRun | None:
-    """Run the project's smoke command (`smoke` in project.json, from the tree `checks_from` names) in the
+    """Run the project's smoke command (`smoke` in project.yaml, from the tree `checks_from` names) in the
     repository, None when it has none. It runs in a process group of its own, its standard input closed
     and its output in a temporary file (a server it starts may keep pipes open); past its timeout the
     whole group is killed and it fails, and what is left of the group is killed when it ends, so a
@@ -1031,6 +1003,7 @@ def check_built(t: Task, changed: list[str], strict: bool, no_tests: str, base: 
     """Why the task can't be marked built yet ([] when it can, before the gate). `may_own`: the paths it
     may change (default: what it owns; `may_own_of`)."""
     problems = []
+    units_files = config.names("units")
     for entry in t.acceptance:
         path = acceptance_path(entry)
         if path is None:
@@ -1049,8 +1022,10 @@ def check_built(t: Task, changed: list[str], strict: bool, no_tests: str, base: 
         outside = not_allowed(t, base, changed, t.owns if may_own is None else may_own, new_units=True)
         if outside:
             problems.append(f"changed files outside what it owns: {', '.join(outside[:10])}")
-        if UNITS_REL in outside:
-            problems.append(f"{UNITS_REL}: {units_change_refusal(base, changed)}; a task that doesn't own it may "
+        if units_out := [f for f in outside if f in units_files]:
+            # The file the units are in now: after a migration both names changed, the JSON one deleted.
+            now = config.rel("units", review.ROOT)
+            problems.append(f"{now if now in units_out else units_out[0]}: {units_change_refusal(base, changed)}; a task that doesn't own it may "
                             "only add paths covering files it added (to an existing unit, or as a new unit)")
     return problems
 
@@ -1101,14 +1076,9 @@ def _review_rows_allowed(path: str, base: str, units: set[str]) -> bool:
     return True
 
 
-UNITS_REL = ".claude/review/units.json"
-# What a unit added to units.json by a task that doesn't own it may hold: its paths and its lenses.
+# What a unit added to the units (units.yaml, or the older units.json) by a task that doesn't own it may
+# hold: its paths and its lenses.
 NEW_UNIT_KEYS = {"id", "include", "lenses"}
-
-
-def _text_at(tree: str, path: str) -> str | None:
-    r = subprocess.run(["git", "cat-file", "-p", f"{tree}:{path}"], cwd=review.ROOT, capture_output=True)
-    return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
 
 
 def _units_list(data: dict) -> list[dict] | None:
@@ -1120,27 +1090,30 @@ def _units_list(data: dict) -> list[dict] | None:
 
 
 def units_change_refusal(base: str, changed: list[str]) -> str:
-    """Why the change to .claude/review/units.json since the tree `base` needs the task to own it, "" when
+    """Why the change to the units (.claude/review/units.yaml, or the older units.json; compared by value,
+    whichever file each side has: `config.load_at`) since the tree `base` needs the task to own it, "" when
     it doesn't: it only adds paths covering files the task added (files in `changed` absent from `base`),
     each a path or glob in an existing unit's `include` or in a new unit of only `id`, `include` and
     `lenses`, matching at least one of those files and no other file of the repository. A new unit's
-    lenses are every lens units.json lists, and no added file moves from the unit that covered it at
+    lenses are every lens units.yaml lists, and no added file moves from the unit that covered it at
     `base` to another. Anything else (a unit removed, renamed or reordered, a path removed, lenses,
     exclude or context changed, any other setting changed, a path matching a file the task didn't add)
-    is refused with the reason."""
+    is refused with the reason. Keys starting with `_` are comments, as the units schema has them, and
+    aren't compared: `discipline config migrate` turns the older JSON's `_comment` into a YAML comment."""
     if not base:
         return "nothing to compare it with"
-    before_text = _text_at(base, UNITS_REL)
-    if before_text is None:
-        return "it is new"
     try:
-        before = json.loads(before_text)
-        now = json.loads((review.ROOT / UNITS_REL).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return "it isn't valid JSON"
+        before = config.load_at(base, "units", default=None, validate=False, root=review.ROOT)
+        if before is None:
+            return "it is new"
+        now = config.load("units", review.ROOT, default=None, validate=False)
+    except config.ConfigError as e:
+        return f"it isn't valid {e.format}" if e.reason == "parse" else str(e)
+    if now is None:
+        return "it is deleted"
     if not isinstance(before, dict) or not isinstance(now, dict):
-        return "it isn't a JSON object"
-    for key in sorted(set(before) | set(now)):
+        return f"it isn't a {'JSON object' if config.rel('units', review.ROOT).endswith('.json') else 'YAML mapping'}"
+    for key in sorted(_settings(before) | _settings(now)):
         if key != "units" and before.get(key) != now.get(key):
             return f"it changes {key!r}"
     old, new = _units_list(before), _units_list(now)
@@ -1155,7 +1128,7 @@ def units_change_refusal(base: str, changed: list[str]) -> str:
         n = by_id.get(u["id"])
         if n is None:
             return f"it removes or renames unit {u['id']!r}"
-        for key in sorted((set(u) | set(n)) - {"include"}):
+        for key in sorted((_settings(u) | _settings(n)) - {"include"}):
             if u.get(key) != n.get(key):
                 return f"it changes {key!r} of unit {u['id']!r}"
         if missing := [p for p in u["include"] if p not in n["include"]]:
@@ -1167,7 +1140,7 @@ def units_change_refusal(base: str, changed: list[str]) -> str:
     for n in new:
         if n["id"] in old_ids:
             continue
-        if extra := sorted(set(n) - NEW_UNIT_KEYS):
+        if extra := sorted(_settings(n) - NEW_UNIT_KEYS):
             return f"new unit {n['id']!r} sets {', '.join(extra)}"
         if why := _new_unit_lenses_refusal(n, lenses.names(now)):
             return why
@@ -1192,16 +1165,21 @@ def units_change_refusal(base: str, changed: list[str]) -> str:
     return ""
 
 
+def _settings(mapping: dict) -> set:
+    """The keys of a units mapping that are settings: those not starting with `_` (comments)."""
+    return {k for k in mapping if not str(k).startswith("_")}
+
+
 def _new_unit_lenses_refusal(unit: dict, all_lenses: list[str]) -> str:
-    """Why a new unit's `lenses` needs the task to own units.json, "" when it doesn't: a task that doesn't
-    own it may add a unit only with every lens units.json lists, so its own code can't choose fewer."""
+    """Why a new unit's `lenses` needs the task to own units.yaml, "" when it doesn't: a task that doesn't
+    own it may add a unit only with every lens units.yaml lists, so its own code can't choose fewer."""
     have = unit.get("lenses")
     if not isinstance(have, list) or not all(isinstance(lens, str) for lens in have):
         return f"new unit {unit['id']!r} has no lenses list"
     if missing := [lens for lens in all_lenses if lens not in have]:
         return f"new unit {unit['id']!r} leaves out lenses {', '.join(missing)}"
     if unknown := [lens for lens in have if lens not in all_lenses]:
-        return f"new unit {unit['id']!r} has lenses units.json doesn't list: {', '.join(unknown)}"
+        return f"new unit {unit['id']!r} has lenses {config.path('units', review.ROOT).name} doesn't list: {', '.join(unknown)}"
     return ""
 
 
@@ -1215,7 +1193,7 @@ def not_allowed(t: Task, base: str, changed: list[str], may_own: list[str], new_
     """The files changed since `base` that a build of `t` may not change: outside `may_own` and the
     records a build updates (`BUILD_RECORDS`); under .claude/review/, anything but the history and
     the ledger and tree rows of units the task doesn't touch, and, with `new_units` (verifying a task),
-    a units.json change that only adds paths covering files the task added (`units_change_refusal`)."""
+    a units.yaml change that only adds paths covering files the task added (`units_change_refusal`)."""
     from .gate import GATE_CACHE_FILE  # noqa: PLC0415 -- gate imports this module
     units = set(review.units_touched(changed)) | set(units_of(t.owns))
     out = []
@@ -1224,7 +1202,7 @@ def not_allowed(t: Task, base: str, changed: list[str], may_own: list[str], new_
             continue
         if f.startswith(".claude/review/") and _review_rows_allowed(f, base, units):
             continue
-        if new_units and f == UNITS_REL and not units_change_refusal(base, changed):
+        if new_units and f in config.names("units") and not units_change_refusal(base, changed):
             continue
         out.append(f)
     return out
@@ -1403,7 +1381,7 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "set":
             t = set_status(a.id, a.status, a.reason)
             print(f"{t.id} is {t.status}")
-    except TaskError as e:
+    except (TaskError, config.ConfigError) as e:
         print(str(e), file=sys.stderr)
         return 2
     return 0

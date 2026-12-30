@@ -79,8 +79,8 @@ Commands (all print to stdout; `show`, `diff`, `status` are read-only):
 
 The checks come from before the change (docs/SPEC.md §6.3): a unit's change is reviewed under the
 checks of its base (an unfinished task's base, else the tree the unit was last reviewed at, else HEAD):
-its lenses and lens context from units.json there, project checklists, overlays and the review context
-from there; `plan` saves them per unit in run.json, and `mark`, `diff`, `touched`, `checklist --unit` and
+its lenses and lens context from units.yaml (or the older units.json) there, project checklists,
+overlays and the review context from there; `plan` saves them per unit in run.json, and `mark`, `diff`, `touched`, `checklist --unit` and
 `specifics --unit` use the same. `plan` adds each unit's `checksBase` and the checks its change edits
 (`checksEdited`).
 
@@ -102,6 +102,9 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
+from . import config
+
+
 def find_root() -> Path:
     """The project the scripts act on: the git repository around the current directory (so the scripts
     can live outside it, e.g. in a plugin), else CLAUDE_PROJECT_DIR, else the current directory."""
@@ -116,10 +119,34 @@ def find_root() -> Path:
 
 ROOT = find_root()
 STATE = ROOT / ".claude" / "review"
-UNITS_FILE = STATE / "units.json"      # this project's review units (configuration, kept with the state)
-PROJECT_FILE = STATE / "project.json"  # this project's settings for the review-loop workflow
-# Outside a set-up project (no units.json yet) the scripts still import, with nothing configured.
-UNITS = json.loads(UNITS_FILE.read_text()) if UNITS_FILE.exists() else {"lenses": {}, "globalExclude": [], "roots": [], "units": []}
+# This project's review units (.claude/review/units.yaml, or the older units.json: `config`) are read on
+# first use, not at import, so a broken file is reported by the command that needs it (a ConfigError),
+# never as an import traceback. `review.UNITS` (module attribute) and `units_config()` give them.
+# Outside a set-up project (no units file yet) the scripts work with nothing configured.
+NO_UNITS = {"lenses": {}, "globalExclude": [], "roots": [], "units": []}
+_UNITS: list[dict] = []  # the units, once read: one per process, as the import-time read was
+
+
+def units_config() -> dict:
+    """The project's review units (`config.load("units")`), read once per process; NO_UNITS without a
+    units file. ConfigError when it is unreadable or breaks its schema. Units set as `review.UNITS` (a
+    caller's own, as the tests do) are used instead."""
+    given = globals().get("UNITS")
+    if given is not None:
+        return given
+    if not _UNITS:
+        _UNITS.append(config.load("units", ROOT, default=None) or {k: (list(v) if isinstance(v, list) else dict(v))
+                                                                   for k, v in NO_UNITS.items()})
+    return _UNITS[0]
+
+
+def __getattr__(name: str):
+    """`review.UNITS`: the units, read on first use (`units_config`)."""
+    if name == "UNITS":
+        return units_config()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 # Append-only, one JSON object per line, so git's union merge combines branches without conflicts
 # (`discipline init` sets merge=union for them in .gitattributes):
 LEDGER = STATE / "ledger.jsonl"    # {"unit", "lens", "hash", "at"}: the pair was reviewed at that content
@@ -161,7 +188,7 @@ def repo_files() -> list[str]:
         cwd=ROOT, check=True, capture_output=True,
     ).stdout.decode()
     files = sorted({f for f in out.split("\0") if f and (ROOT / f).is_file()})
-    return [f for f in files if not matches(f, UNITS["globalExclude"])]
+    return [f for f in files if not matches(f, units_config()["globalExclude"])]
 
 
 def unit_files(unit: dict, files: list[str]) -> list[str]:
@@ -173,23 +200,23 @@ def unit_of(path: str) -> str | None:
     `globalExclude` leaves out, as the review's file lists and hashes do (`repo_files`, `tree_entries`):
     a change there is no change in any unit, so nothing waits for its review."""
     path = path.split(":")[0].removeprefix("./")
-    if matches(path, UNITS.get("globalExclude") or []):
+    if matches(path, units_config().get("globalExclude") or []):
         return None
-    return next((u["id"] for u in UNITS["units"]
+    return next((u["id"] for u in units_config()["units"]
                  if matches(path, u["include"]) and not matches(path, u.get("exclude", []))), None)
 
 
 def units_touched(paths) -> list[str]:
-    """The units a change to `paths` makes stale, in units.json order: every unit whose patterns cover a
+    """The units a change to `paths` makes stale, in units.yaml order: every unit whose patterns cover a
     path (not only the first, as `unit_of`), and every unit with a lens whose context names one (a
     contract the unit is reviewed against). A path `globalExclude` leaves out touches none. The one rule
     for the units a task, a repair or a commit's `Verified:` line waits for, matching the review's
     hashes (`lens_hashes`), so nothing waits for a review the review loop won't run, and no review it
     would run is skipped."""
     paths = [p.split(":")[0].removeprefix("./") for p in paths]
-    paths = [p for p in paths if p and not matches(p, UNITS.get("globalExclude") or [])]
+    paths = [p for p in paths if p and not matches(p, units_config().get("globalExclude") or [])]
     out = []
-    for u in UNITS["units"]:
+    for u in units_config()["units"]:
         own = any(matches(p, u["include"]) and not matches(p, u.get("exclude", [])) for p in paths)
         ctx = [pat for lens in u.get("lenses") or [] for pat in lens_context(u, lens)]
         if own or (ctx and any(matches(p, ctx) for p in paths)):
@@ -228,9 +255,9 @@ def lens_hashes(unit: dict, files: list[str]) -> dict[str, str]:
 
 
 def all_hashes(files: list[str], units: list[dict] | None = None) -> dict[str, dict[str, str]]:
-    """{unit: {lens: hash}} of `units` (default: units.json's, as they are now; the review uses
+    """{unit: {lens: hash}} of `units` (default: units.yaml's, as they are now; the review uses
     `review_units`, whose lenses and context come from before the change)."""
-    return {u["id"]: lens_hashes(u, files) for u in (UNITS["units"] if units is None else units)}
+    return {u["id"]: lens_hashes(u, files) for u in (units_config()["units"] if units is None else units)}
 
 
 def load(path: Path, default):
@@ -323,9 +350,9 @@ def snapshot_tree() -> str:
 
 
 def uncovered(files: list[str]) -> list[str]:
-    roots = [r + "**" if r.endswith("/") else r for r in UNITS["roots"]]
+    roots = [r + "**" if r.endswith("/") else r for r in units_config()["roots"]]
     covered = set()
-    for u in UNITS["units"]:
+    for u in units_config()["units"]:
         covered.update(unit_files(u, files))
     return [f for f in files if matches(f, roots) and f not in covered]
 
@@ -336,12 +363,11 @@ def uncovered(files: list[str]) -> list[str]:
 # §3.8; docs/SPEC.md §6.3). A change is judged by discipline's review configuration and gate commands as
 # they were before it: the units' lenses and lens context, the profile's lenses, project lens checklists,
 # overlays, the review context and the gate commands, read from the change's base tree.
-UNITS_REL = ".claude/review/units.json"
-PROJECT_REL = ".claude/review/project.json"
-PROFILE_REL = ".agents/profile.json"
+# The configs are read through `config` (units.yaml, profile.yaml and project.yaml, or their older .json):
+# `value_at` and `config_at` here.
 REVIEW_CONTEXT_REL = ".agents/review-context.md"
 OVERLAYS_REL = ".agents/overlays"
-# The settings of project.json that judge a change (the rest says how agents work, not what passes).
+# The settings in project.yaml that judge a change (the rest says how agents work, not what passes).
 GATE_KEYS = ("gate", "affectedGate", "smoke")
 # The profile's settings that decide its lenses (`discipline lenses`).
 PROFILE_LENS_KEYS = ("kinds", "interfaces", "languages", "performance", "ai", "customLenses", "overrides")
@@ -366,12 +392,15 @@ def read_at(tree: str, rel: str) -> str | None:
     return None if data is None else data.decode("utf-8", "replace")
 
 
-def json_at(tree: str, rel: str) -> dict | None:
-    """A JSON object file as `tree` has it (`read_at`); None when it is absent, not JSON or not an object."""
-    text = read_at(tree, rel)
+def value_at(tree: str, name: str) -> dict | None:
+    """Config `name` (`config.CONFIGS`: "units", "profile", "project") as the git tree `tree` has it, the
+    working tree's when `tree` is "": its YAML file there, else its JSON file, so a tree from before a
+    project migrated compares by value with the working tree. None when it is absent, unreadable or not a
+    mapping. Read as it is, without its schema: the checks compare values, and an earlier file the schema
+    would refuse still says what the checks were."""
     try:
-        data = json.loads(text) if text is not None else None
-    except ValueError:
+        data = config.load_at(tree, name, default=None, validate=False, root=ROOT)
+    except config.ConfigError:
         return None
     return data if isinstance(data, dict) else None
 
@@ -393,19 +422,19 @@ def files_at(tree: str, folder: str) -> list[str]:
     return sorted(out)
 
 
-def config_at(tree: str, rel: str) -> dict:
-    """A configuration file (units.json, the profile, project.json) as the checks of `tree` have it: the
+def config_at(tree: str, name: str) -> dict:
+    """Config `name` ("units", "profile", "project") as the checks of `tree` have it (`value_at`): the
     working tree's when `tree` is "" or has no readable one (there was nothing earlier to judge by); {}
     when neither has."""
-    return (json_at(tree, rel) if tree else None) or json_at("", rel) or {}
+    return (value_at(tree, name) if tree else None) or value_at("", name) or {}
 
 
 def unit_at(unit: dict, tree: str) -> dict:
-    """`unit` (as units.json has it now) as the checks of `tree` review it: its paths as they are now (a
-    unit's new paths still count for coverage), its lenses and lens context from units.json in `tree`. A
-    unit `tree` doesn't have keeps those of its lenses that units.json there lists. Unchanged when `tree`
-    is "" or has no readable units.json."""
-    then = json_at(tree, UNITS_REL) if tree else None
+    """`unit` (as units.yaml has it now) as the checks of `tree` review it: its paths as they are now (a
+    unit's new paths still count for coverage), its lenses and lens context from units.yaml in `tree`. A
+    unit `tree` doesn't have keeps those of its lenses that units.yaml there lists. Unchanged when `tree`
+    is "" or has no readable units.yaml."""
+    then = value_at(tree, "units") if tree else None
     if then is None:
         return unit
     known = [u for u in then.get("units") or [] if isinstance(u, dict) and u.get("id") == unit["id"]]
@@ -452,7 +481,7 @@ def checks_bases(only: set[str] | None = None) -> dict[str, str]:
     trees = latest_trees()
     head: str | None = None
     out = {}
-    for u in UNITS["units"]:
+    for u in units_config()["units"]:
         uid = u["id"]
         if only is not None and uid not in only:
             continue
@@ -471,14 +500,14 @@ def review_units(files: list[str] | None = None, ledger: dict | None = None,
     """(units, {unit: checks base}, {unit: {lens: hash}}): each unit as its review applies it now, with
     the tree its checks come from ("" for the working tree) and its lens hashes. While the unit has a
     pair not yet reviewed under the checks of its base (`checks_bases`), its lenses and lens context come
-    from that tree's units.json (`unit_at`), and its lens checklists, overlays and review context from
+    from that tree's units.yaml (`unit_at`), and its lens checklists, overlays and review context from
     that tree too. Once all of those are reviewed, the working tree's: a change to the checks applies from
     the next review (a lens it adds is then due), and the unit never waits on checks nothing judges by."""
     files = repo_files() if files is None else files
     ledger = reviewed() if ledger is None else ledger
     bases = checks_bases(only)
     units, used, hashes = [], {}, {}
-    for u in UNITS["units"]:
+    for u in units_config()["units"]:
         uid = u["id"]
         if only is not None and uid not in only:
             continue
@@ -505,11 +534,11 @@ def run_checks(units: list[dict], bases: dict[str, str]) -> dict[str, dict]:
 
 
 def run_units(run: dict | None) -> list[dict]:
-    """units.json's units with the lenses and lens context the run's plan reviewed them under (`run_checks`);
+    """units.yaml's units with the lenses and lens context the run's plan reviewed them under (`run_checks`);
     as they are now for a unit the run doesn't know (or a run planned before checks were saved)."""
     checks = (run or {}).get("checks") or {}
     out = []
-    for u in UNITS["units"]:
+    for u in units_config()["units"]:
         c = checks.get(u["id"])
         if not isinstance(c, dict):
             out.append(u)
@@ -552,7 +581,7 @@ def plans_in_progress(run) -> list[dict]:
 def unit_checks_base(uid: str) -> str:
     """The tree whose checks judge unit `uid` now ("" for the working tree): what the review run in
     progress planned it under, else `review_units`. KeyError for an unknown unit."""
-    if not any(u["id"] == uid for u in UNITS["units"]):
+    if not any(u["id"] == uid for u in units_config()["units"]):
         raise KeyError(uid)
     run = _active_run()
     saved = ((run or {}).get("checks") or {}).get(uid)
@@ -566,8 +595,8 @@ def _profile_lenses(profile: dict | None) -> dict | None:
 
 
 def _unit_checks(units: dict | None, uid: str) -> dict | None:
-    """What units.json says about how unit `uid` is reviewed ({uid: (lenses, lens context)}, empty when
-    it has no such unit), None without a units.json."""
+    """What units.yaml says about how unit `uid` is reviewed ({uid: (lenses, lens context)}, empty when
+    it has no such unit), None without a units.yaml."""
     if units is None:
         return None
     return {u.get("id"): (u.get("lenses"), u.get("context")) for u in units.get("units") or []
@@ -582,24 +611,24 @@ def _checklists(profile: dict | None, lenses: set[str]) -> set[str]:
 
 def checks_edited(base: str, uid: str) -> list[str]:
     """The checks that differ between the tree `base` and the working tree ([] when `base` is ""): the
-    lenses or lens context units.json gives (paths only added, for coverage, are no check), the settings
+    lenses or lens context units.yaml gives (paths only added, for coverage, are no check), the settings
     of the profile that decide its lenses, project lens checklists, lens overlays, the review context,
-    and `gate`, `affectedGate`, `smoke` in project.json; of those, only the checks that review unit
-    `uid`: its own entry in units.json (a unit the base doesn't have is not one), and the checklists and
+    and `gate`, `affectedGate`, `smoke` in project.yaml; of those, only the checks that review unit
+    `uid`: its own entry in units.yaml (a unit the base doesn't have is not one), and the checklists and
     overlays of its lenses at either side. A file absent on one side and present on the other counts."""
     if not base:
         return []
     out = []
-    then_units, now_units = json_at(base, UNITS_REL), json_at("", UNITS_REL)
+    then_units, now_units = value_at(base, "units"), value_at("", "units")
     t, n = _unit_checks(then_units, uid), _unit_checks(now_units, uid)
     if (t is None) != (n is None) or (t is not None and n is not None and any(k in n and n[k] != v for k, v in t.items())):
-        out.append(UNITS_REL)
-    then_profile, now_profile = json_at(base, PROFILE_REL), json_at("", PROFILE_REL)
+        out.append(config.rel("units", ROOT))
+    then_profile, now_profile = value_at(base, "profile"), value_at("", "profile")
     if _profile_lenses(then_profile) != _profile_lenses(now_profile):
-        out.append(PROFILE_REL)
-    then_project, now_project = json_at(base, PROJECT_REL), json_at("", PROJECT_REL)
+        out.append(config.rel("profile", ROOT))
+    then_project, now_project = value_at(base, "project"), value_at("", "project")
     if any((then_project or {}).get(k) != (now_project or {}).get(k) for k in GATE_KEYS):
-        out.append(PROJECT_REL)
+        out.append(config.rel("project", ROOT))
     lenses = {x for side in (t, n) for entry in [(side or {}).get(uid)] if entry for x in entry[0] or []
               if isinstance(x, str)}
     overlays = {f for f in set(files_at(base, OVERLAYS_REL)) | set(files_at("", OVERLAYS_REL))
@@ -672,7 +701,7 @@ def cmd_plan(a) -> None:
     if recovered:
         append_jsonl(TREES, [{"unit": uid, "tree": t, "at": now_ms()} for uid, t in recovered.items()])
         pin_trees(recorded_trees())
-    # Never-reviewed units first (in units.json priority order), then changed ones.
+    # Never-reviewed units first (in units.yaml priority order), then changed ones.
     pending.sort(key=lambda p: p["reason"] != "never reviewed")
     selected = pending[: a.max_units]
     tree = snapshot_tree()
@@ -711,8 +740,8 @@ def cmd_plan(a) -> None:
            "project": project}
     open_rows = carried()
     # Every lens a unit is reviewed under, the lenses its base's checks give included: a lens the change
-    # drops from units.json still judges it, so the workflow's review schema must accept its findings.
-    all_lenses = list(dict.fromkeys([*UNITS["lenses"], *(l for u in review_set for l in u["lenses"])]))
+    # drops from units.yaml still judges it, so the workflow's review schema must accept its findings.
+    all_lenses = list(dict.fromkeys([*units_config()["lenses"], *(l for u in review_set for l in u["lenses"])]))
     if not usage["ok"] or not all_lenses or not (selected or open_rows):
         # The workflow stops right here (usage limit, no lenses, nothing to review) and never reaches
         # `record` or `mark`: the run holds no units, so builders aren't kept off them (`active_units`),
@@ -728,7 +757,7 @@ def cmd_plan(a) -> None:
     # A lens's second verifier as the checks of any selected unit ask for it, or as the profile does now.
     second = lens_rules.second_opinion(lens_rules.project_profile())
     for b in dict.fromkeys(bases.get(e["unit"], "") for e in selected):
-        second += [x for x in lens_rules.second_opinion(config_at(b, PROFILE_REL)) if x not in second]
+        second += [x for x in lens_rules.second_opinion(config_at(b, "profile")) if x not in second]
     print(json.dumps({
         "run": run["started"],
         "lenses": all_lenses,
@@ -743,11 +772,11 @@ def cmd_plan(a) -> None:
 
 
 def plan_project(unit_ids: list[str]) -> dict:
-    """project.json's settings as a review of `unit_ids` uses them (`plan` prints them as `project` and saves
+    """project.yaml's settings as a review of `unit_ids` uses them (`plan` prints them as `project` and saves
     them in run.json): the gate commands from the base of the task that started first among them (§6.3),
-    `affectedGate` normalised, keys starting with `_` (comments) left out. {} when project.json isn't an
+    `affectedGate` normalised, keys starting with `_` (comments) left out. {} when project.yaml isn't an
     object."""
-    project = load(PROJECT_FILE, {})
+    project = config.load("project", ROOT, default={})
     if not isinstance(project, dict):
         return {}
     project = gate_settings_from(project, plan_gate_base(unit_ids))
@@ -769,11 +798,11 @@ def plan_gate_base(unit_ids: list[str]) -> str:
 
 
 def gate_settings_from(project: dict, tree: str) -> dict:
-    """`project` (project.json's settings) with `gate`, `affectedGate` and `smoke` as project.json in
+    """`project` (project.yaml's settings) with `gate`, `affectedGate` and `smoke` as project.yaml in
     `tree` has them: a key absent there is absent; but the full `gate` stays the working tree's when
     `tree` has none (or only the template's placeholder), as there was nothing earlier to judge by.
-    Unchanged when `tree` is "" or has no readable project.json."""
-    then = json_at(tree, PROJECT_REL) if tree else None
+    Unchanged when `tree` is "" or has no readable project.yaml."""
+    then = value_at(tree, "project") if tree else None
     if then is None:
         return project
     out = {k: v for k, v in project.items() if k not in GATE_KEYS}
@@ -960,13 +989,13 @@ def evidence(since: str | None = None) -> str:
             last[(r["unit"], r["lens"])] = r.get("at", 0)
     ledger = reviewed()
     base = baselined()
-    lenses = list(UNITS["lenses"])
+    lenses = list(units_config()["lenses"])
     out = ["# Review evidence", ""]
     out += ["## Coverage", "", "Each cell: the state of the (unit, lens) pair, and when it was last reviewed. "
             "`ok` means this exact content was reviewed; `baseline` means it was accepted without review when "
             "discipline was adopted, and only later changes are reviewed.", "",
             "| Unit | " + " | ".join(lenses) + " |", "|---|" + "---|" * len(lenses)]
-    for u in UNITS["units"]:
+    for u in units_config()["units"]:
         cells = []
         for l in lenses:
             if l not in u["lenses"]:
@@ -1046,7 +1075,7 @@ FIXED_SHOWN = 20
 
 
 def cmd_show(a) -> None:
-    unit = next((u for u in UNITS["units"] if u["id"] == a.unit), None)
+    unit = next((u for u in units_config()["units"] if u["id"] == a.unit), None)
     if unit is None:
         sys.exit(f"unknown unit {a.unit}")
     files = unit_files(unit, repo_files())
@@ -1131,7 +1160,7 @@ def tree_entries(rev: str) -> dict[str, str]:
             continue
         meta, path = e.split("\t", 1)
         mode, kind, sha = meta.split()
-        if kind == "blob" and mode != "120000" and not matches(path, UNITS["globalExclude"]):
+        if kind == "blob" and mode != "120000" and not matches(path, units_config()["globalExclude"]):
             ents[path] = sha
     return ents
 
@@ -1142,7 +1171,7 @@ def recover_bases(wanted: dict[str, set[str] | str | dict[str, set[str]]], depth
     unit hashes to a reviewed hash ({unit: hashes}, or {unit: {lens: hashes}} for a unit whose lenses
     have context files: every lens's hash, context included, must match at the same commit). An equal
     hash proves the unit was reviewed at that content, so a diff against it is as good as the lost
-    snapshot. `units` are the definitions the hashes were taken under (default: units.json's). Returns
+    snapshot. `units` are the definitions the hashes were taken under (default: units.yaml's). Returns
     {unit: tree id}; units without a match are left out (they get a full review)."""
     if not wanted:
         return {}
@@ -1150,7 +1179,7 @@ def recover_bases(wanted: dict[str, set[str] | str | dict[str, set[str]]], depth
         revs = _git("rev-list", f"--max-count={depth}", "HEAD").decode().split()
     except subprocess.CalledProcessError:
         return {}  # no commits yet
-    defs = {u["id"]: u for u in (UNITS["units"] if units is None else units)}
+    defs = {u["id"]: u for u in (units_config()["units"] if units is None else units)}
 
     def reviewed_at(u: dict, h, ents: dict[str, str]) -> bool:
         if isinstance(h, dict):
@@ -1171,7 +1200,7 @@ def recover_bases(wanted: dict[str, set[str] | str | dict[str, set[str]]], depth
 def diff_pathspec(unit: dict | None, with_context: bool = True) -> list[str]:
     """The unit's files and every lens's context files (a diff review must see a changed contract); only
     the unit's own files with `with_context=False`."""
-    excl = [f":(exclude,glob){p}" for p in UNITS["globalExclude"]]
+    excl = [f":(exclude,glob){p}" for p in units_config()["globalExclude"]]
     if unit is None:
         return [".", *excl]
     ctx = sorted({p for patterns in (unit.get("context") or {}).values() for p in patterns}) if with_context else []
@@ -1180,7 +1209,7 @@ def diff_pathspec(unit: dict | None, with_context: bool = True) -> list[str]:
 
 
 def _covers(unit: dict, path: str) -> bool:
-    """Whether `unit` (a units.json entry, possibly from an older tree) covers `path`: its own files or a
+    """Whether `unit` (a units.yaml entry, possibly from an older tree) covers `path`: its own files or a
     lens's context. Patterns that aren't strings cover nothing."""
     def strs(v) -> list[str]:
         return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
@@ -1191,11 +1220,11 @@ def _covers(unit: dict, path: str) -> bool:
 
 
 def newly_covered(unit: dict, since: str) -> list[str]:
-    """The files of `since` that `unit` covers now and didn't under units.json in `since`: a path added
+    """The files of `since` that `unit` covers now and didn't under units.yaml in `since`: a path added
     to the unit after its last review. Such a file can be unchanged since that tree, so a diff against it
     would show nothing and the review would mark a file nobody read (build loop, 2026-12-30: a new module
-    was added to a unit after a snapshot that already held it). Nothing when `since` has no units.json."""
-    then = json_at(since, UNITS_REL)
+    was added to a unit after a snapshot that already held it). Nothing when `since` has no units.yaml."""
+    then = value_at(since, "units")
     if then is None:
         return []
     known = [u for u in then.get("units") or [] if isinstance(u, dict) and u.get("id") == unit["id"]]
@@ -1522,10 +1551,10 @@ def cmd_mark(a) -> None:
 
 def record_trees(hashes: dict, at: int, units: list[dict] | None = None) -> None:
     """Remember the tree each fully current unit was reviewed at, so a later change is reviewed as a diff
-    (`units`: under the lenses `hashes` were taken for; units.json's by default)."""
+    (`units`: under the lenses `hashes` were taken for; units.yaml's by default)."""
     ledger = reviewed()
     tree = snapshot_tree()
-    current = [u["id"] for u in (UNITS["units"] if units is None else units) if u["lenses"] and all(
+    current = [u["id"] for u in (units_config()["units"] if units is None else units) if u["lenses"] and all(
         hashes.get(u["id"], {}).get(l) in ledger.get(u["id"], {}).get(l, []) for l in u["lenses"])]
     known = latest_trees()
     append_jsonl(TREES, [{"unit": uid, "tree": tree, "at": at} for uid in current if known.get(uid) != tree])
@@ -1535,7 +1564,7 @@ def record_trees(hashes: dict, at: int, units: list[dict] | None = None) -> None
 def cmd_baseline(a) -> None:
     if not a.reason.strip():
         sys.exit("give the reason (--reason), e.g. \"adopted discipline on existing code; the user chose to review changes only\"")
-    known = {u["id"] for u in UNITS["units"]}
+    known = {u["id"] for u in units_config()["units"]}
     bad = [u for u in (a.unit or []) if u not in known]
     if bad:
         sys.exit(f"unknown units: {', '.join(bad)}")
@@ -1544,7 +1573,7 @@ def cmd_baseline(a) -> None:
     ledger = reviewed()
     at = next_at(LEDGER)
     rows = [{"unit": u["id"], "lens": l, "hash": hashes[u["id"]][l], "at": at, "baseline": a.reason.strip()}
-            for u in UNITS["units"] if not a.unit or u["id"] in a.unit
+            for u in units_config()["units"] if not a.unit or u["id"] in a.unit
             for l in u["lenses"] if hashes[u["id"]][l] not in ledger.get(u["id"], {}).get(l, [])]
     append_jsonl(LEDGER, rows)
     record_trees(hashes, at)
@@ -1554,14 +1583,14 @@ def cmd_baseline(a) -> None:
 def cmd_requeue(a) -> None:
     if not a.reason.strip():
         sys.exit("give the reason (--reason), e.g. \"the gdpr checklist now covers retention\"")
-    units = {u["id"]: u for u in UNITS["units"]}
+    units = {u["id"]: u for u in units_config()["units"]}
     bad = [u for u in (a.unit or []) if u not in units]
     if bad:
         sys.exit(f"unknown units: {', '.join(bad)}")
-    known = set(UNITS["lenses"])
+    known = set(units_config()["lenses"])
     bad = [l for l in a.lens if l not in known]
     if bad:
-        sys.exit(f"lenses not configured in units.json: {', '.join(bad)}")
+        sys.exit(f"lenses not configured in {config.rel('units', ROOT)}: {', '.join(bad)}")
     ledger = reviewed()
     at = next_at(LEDGER)
     # Only pairs with a review to undo: a never-reviewed pair is due already.
@@ -1576,7 +1605,7 @@ def cmd_status(_a) -> None:
     ledger = reviewed()
     review_set, _, hashes = review_units(repo_files(), ledger)
     base = baselined()
-    lenses = list(dict.fromkeys([*UNITS["lenses"], *(l for u in review_set for l in u["lenses"])]))
+    lenses = list(dict.fromkeys([*units_config()["lenses"], *(l for u in review_set for l in u["lenses"])]))
     total = ok = based = 0
     w = max([7, *(len(l) + 2 for l in lenses)])
     print(f"{'unit':26}" + "".join(f"{l:>{w}}" for l in lenses))
@@ -1600,7 +1629,7 @@ def cmd_status(_a) -> None:
     if counts["question"]:
         print(f"{counts['question']} open questions for the user: `discipline review questions`")
     from . import handover  # noqa: PLC0415
-    over = handover.over_budget_lines(ROOT, UNITS)
+    over = handover.over_budget_lines(ROOT, units_config())
     if over:
         print("handover files over budget (trim them: /discipline:working, \"Keeping the handover files small\"): " + "; ".join(over))
 
@@ -1650,9 +1679,14 @@ def main(argv: list[str] | None = None) -> int:
     tc = sub.add_parser("touched")
     tc.add_argument("--unit", action="append")
     a = p.parse_args(argv)
-    {"plan": cmd_plan, "show": cmd_show, "context": cmd_context, "diff": cmd_diff, "record": cmd_record, "mark": cmd_mark, "baseline": cmd_baseline,
-     "status": cmd_status, "open": cmd_open, "quota": cmd_quota, "touched": cmd_touched,
-     "questions": cmd_questions, "answer": cmd_answer, "checklist": cmd_checklist, "specifics": cmd_specifics, "evidence": cmd_evidence,
-     "requeue": cmd_requeue}[a.cmd](a)
+    commands = {"plan": cmd_plan, "show": cmd_show, "context": cmd_context, "diff": cmd_diff, "record": cmd_record,
+                "mark": cmd_mark, "baseline": cmd_baseline, "status": cmd_status, "open": cmd_open, "quota": cmd_quota,
+                "touched": cmd_touched, "questions": cmd_questions, "answer": cmd_answer, "checklist": cmd_checklist,
+                "specifics": cmd_specifics, "evidence": cmd_evidence, "requeue": cmd_requeue}
+    try:
+        commands[a.cmd](a)
+    except config.ConfigError as e:
+        print(f"discipline review: {e}", file=sys.stderr)
+        return 2
     return 0
 

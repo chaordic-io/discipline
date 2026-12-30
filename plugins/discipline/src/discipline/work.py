@@ -28,7 +28,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import frontmatter, review
+from . import config, frontmatter, review
 
 DIR = review.ROOT / ".agents" / "work"
 
@@ -183,7 +183,9 @@ def _age(path: Path) -> str:
 
 
 def is_set_up() -> bool:
-    return (review.ROOT / ".agents" / "profile.json").exists()
+    """Whether the repository is set up with discipline: its profile exists (profile.yaml or the older
+    profile.json; a file test, nothing parsed, as the session hooks run it at every start)."""
+    return config.exists("profile", review.ROOT)
 
 
 def session_context() -> str | None:

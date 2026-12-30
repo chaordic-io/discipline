@@ -2,7 +2,7 @@
 cache of passes.
 
     discipline gate [--affected [--since REV]] [--no-cache] [--json]
-                                      run the full gate (`gate` in .claude/review/project.json), or with
+                                      run the full gate (`gate` in .claude/review/project.yaml), or with
                                       --affected the checks affected by the changed files (`affectedGate`)
 
 `discipline tasks built` and `discipline build commit` run the gate through `gate_run` and `run_gate`.
@@ -19,12 +19,12 @@ import sys
 import time
 from dataclasses import dataclass, field
 
-from . import review
+from . import config, review
 from .tasks import RECORDS, TaskError, all_tasks, changed_since, project
 
 
 def gate_command() -> str:
-    """The project's gate as a command (`gate` in .claude/review/project.json; backticks around it are
+    """The project's gate as a command (`gate` in .claude/review/project.yaml; backticks around it are
     dropped, as the template's prose sometimes has them)."""
     return str(project().get("gate") or "").strip().strip("`").strip()
 
@@ -147,7 +147,7 @@ FILES = "{files}"
 
 
 def affected_gate_command() -> str:
-    """The project's affected gate (`affectedGate` in .claude/review/project.json): the checks affected by
+    """The project's affected gate (`affectedGate` in .claude/review/project.yaml): the checks affected by
     the changed files, run while building. "" when unset, not a string, or still a template placeholder
     (`discipline check` reports a value of the wrong type); backticks around it are dropped, as for `gate`."""
     return affected_gate_value(project().get("affectedGate"))
@@ -161,16 +161,6 @@ def affected_gate_value(value: object) -> str:
         return ""
     value = value.strip().strip("`").strip()
     return "" if value.startswith("<") else value
-
-
-def affected_gate_problems(project_settings: dict) -> list[str]:
-    """What is wrong with the `affectedGate` setting, for `discipline check`: absent, null or "" is unset;
-    anything else must be a string."""
-    value = project_settings.get("affectedGate")
-    if value is None or isinstance(value, str):
-        return []
-    return [f"`affectedGate` in .claude/review/project.json must be a command (a string), not {type(value).__name__}: "
-            f"the checks affected by the changed files, given as {FILES} or on standard input"]
 
 
 # The longest `{files}` command the affected gate runs: the shell gets it as one argument, and Linux
@@ -270,7 +260,7 @@ def gate_run(scope: str = "full", for_tasks: list[str] | tuple[str, ...] = (), s
     if scope == "affected":
         template = affected_gate_command()
         if not template:
-            scope, note = "full", "no `affectedGate` in .claude/review/project.json: the full gate runs instead"
+            scope, note = "full", f"no `affectedGate` in {config.rel('project', review.ROOT)}: the full gate runs instead"
         elif not tree:
             scope, note = "full", "the working tree couldn't be read, so the changed files aren't known: the full gate runs instead"
         else:
@@ -292,7 +282,7 @@ def gate_run(scope: str = "full", for_tasks: list[str] | tuple[str, ...] = (), s
         files = []
         command = gate_command()
         if not command or command.startswith("<"):
-            raise TaskError("no gate command: set `gate` in .claude/review/project.json to the command that runs it")
+            raise TaskError(f"no gate command: set `gate` in {config.rel('project', review.ROOT)} to the command that runs it")
         key = command
     code = code_tree(tree) if not gate_cache_tracked() else ""  # a committed cache isn't this machine's
     if cache and (at := gate_passed_at(key, code, scope)):
@@ -327,7 +317,7 @@ def run_gate(scope: str = "full", for_tasks: list[str] | tuple[str, ...] = (), s
 
 GATE_HELP = """Run the project's gate: `discipline gate [--affected [--since REV]] [--no-cache] [--json]`.
 
-Without --affected, the full gate (`gate` in .claude/review/project.json). With --affected, the affected
+Without --affected, the full gate (`gate` in .claude/review/project.yaml). With --affected, the affected
 gate (`affectedGate`): the checks affected by the code files changed between REV and the working tree
 (the records under docs/, .agents/, .claude/review/ and .claude/build/ left out), run while building;
 the full gate still runs before every commit. The command gets the changed files in
@@ -361,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
         since = a.since or (default_since() if a.affected else "")
         task = task_of_base(since) if since and since != "HEAD" else ""
         run = gate_run("affected" if a.affected else "full", [task] if task else [], "", "", not a.no_cache, since)
-    except TaskError as e:
+    except (TaskError, config.ConfigError) as e:
         print(str(e), file=sys.stderr)
         return 2
     if a.json:

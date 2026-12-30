@@ -2,16 +2,16 @@
 """Check that every business rule in the spec is pinned by a test, and that no test cites a rule
 that no longer exists.
 
-    discipline spec-rules      # report; exit 1 on untested rules or unknown references
+    discipline spec-rules      # report; exit 1 on untested rules or unknown references, 2 on an unusable profile
 
-Switched on by `specRules` in .agents/profile.json (null switches it off):
+Switched on by `specRules` in .agents/profile.yaml (or the older .agents/profile.json; null switches it off):
 
-    "specRules": {
-      "spec": "docs/SPEC.md",                 # optional, this is the default
-      "pattern": "R-[0-9]+(?:\\\\.[0-9]+)*",     # optional: the rule-ID format (this is the default)
-      "tests": ["**/*_test.go", "web/src/**/*.test.ts"],
-      "exempt": {"R-7.1": "a support-time promise; checked by the support process, not by code"}
-    }
+    specRules:
+      spec: docs/SPEC.md                    # optional, this is the default
+      pattern: 'R-[0-9]+(?:\\.[0-9]+)*'       # optional: the rule-ID format (this is the default)
+      tests: ['**/*_test.go', 'web/src/**/*.test.ts']
+      exempt:
+        R-7.1: a support-time promise; checked by the support process, not by code
 
 The convention: each rule in the spec starts with its ID in bold (`**R-3.2.1** Invoices are numbered ...`),
 which defines it (an ID defined twice is a problem: two branches each took "the next" ID),
@@ -21,12 +21,11 @@ with the reason. This is stack-independent: it only reads text.
 """
 from __future__ import annotations
 
-import json
 import re
 import sys
 from pathlib import Path
 
-from . import review
+from . import config as conf, review
 
 DEFAULTS = {"spec": "docs/SPEC.md", "pattern": r"R-[0-9]+(?:\.[0-9]+)*"}
 
@@ -108,11 +107,14 @@ def problems(rep: dict) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:  # noqa: ARG001  (no options)
-    profile_path = review.ROOT / ".agents" / "profile.json"
-    profile = json.loads(profile_path.read_text()) if profile_path.exists() else {}
+    try:
+        profile = conf.load("profile", review.ROOT, default={})
+    except conf.ConfigError as e:
+        print(f"discipline spec-rules: {e}", file=sys.stderr)
+        return 2
     cfg = config(profile)
     if cfg is None:
-        print("specRules is off in .agents/profile.json")
+        print(f"specRules is off in {conf.rel('profile', review.ROOT)}")
         return 0
     bad = validate_config(profile["specRules"])
     if bad:

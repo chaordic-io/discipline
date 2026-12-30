@@ -64,8 +64,8 @@
                           a left-out code file refuses the commit (the gate would pass on a tree that
                           isn't committed); refused too while another task's unverified changes are in
                           the tree, with --reviewed while a named task's units await review, and for a
-                          task that changed a unit that always needs a person (`"human": true` in
-                          units.json) until a person approves it for the code as it is (`approve`): then
+                          task that changed a unit that always needs a person (`human: true` in
+                          units.yaml) until a person approves it for the code as it is (`approve`): then
                           with an `Approved-by:` trailer; the work of other tasks waiting for a person
                           is set aside (taken out of the tree, then put back) while the gate runs and
                           the commit is made
@@ -94,8 +94,8 @@
                           end of each run
 
 The workflow (`/discipline:build-loop`) runs these; they also work by hand. Settings come from
-.claude/review/project.json: `gate` (a runnable command), `affectedGate` (optional: the checks affected
-by the changed files, which builders run through `discipline gate --affected`), `smoke` (optional: a
+.claude/review/project.yaml (or the older project.json): `gate` (a runnable command), `affectedGate`
+(optional: the checks affected by the changed files, which builders run through `discipline gate --affected`), `smoke` (optional: a
 command, or {"command": C, "timeout": seconds, 300 by default}, that starts the product and checks it
 from outside; `tasks built --strict` and `build commit` run it after the gate), `build` ({"concurrency":
 1, "maxTasks": 8, "batch": {"tasks": 1, "lines": M}}) and `commits` ({"by": "user" | "agent",
@@ -128,7 +128,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from . import gate as gates, overlays, proposals, review, tasks, trace, work
+from . import config, gate as gates, overlays, proposals, review, tasks, trace, work
 
 STATE = review.ROOT / ".claude" / "build"
 WORKTREES = STATE / "worktrees"
@@ -196,7 +196,7 @@ def _positive(value) -> int | None:
 
 def batch_limits(setting, affected: bool) -> dict:
     """The batch the build loop may build before it reviews, gates and commits (`build.batch` in
-    .claude/review/project.json): {tasks: N (default 1), lines: M (None: no limit)}. Without an
+    .claude/review/project.yaml): {tasks: N (default 1), lines: M (None: no limit)}. Without an
     affected gate the batch is one task whatever the setting: each task's verification then needs the
     full gate anyway, and batching would save nothing. A value that isn't a positive whole number is the
     default."""
@@ -419,7 +419,7 @@ def approver() -> str:
 
 def approve(tid: str, by: str = "") -> tasks.Task:
     """Record a person's approval of a built task that changed a unit that always needs one (`"human":
-    true` in units.json; docs/proposals/gate-speed.md §3.8): `approved` (when), `approved-by` (`by`, else
+    true` in units.yaml; docs/proposals/gate-speed.md §3.8): `approved` (when), `approved-by` (`by`, else
     git's user.name) and `approved-tree` (the working tree approved, pinned), so `build commit` may commit it
     with an `Approved-by:` trailer. A change to the code after it needs approving again."""
     t = tasks.find_valid(tid)
@@ -431,7 +431,7 @@ def approve(tid: str, by: str = "") -> tasks.Task:
     units = tasks.needs_person(t)
     if not units:
         raise BuildError(f"{tid} changed no unit that needs a person (`\"human\": true` in "
-                         f"{tasks.UNITS_REL}); it needs no approval")
+                         f"{config.rel('units', review.ROOT)}); it needs no approval")
     if tasks.committed_build(t):
         raise BuildError(f"{tid} is committed already")
     tree = review.snapshot_tree()
@@ -968,11 +968,11 @@ def working_policy(text: str) -> tuple[str, str, str] | None:
 
 
 def policy_problems() -> tuple[list[str], list[str]]:
-    """(problems, warnings): problems where `commits.by` and `commits.push` in project.json disagree with
+    """(problems, warnings): problems where `commits.by` and `commits.push` in project.yaml disagree with
     the policy `.agents/WORKING.md` "Git" states, or aren't one of their values. Nothing to compare
     without a stated policy. Without a `commits` setting the tools read user and user: a warning when the
     stated policy lets agents commit (confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md,
-    review finding gate#1). Raises TaskError on an unreadable project.json."""
+    review finding gate#1). Raises TaskError on an unreadable project.yaml."""
     project = tasks.project()
     try:
         policy = working_policy((review.ROOT / ".agents" / "WORKING.md").read_text(encoding="utf-8"))
@@ -982,15 +982,12 @@ def policy_problems() -> tuple[list[str], list[str]]:
         if policy is None or (policy[1], policy[2]) == ("user", "user"):
             return [], []
         name = policy[0]
-        return [], [f".agents/WORKING.md \"Git\" says \"{name[0].upper() + name[1:]}\", but .claude/review/project.json "
+        return [], [f".agents/WORKING.md \"Git\" says \"{name[0].upper() + name[1:]}\", but {config.rel('project', review.ROOT)} "
                     "has no `commits` setting, so the tools read `commits.by` and `commits.push` as \"user\" and the "
                     "build loop never commits; add `commits` "
                     f"(by \"{policy[1]}\", push \"{policy[2]}\") so they agree"]
     s = settings()["commits"]
-    out = [f"`commits.{key}` in .claude/review/project.json must be \"user\" or \"agent\", not {json.dumps(s[key])}"
-           for key in ("by", "push") if s[key] not in ("user", "agent")]
-    if not isinstance(s["pushDefault"], bool):
-        out.append(f"`commits.pushDefault` in .claude/review/project.json must be true or false, not {json.dumps(s['pushDefault'])}")
+    out: list[str] = []  # the values themselves (one of "user" and "agent", pushDefault true or false) are the schema's: `config`
     if policy is None:
         return out, []
     name, by, push_by = policy
@@ -998,7 +995,7 @@ def policy_problems() -> tuple[list[str], list[str]]:
         if s[key] in ("user", "agent") and s[key] != want:
             absent = " (absent means user)" if key not in project["commits"] else ""
             out.append(f".agents/WORKING.md \"Git\" says \"{name[0].upper() + name[1:]}\", so `commits.{key}` in "
-                       f".claude/review/project.json should be \"{want}\", but it is \"{s[key]}\"{absent}: change "
+                       f"{config.rel('project', review.ROOT)} should be \"{want}\", but it is \"{s[key]}\"{absent}: change "
                        "one of them so they agree")
     return out, []
 
@@ -1023,7 +1020,7 @@ def push() -> dict:
         defaults.add(head[len(remote) + 1:])
     if s["pushDefault"] is not True and (branch in defaults or target in defaults):
         raise BuildError(f"not pushed: {branch if branch in defaults else target} is the default branch, and "
-                         "`commits.pushDefault` in .claude/review/project.json is not true")
+                         f"`commits.pushDefault` in {config.rel('project', review.ROOT)} is not true")
     sha = git("rev-parse", "HEAD").stdout.strip()
     # No terminal prompt: an unattended loop fails at once rather than wait for credentials. No --force.
     r = subprocess.run(["git", "push", remote, f"refs/heads/{branch}:{merge}"], cwd=review.ROOT,
@@ -1170,7 +1167,7 @@ def main(argv: list[str] | None = None) -> int:
             except (OSError, ValueError) as e:
                 raise BuildError(f"can't read {a.file}: {e}") from e
             print(json.dumps(record(data)))
-    except (BuildError, tasks.TaskError, proposals.ProposalError) as e:
+    except (BuildError, tasks.TaskError, proposals.ProposalError, config.ConfigError) as e:
         print(str(e), file=sys.stderr)
         return 2
     return 0

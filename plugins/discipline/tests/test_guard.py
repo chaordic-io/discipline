@@ -126,6 +126,25 @@ class BuilderGuardTest(unittest.TestCase):
         out = self.edit("/etc/passwd", absolute=False)
         self.assertIn("outside the repository", out["hookSpecificOutput"]["permissionDecisionReason"])
 
+    def test_a_task_owning_a_config_owns_its_other_name(self):
+        # Regression (review records#1): `tasks built` accepts units.yaml for a task owning units.json
+        # (`tasks.owned`), but the guard compared the raw names and refused the edit.
+        task = self.root / ".claude" / "build" / "task.json"
+        task.write_text(json.dumps({"id": "invoicing/02", "owns": ["src/billing/", ".claude/review/units.json"]}))
+        for rel in (".claude/review/units.json", ".claude/review/units.yaml"):
+            self.assertIsNone(self.edit(rel), rel)
+        for rel in (".claude/review/project.yaml", ".claude/review/units.yml", ".agents/profile.yaml"):
+            self.assertIsNotNone(self.edit(rel), rel)
+        task.write_text(json.dumps({"id": "invoicing/02", "owns": [".agents/profile.yaml"]}))
+        self.assertIsNone(self.edit(".agents/profile.json"))
+
+    def test_the_guards_config_names_are_the_clis(self):
+        sys.path.insert(0, str(PLUGIN / "src"))
+        from discipline import config
+        self.assertEqual(guard.CONFIG_BASES, tuple(config.CONFIGS.values()))
+        for base in guard.CONFIG_BASES:
+            self.assertEqual(guard.config_alike(base + ".json"), config.alike(base + ".json"))
+
     def test_the_task_file_is_found_from_a_subdirectory(self):
         (self.root / "src" / "billing").mkdir(parents=True)
         self.assertIsNotNone(self.edit("src/other.py", cwd=str(self.root / "src" / "billing")))

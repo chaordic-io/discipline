@@ -243,7 +243,9 @@ class ProjectRulesTest(unittest.TestCase):
         self.refused("'speed' is no built-in lens", overrides={"rules": {"speed": {"when": "always", "why": "w"}}})
         self.refused("customLenses.gdpr.when instead", customLenses={"gdpr": self.GDPR},
                      overrides={"rules": {"gdpr": {"when": "always", "why": "w"}}})
-        self.refused("overrides.rules must map", overrides={"rules": ["ai"]})
+        # The type is the profile schema's since docs/proposals/configs-in-yaml.md §3.3 (configs-in-yaml/02): its
+        # message names the key, the file and what it must be (it said "overrides.rules must map ..." before).
+        self.refused("`overrides.rules` in", "must be a mapping of built-in lenses to {when, why}", overrides={"rules": ["ai"]})
 
 
 if __name__ == "__main__":

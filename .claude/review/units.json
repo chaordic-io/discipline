@@ -112,7 +112,9 @@
         "plugins/discipline/tests/test_trace.py",
         "plugins/discipline/src/discipline/yamlconf.py",
         "plugins/discipline/tests/test_yamlconf.py",
-        "plugins/discipline/tests/yaml_cases/**"
+        "plugins/discipline/tests/yaml_cases/**",
+        "plugins/discipline/src/discipline/config.py",
+        "plugins/discipline/tests/test_config.py"
       ],
       "lenses": [
         "security",

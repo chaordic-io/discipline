@@ -209,6 +209,19 @@ def slicer_command_reason(command: str, name: str) -> str | None:
 # docs/assumptions/gate-speed.md#a84). The main session (no agent_type) is where a person runs it.
 APPROVE = r"\bdiscipline\s+build\s+approve\b"
 
+# The configs that have two names, `<base>.yaml` and the older `<base>.json`: discipline/config.py `CONFIGS`
+# (a test keeps the two equal; the hook imports nothing of the CLI, to stay fast). A task that owns one name
+# owns the other, as `discipline tasks built` judges it (`tasks.owned`).
+CONFIG_BASES = (".agents/profile", ".claude/review/project", ".claude/review/units")
+
+
+def config_alike(rel: str) -> tuple[str, ...]:
+    """`rel` and, for a config file, its other name."""
+    for base in CONFIG_BASES:
+        if rel in (f"{base}.yaml", f"{base}.json"):
+            return f"{base}.yaml", f"{base}.json"
+    return (rel,)
+
 
 def task_file(start: Path) -> Path | None:
     """The nearest `.claude/build/task.json` at or above `start`."""
@@ -258,7 +271,8 @@ def builder_reason(event: dict) -> str | None:
         if any(o not in ("", ".") and (rel == o or rel.startswith(o + "/")) for o in owns):
             return None
         return f"{rel} is outside what the slicing of {task.get('slice')} may change ({', '.join(owns) or 'nothing'})"
-    if rel.startswith(BUILD_ALLOWED) or any(rel == o or rel.startswith(o + "/") or o in ("", ".") for o in owns):
+    if rel.startswith(BUILD_ALLOWED) or any(p == o or p.startswith(o + "/") or o in ("", ".")
+                                            for o in owns for p in config_alike(rel)):
         return None
     return f"{rel} is outside what task {task.get('id', '?')} owns ({', '.join(owns) or 'nothing'})"
 

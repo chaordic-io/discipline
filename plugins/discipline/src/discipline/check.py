@@ -3,11 +3,16 @@
 Run by every project's gate (locally and in CI). Problems fail the gate; warnings are printed and
 don't. Each check reads only the project's own files:
 
-- review units (`.claude/review/units.json`): every file under `roots` belongs to exactly one unit, unit
-  IDs are unique, every lens a unit uses is configured, `context` names only lenses the unit uses,
-  `human` (a unit that always needs a person before an agent commits a change to it), when set, is true
-  or false;
-- the profile (`.agents/profile.json`): once filled in, the units' lenses are exactly the ones it
+- the configs (`.agents/profile.yaml`, `.claude/review/project.yaml`, `.claude/review/units.yaml`): each
+  readable, one file per config (a YAML file and its older JSON file both present is a problem), and
+  matching its schema (`discipline.config`: a value of the wrong type is a problem naming the file, the
+  line and the key; for a setting whose reader falls back on a malformed value, and for a key the schema
+  doesn't know, a warning); a config still in the older JSON format is a warning (run
+  `discipline config migrate`);
+- review units: every file under `roots` belongs to exactly one unit, unit IDs are unique, every lens a
+  unit uses is configured, `context` names only lenses the unit uses, `human` (a unit that always needs
+  a person before an agent commits a change to it), when set, is true or false;
+- the profile: once filled in, the units' lenses are exactly the ones it
   selects, and each custom lens's checklist exists (one without a review-context section is a warning);
   a profile set up with an older discipline version is a warning (run /discipline:upgrade);
 - spec rules (`specRules` in the profile): every rule in the spec is named by a test;
@@ -18,7 +23,7 @@ don't. Each check reads only the project's own files:
   an Area, a warning);
 - assumptions (docs/assumptions/): open ones, answered ones to process, ones to discuss, unclear answers,
   and spec markers naming no open item (warnings: a question waiting for a person never fails the gate);
-- project settings (`.claude/review/project.json`): `affectedGate`, when set, is a command (a string);
+- project settings: `affectedGate`, when set, is a command (a string);
   `smoke`, when set, is a command or {"command": a string, "timeout": a positive number of seconds};
 - tasks (docs/tasks/): readable front matter, a known status, an existing proposal and dependencies, no
   dependency cycle, no two building tasks owning the same paths; blocked tasks, tasks waiting for a
@@ -26,7 +31,7 @@ don't. Each check reads only the project's own files:
 - proposals (docs/proposals/): an accepted one without tasks that names no one in `accepted-by`, one the
   build loop will write tasks for (`toSlice` of `discipline build plan`), and a returned one, with the
   first line of its "Returned" section (warnings);
-- commits: `commits.by` and `commits.push` in .claude/review/project.json agree with the policy
+- commits: `commits.by` and `commits.push` in the project settings agree with the policy
   `.agents/WORKING.md` "Git" states ("The user commits": user, user; "Agents commit as the user":
   agent, user; "Agents commit and push": agent, agent), and are one of their values; since
   `commits.since`, commits without `Task:` or `Proposal:` trailers (warnings: a small fix outside any
@@ -42,8 +47,8 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import (__version__, ai_evals, assumptions, build, decisions, gate, handover, lenses, overlays, proposals, review,
-               spec_rules, tasks, work)
+from . import (__version__, ai_evals, assumptions, build, config, decisions, handover, lenses, overlays, proposals,
+               review, spec_rules, tasks, work)
 
 
 def _older(a: str, b: str) -> bool:
@@ -65,20 +70,18 @@ class Result:
 def check_units(units: dict, files: list[str]) -> list[str]:
     out = []
     if not units.get("units"):
-        return [f"no review units configured in {review.UNITS_FILE.relative_to(review.ROOT)} (run /discipline:bootstrap)"]
+        return [f"no review units configured in {config.rel('units', review.ROOT)} (run /discipline:bootstrap)"]
     ids = [u["id"] for u in units["units"]]
     out += [f"unit id {i!r} is used more than once" for i in sorted({i for i in ids if ids.count(i) > 1})]
     for u in units["units"]:
-        unknown = [l for l in u["lenses"] if l not in lenses.names(units)]
+        own = u.get("lenses") or []  # a unit without `lenses` is the units schema's problem (`config`)
+        unknown = [l for l in own if l not in lenses.names(units)]
         if unknown:
             out.append(f"unit {u['id']} uses lenses that are not configured: {unknown}")
-        stray = [l for l in (u.get("context") or {}) if l not in u["lenses"]]
+        stray = [l for l in (u.get("context") or {}) if l not in own]
         if stray:
             out.append(f"unit {u['id']} has context for lenses it does not use: {stray}")
-        if "human" in u and not isinstance(u["human"], bool):
-            # Anything but true would leave the unit to agents without a word (gate-speed.md §3.8).
-            out.append(f"unit {u['id']}: `human` must be true (a person approves every commit that changes it) "
-                       f"or false, not {json.dumps(u['human'])}")
+        # `human` must be true or false: the units schema's check (`config`), reported with the units.
     for f in files:
         owners = [u["id"] for u in units["units"] if review.unit_files(u, [f])]
         if len(owners) > 1:
@@ -102,26 +105,47 @@ def _commits_warning(shas: list[str], since: str, what: str) -> str:
 
 
 def run(root: Path | None = None) -> Result:
+    """Every check; the configs' own come first (a config that can't be used stops the rest, which read
+    it), their warnings last."""
     root = root or review.ROOT
     res = Result()
+    configs = config.report(root)
+    if configs.errors:
+        res.section("config", configs.errors)
+        res.section("config", warnings=configs.old)
+        return res
+    for issue in configs.issues:
+        if issue.level == config.PROBLEM:
+            res.section(issue.section, [issue.message])
+    checks(root, res)
+    for issue in configs.issues:
+        if issue.level == config.WARNING:
+            res.section(issue.section, warnings=[issue.message])
+    res.section("config", warnings=configs.old)
+    return res
+
+
+def checks(root: Path, res: Result) -> None:
+    """The checks after the configs' own (`run`)."""
     units = review.UNITS
     files = review.repo_files()
     res.section("units", check_units(units, files))
 
-    profile_path = root / ".agents" / "profile.json"
-    profile = json.loads(profile_path.read_text()) if profile_path.exists() else None
+    profile = config.load("profile", root, default=None)
     if profile is None:
-        res.section("profile", warnings=[".agents/profile.json is missing (run /discipline:bootstrap)"])
-        return res
+        res.section("profile", warnings=[f"{config.rel('profile', root)} is missing (run /discipline:bootstrap)"])
+        return
     if profile.get("discipline") and _older(str(profile["discipline"]), __version__):
         res.section("profile", warnings=[f"set up with discipline {profile['discipline']}; this is {__version__}: "
                                          "run /discipline:upgrade"])
     if not lenses.is_filled(profile):
-        res.section("profile", warnings=[".agents/profile.json is still the template: fill it in, then `discipline lenses apply`"])
+        res.section("profile", warnings=[f"{config.rel('profile', root)} is still the template: fill it in, then "
+                                         "`discipline lenses apply`"])
     else:
         try:
+            lenses.validate(profile, **config.where("profile", root))  # the types with their file and line
             problems = lenses.check(profile, units)
-            used = {l for u in units.get("units", []) for l in u["lenses"]}
+            used = {l for u in units.get("units", []) for l in u.get("lenses") or []}
             unused = [] if problems or not units.get("units") else [l for l in lenses.selected(profile) if l not in used]
             warns = [f"lenses on but used by no unit (add them where they apply): {', '.join(unused)}"] if unused else []
             context = root / ".agents" / "review-context.md"
@@ -133,7 +157,7 @@ def run(root: Path | None = None) -> Result:
             res.section("profile", problems, warns)
         except lenses.ProfileError as e:
             res.section("profile", [f"invalid: {e}"])
-            return res
+            return
         cfg = spec_rules.config(profile)
         if cfg is not None:
             res.section("spec rules", spec_rules.problems(spec_rules.report(cfg, root, files)))
@@ -142,11 +166,7 @@ def run(root: Path | None = None) -> Result:
     res.section("overlays", *overlays.problems(root / ".agents" / "overlays", profile))
     errs, warns = decisions.problems(root / "docs" / "decisions", root / "docs" / "DECISIONS.md")
     res.section("decisions", errs, warns)
-    try:
-        project_settings = tasks.project()
-        res.section("project settings", gate.affected_gate_problems(project_settings) + tasks.smoke_problems(project_settings))
-    except tasks.TaskError:
-        pass  # an unreadable project.json is reported once, under commits (`build.settings`)
+    # The project settings' types (`affectedGate`, `smoke`, `commits.*`, ...) are the schema's: `run` reports them.
     res.section("tasks", *tasks.problems())
     found = proposals.all_proposals(root / "docs" / "proposals", root / "docs" / "tasks")
     res.section("proposals", warnings=proposals.warnings(found, proposals.slicing(found)[0]))
@@ -179,7 +199,6 @@ def run(root: Path | None = None) -> Result:
                                             f"({', '.join(newer[:5])}{' …' if len(newer) > 5 else ''}): update its continuation point"])
     res.section("handover", warnings=[f"{line} (trim it: /discipline:working, \"Keeping the handover files small\")"
                                       for line in handover.over_budget_lines(root, units)])
-    return res
 
 
 def main(argv: list[str] | None = None) -> int:

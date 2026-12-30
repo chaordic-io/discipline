@@ -15,7 +15,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_team import Repo, clean_env  # noqa: E402
-from discipline import signals  # noqa: E402
+from discipline import signals, yamlconf  # noqa: E402
 
 DAY = signals.DAY_MS
 T0 = signals.parse_date("2026-11-02")  # a Monday: ISO week 2026-W45
@@ -631,6 +631,20 @@ class ReworkTest(unittest.TestCase):
         self.assertIn("No data: no findings recorded yet", md)
         for sig in data["signals"].values():
             self.assertIn(f"## {sig['title']}", md)
+
+    def test_the_window_comes_from_project_yaml_despite_another_wrong_setting(self):
+        # Regression (review feedback#1, #2): `_project` checked the schema, so `gate: 5` silently dropped
+        # the retro windows to their defaults; and no test read them from project.yaml.
+        r = self.repo
+        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        (r.root / ".claude/review/project.json").unlink()
+        r.write(".claude/review/project.yaml", yamlconf.dumps({**project, "gate": 5,
+                                                               "retro": {"reworkDays": 30, "escapedDays": 20}}))
+        data = json.loads(r.run("retro", "--json").stdout)
+        self.assertEqual((data["reworkDays"], data["signals"]["escaped"]["days"]), (30, 20))
+        r.write(".claude/review/project.json", json.dumps(project))  # two files: the documented fallback
+        data = json.loads(r.run("retro", "--json").stdout)
+        self.assertEqual((data["reworkDays"], data["signals"]["escaped"]["days"]), (14, 90))
 
     def test_retro_reads_the_records_and_the_window(self):
         r = self.repo

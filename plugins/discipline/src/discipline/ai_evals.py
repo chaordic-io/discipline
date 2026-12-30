@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 """Check that every prompt has its eval set, with the facets its kind of AI feature needs.
 
-    discipline ai-evals      # report; exit 1 on a prompt without its evals
+    discipline ai-evals      # report; exit 1 on a prompt without its evals, 2 on an unusable profile
 
-Switched on by `aiEvals` in .agents/profile.json, which is required when `ai` lists any mode:
+Switched on by `aiEvals` in .agents/profile.yaml (or the older .agents/profile.json), which is required
+when `ai` lists any mode:
 
-    "ai": ["rag", "agentic"],
-    "aiEvals": {
-      "prompts": ["prompts/**"],              # every matching file is one prompt, named by its file stem
-      "evals": "evals/{name}",                # where that prompt's eval set lives (a file or a directory)
-      "facets": {                             # optional: per prompt glob, the parts its eval set must have
-        "prompts/search/**": ["query", "retrieval", "answer"],
-        "prompts/agents/**": ["task", "trajectory", "safety"]
-      }
-    }
+    ai: [rag, agentic]
+    aiEvals:
+      prompts: ['prompts/**']               # every matching file is one prompt, named by its file stem
+      evals: 'evals/{name}'                 # where that prompt's eval set lives (a file or a directory)
+      facets:                               # optional: per prompt glob, the parts its eval set must have
+        'prompts/search/**': [query, retrieval, answer]
+        'prompts/agents/**': [task, trajectory, safety]
 
 A facet exists when the eval set has a file or directory of that name (`evals/answer-question/retrieval/`
 or `evals/answer-question/retrieval.yaml`). The facets by mode:
@@ -24,11 +23,10 @@ slow suite, run on every prompt or model change and before a release.
 """
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path, PurePosixPath
 
-from . import review
+from . import config, review
 
 MODES = {
     "rag": "answers from retrieved documents",
@@ -95,8 +93,11 @@ def problems(rep: dict) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:  # noqa: ARG001  (no options)
-    path = review.ROOT / ".agents" / "profile.json"
-    profile = json.loads(path.read_text()) if path.exists() else {}
+    try:
+        profile = config.load("profile", review.ROOT, default={})
+    except config.ConfigError as e:
+        print(f"discipline ai-evals: {e}", file=sys.stderr)
+        return 2
     ai, cfg = profile.get("ai") or [], profile.get("aiEvals")
     bad = validate_config(cfg, ai)
     if bad:

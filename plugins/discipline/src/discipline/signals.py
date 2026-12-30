@@ -100,7 +100,7 @@ Times are milliseconds since the epoch (UTC), durations in days (one decimal); `
                unit, file, line, status, passedTree, passedAt; escapedFrom the commit of that tree,
                null when none}; weeks: {week, fixes, findings}.
 
-The rework window is `retro.reworkDays` in .claude/review/project.json (default 14); escaped defects
+The rework window is `retro.reworkDays` in .claude/review/project.yaml (default 14); escaped defects
 have a window of their own, `retro.escapedDays` (default 90): a defect is often found long after its review.
 """
 from __future__ import annotations
@@ -116,7 +116,7 @@ import sys
 from functools import partial
 from pathlib import Path
 
-from . import frontmatter, review
+from . import config, frontmatter, review
 
 VERSION = 1
 DAY_MS = 24 * 60 * 60 * 1000
@@ -662,7 +662,7 @@ def coverage(pairs: list[dict], now: int) -> dict:
     behind = [{"unit": p["unit"], "lens": p["lens"], "state": p["state"],
                "ageDays": days(now - p["last"]) if p.get("last") else None} for p in pairs if p["state"] != "ok"]
     behind.sort(key=lambda p: (p["ageDays"] is not None, -(p["ageDays"] or 0), p["unit"], p["lens"]))
-    return judged("coverage", len(pairs), "no review units configured (.claude/review/units.json)", pairs=len(pairs),
+    return judged("coverage", len(pairs), "no review units configured (.claude/review/units.yaml)", pairs=len(pairs),
                   states=states, oldestDays=round(max(ages), 1) if ages else None, stale=behind)
 
 
@@ -1051,7 +1051,7 @@ def escaped(fix_events: list[dict], fixes: int, finding_events: list[dict], find
 # ---------------------------------------------------------------- reading the records
 
 def _days_setting(project: dict, key: str, default: int) -> int:
-    """`retro.<key>` from project.json: a whole number of days of at least 1, else `default`."""
+    """`retro.<key>` from the project settings: a whole number of days of at least 1, else `default`."""
     value = (project.get("retro") or {}).get(key) if isinstance(project.get("retro"), dict) else None
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else default
 
@@ -1067,9 +1067,11 @@ def escaped_days(project: dict) -> int:
 
 
 def _project() -> dict:
+    """The project settings, unchecked: only a missing, unparsable or doubled file gives {}. A wrong type in
+    another setting (`gate: 5`) doesn't drop the retro windows, which `_days_setting` checks itself."""
     try:
-        data = review.load(review.PROJECT_FILE, {})
-    except (OSError, ValueError):
+        data = config.load("project", review.ROOT, default={}, validate=False)
+    except config.ConfigError:
         return {}
     return data if isinstance(data, dict) else {}
 

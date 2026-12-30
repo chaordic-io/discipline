@@ -336,6 +336,13 @@ class StateTest(unittest.TestCase):
         self.assertLessEqual(len(plan["selected"]), 1)
         self.assertEqual(json.loads(review.RUN.read_text())["tree"], "tree")
 
+    @staticmethod
+    def project_from(path):
+        """The project settings read from the file `path` (as the plan reads .claude/review/project.json)."""
+        load = review.config.load
+        return mock.patch.object(review.config, "load", lambda name, root=None, default=review.config.MISSING, validate=True:
+                                 review.config.load_file(name, path) if name == "project" else load(name, root, default, validate))
+
     def test_plan_sends_the_affected_gate_as_the_cli_reads_it(self):
         """Regression: the review plan sent `affectedGate` raw, so a backticked placeholder counted as set for
         the fixer but unset for the CLI and the build plan; it now goes through `gate.affected_gate_value`."""
@@ -346,14 +353,14 @@ class StateTest(unittest.TestCase):
             path = self.tmp / "project.json"
             path.write_text(json.dumps({"fixGate": "make lint", "affectedGate": value}))
             out = io.StringIO()
-            with mock.patch.object(review, "PROJECT_FILE", path), \
+            with self.project_from(path), \
                     mock.patch.object(review, "snapshot_tree", return_value="tree"), redirect_stdout(out):
                 review.cmd_plan(args)
             project = json.loads(out.getvalue())["project"]
             self.assertEqual((project["affectedGate"], project["fixGate"]), (sent, "make lint"), value)
         path.write_text(json.dumps({"fixGate": "make lint"}))
         out = io.StringIO()
-        with mock.patch.object(review, "PROJECT_FILE", path), \
+        with self.project_from(path), \
                 mock.patch.object(review, "snapshot_tree", return_value="tree"), redirect_stdout(out):
             review.cmd_plan(args)
         self.assertNotIn("affectedGate", json.loads(out.getvalue())["project"], "an absent key stays absent")

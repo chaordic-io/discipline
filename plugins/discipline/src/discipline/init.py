@@ -6,8 +6,9 @@ merge by hand. It also enables the discipline plugin for everyone working in the
 .claude/settings.json (adding keys, never changing ones that are there), adds the review loop's
 per-run scratch files, `discipline report`'s default output and each person's own .agents/USER.local.md
 to .gitignore, marks the append-only files for git's union merge in .gitattributes (so branches never
-conflict on them), and stamps the version into a new .agents/profile.json. --statusline also installs the usage status line into ~/.claude/ (see the
-usage guard in /discipline:bootstrap). At the end it lists every file that still has ADAPT markers or
+conflict on them), and stamps the version into a new .agents/profile.json. A config already there, as
+.yaml or the older .json, is kept (never a second file for it). --statusline also installs the usage
+status line into ~/.claude/ (see the usage guard in /discipline:bootstrap). At the end it lists every file that still has ADAPT markers or
 <PROJECT> placeholders to fill in.
 
 `--survey` copies nothing: it lists what the repository already has that the method also covers
@@ -28,7 +29,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-from . import __version__, plugin
+from . import __version__, config, plugin
 
 # Template path prefix → target path prefix. Names Claude Code treats specially (CLAUDE.md, .claude/)
 # are stored under neutral names in the templates, so they don't act as instructions inside the plugin.
@@ -183,9 +184,19 @@ def print_survey(target: Path) -> None:
             print(f"  {kind}: {SURVEY_KINDS[kind]}")
             for p, n in items:
                 print(f"    {p}" + (f"  ({n})" if n else ""))
-    kept = [target_of(rel) for rel in template_files() if target_of(rel) and (target / target_of(rel)).exists()]
+    kept = [k for k in (kept_as(target, target_of(rel)) for rel in template_files() if target_of(rel)) if k]
     if kept:
         print("\nTemplates that would be kept, not copied (same name exists): " + ", ".join(kept))
+
+
+def kept_as(target: Path, dst_rel: str) -> str | None:
+    """What `install` keeps in place of the template going to `dst_rel`: a config that exists under either
+    of its names (`config.of`; the YAML one, maybe, for a JSON template), else `dst_rel` when it exists;
+    None when the template would be copied. The one rule for `install` and the survey."""
+    name = config.of(dst_rel)
+    if name:
+        return config.rel(name, target) if config.exists(name, target) else None
+    return dst_rel if (target / dst_rel).exists() else None
 
 
 def templates() -> Path:
@@ -280,6 +291,10 @@ def install(target: Path, dry_run: bool = False, statusline: bool = False, home:
         dst_rel = target_of(rel)
         if dst_rel is None:
             continue
+        kept = kept_as(target, dst_rel)  # a config there as YAML is kept too: never a second file
+        if kept:
+            result["kept"].append(kept)
+            continue
         outcome = _copy(base / rel, target / dst_rel, dry_run)
         result[outcome].append(dst_rel)
     if not dry_run:
@@ -298,7 +313,8 @@ def install(target: Path, dry_run: bool = False, statusline: bool = False, home:
     for dst_rel in result["new"] + result["kept"]:
         if dst_rel.startswith("~"):
             continue
-        source = target / dst_rel if not dry_run else base / source_of(dst_rel)
+        kept_config = bool(config.of(dst_rel)) and (target / dst_rel).is_file()
+        source = target / dst_rel if not dry_run or kept_config else base / source_of(dst_rel)
         if needs_adapting(source):
             result["adapt"].append(dst_rel)
     return result

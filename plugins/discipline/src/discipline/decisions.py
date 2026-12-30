@@ -29,7 +29,7 @@ The body records the trigger, the decision, the alternatives turned down and the
 abandoned, each with the reason, so nobody proposes them again without knowing why they were dropped.
 
 Decisions recorded before discipline was adopted can stay where they are (e.g. an ADR folder): list
-their folders in `.agents/profile.json` as `"decisionsElsewhere": ["docs/adr"]`. The index links to
+their folders in `.agents/profile.yaml` as `decisionsElsewhere: [docs/adr]`. The index links to
 them and `search` searches them too; new decisions go in docs/decisions/.
 
 One file per decision means branches never conflict over the log: each adds its own files. The index
@@ -41,13 +41,12 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import json
 import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import frontmatter, review
+from . import config, frontmatter, review
 
 DIR = review.ROOT / "docs" / "decisions"
 INDEX = review.ROOT / "docs" / "DECISIONS.md"
@@ -106,10 +105,11 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 
 def elsewhere(root: Path | None = None) -> list[str]:
     """Folders of decisions recorded before discipline was adopted (`decisionsElsewhere` in the profile)."""
-    path = (root or review.ROOT) / ".agents" / "profile.json"
     try:
-        value = json.loads(path.read_text()).get("decisionsElsewhere") or []
-    except (OSError, ValueError):
+        value = (config.load("profile", root or review.ROOT, default={}) or {}).get("decisionsElsewhere") or []
+    except (config.ConfigError, AttributeError):
+        return []
+    if not isinstance(value, list):
         return []
     return [v.strip("/") for v in value if isinstance(v, str) and v.strip("/")]
 

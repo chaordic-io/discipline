@@ -40,4 +40,40 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] `key:` (empty)
   - [ ] Other:
 
+- [ ] **A6. Should the checks `discipline check` already failed on become load errors now that they are in the schema?** — built (task configs-in-yaml/02 · plugins/discipline/src/discipline/config.py (PROJECT, UNITS schemas, level PROBLEM))
+  The brief says settings whose readers fall back stay warnings; these readers fall back too, but the check has always failed on them, and making them load errors would break every command for projects that only failed the check before.
+  - [x] No: they stay check problems with the same messages (plus the line for YAML); their readers keep falling back _(recommended, built)_
+  - [ ] Yes: a wrong value stops every command
+  - [ ] Other:
+
+- [ ] **A7. Are keys the schema doesn't know refused or warned about?** — built (task configs-in-yaml/02 · plugins/discipline/src/discipline/config.py (_Walk.mapping, Field.unknown))
+  Refusing would break projects with keys from a newer discipline or keys of their own; a warning still names a misspelt key.
+  - [x] A `discipline check` warning ("has unknown fields ..."), except inside customLenses entries and overrides.rules entries, where they are refused as before _(recommended, built)_
+  - [ ] Refused on load
+  - [ ] Other:
+
+- [ ] **A8. What does `discipline lenses apply` / `lenses new` do when the file to change is YAML, before the in-place edits of step 3 exist?** — built (task configs-in-yaml/02 · plugins/discipline/src/discipline/lenses.py (_write))
+  CLAUDE.md: never overwrite what a user wrote; no released version has YAML configs yet, and task 03 replaces this.
+  - [x] Refuse with the change to make by hand, leaving the file untouched (no write when nothing changes) _(recommended, built)_
+  - [ ] Rewrite it canonically with yamlconf.dumps, losing the person's comments
+  - [ ] Other:
+
+- [ ] **A9. Is the "what to write" part of a schema message given for JSON sources too?** — built (task configs-in-yaml/02 · plugins/discipline/src/discipline/config.py (_Walk.wrong))
+  Existing tests pin the exact JSON messages (e.g. commits.pushDefault), and the fix text (quoting) is mostly about YAML.
+  - [x] Only for YAML sources; JSON messages stay word for word as before _(recommended, built)_
+  - [ ] For both
+  - [ ] Other:
+
+- [ ] **A10. Which wrong types stop the load, rather than only failing `discipline check`?** — built (task configs-in-yaml/02 · plugins/discipline/src/discipline/config.py (PROFILE, PROJECT, UNITS))
+  Existing behaviour: a unit with malformed `lenses` still reaches the units-change refusal in `tasks built`, and profile types were always reported as 'profile: invalid: ...'.
+  - [x] Load errors: the file not being a mapping, the units' structure (roots, globalExclude, units[].id/include/exclude/context, handoverBudgets), the project's prompt strings and `gate`, and the profile's `discipline`/`product`/`data`. A unit's `lenses` and the profile's lens settings are check problems, reported through lenses.validate _(recommended, built)_
+  - [ ] Every wrong type stops the load
+  - [ ] Other:
+
+- [ ] **A11. When the checks are read at a git tree, does the schema apply?** — built (task configs-in-yaml/02 · plugins/discipline/src/discipline/review.py (value_at))
+  SPEC §6.3: an absent or unreadable file at the base means the working tree's checks apply. A schema-invalid earlier file still says what the checks were.
+  - [x] No: review.value_at compares the values as written, and only an unreadable or non-mapping file counts as absent _(recommended, built)_
+  - [ ] Yes: a base the schema refuses counts as absent
+  - [ ] Other:
+
 ## Settled

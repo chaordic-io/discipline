@@ -6,7 +6,8 @@
 - Stop: when files changed after this branch's work file was last written, asks the agent once to
   bring it up to date before stopping (a second stop in a row always goes through).
 
-Both act only in a repository set up with discipline (`.agents/profile.json` exists) and on a branch.
+Both act only in a repository set up with discipline (`.agents/profile.yaml`, or the older profile.json,
+exists: a file test, nothing parsed) and on a branch.
 Set DISCIPLINE_STOP_CHECK=0 to turn the stop check off. A hook must never break a session: on any
 error it does nothing.
 """

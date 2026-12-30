@@ -80,6 +80,28 @@ naming the file and the line, never a value read some other way.
   double-quoted), and comments from the caller before their keys. Writing and reading back gives the
   same value.
 
+**The config files and their loader.** The three configs people edit are read through one loader,
+`config.py` (docs/proposals/configs-in-yaml.md §3.3, §3.5, §3.6; Q1 (a), Q4 (a)): the profile
+`.agents/profile.yaml`, the project's settings `.claude/review/project.yaml` and the review units
+`.claude/review/units.yaml`. No other module reads them, names their paths or parses them itself.
+- **YAML first:** `<name>.yaml` is read; while it is missing, the older `<name>.json` is read, until 1.0,
+  and `discipline check` warns "`<file>.json` is the old format: run `discipline config migrate`" (a
+  warning, never a failure). Both present is an error naming both ("two sources of truth"). Neither
+  present is the reader's default (no units: nothing configured). Messages name the file in use.
+- **At a git tree** (the checks that come from before the change, §6.3): the YAML file in that tree,
+  else its JSON file there, so a base from before a project migrated and a working tree after it compare
+  by value: the migration alone edits no check and makes no unit stale.
+- **Read on use:** the units are read when a command first needs them, not at import, so a broken file
+  is reported by the command (the file and the line) and by `discipline check`, never as a traceback.
+- **A schema per file**, in code, checked on load and by `discipline check`: each key's type, the
+  required keys and the allowed values; nothing is coerced (`0.10` where a string is wanted is an error
+  saying to write `'0.10'`). An error names the file, the line (from YAML), the key, what it must be and,
+  for YAML, what to write. Keys starting with `_` are comments of the older JSON files. A wrong type
+  the code can't use stops the load; a setting whose reader falls back on a malformed value keeps falling
+  back, and `discipline check` reports it (the `build` and `retro` numbers as warnings). The profile's
+  lens settings get their types from the schema and their values from the lens catalogue (§6.7).
+- **The session hooks** test only that `profile.yaml` or `profile.json` exists; nothing is parsed.
+
 ## 6. Quality workflow
 
 The gate, the slow suites and the review loop (see CLAUDE.md and /discipline:working). What discipline
@@ -295,7 +317,9 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   when the loop stops in a round that held any, the result names them in `reviewHeld` and the stop says
   which review run each awaits (confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md#a47).
 - **New files and units.json** (docs/proposals/gate-speed.md §3.7): `discipline tasks built --strict`
-  accepts a change to `.claude/review/units.json` outside the task's paths when it only adds paths
+  accepts a change to the units (`.claude/review/units.yaml`, or the older `units.json`; compared by
+  value whichever file the base and the working tree have, §5; a task that owns one of the two names owns
+  the other) outside the task's paths when it only adds paths
   covering files the task added (files absent from its base): a path or glob added to an existing
   unit's `include`, or a new unit, each added path matching at least one of those files and no other
   file of the repository. Any other change (a unit removed, renamed or reordered, a path removed, a
@@ -591,8 +615,14 @@ their intent (it does what the task asked, and nothing more) as well as through 
 raise the listed assumptions as questions again; skeptics refute a question that is one of them. A
 change in behaviour that nothing on record explains is worth a finding, said only for a unit whose own
 files changed since its last review: a unit due only because a lens, a checklist or a context file
-changed (or reviewed in full with no change on record) is said to be so, with no such invitation. The
-delta reviewer gets the context of the units whose findings the fixer was given.
+changed (or reviewed in full with no change on record) is said to be so, with no such invitation. A unit
+that took in files since its last review (its paths in the units file widened, so files it didn't cover
+at its base now belong to it) has them listed by the plan as `newlyCovered`; the diff is taken against
+its base without them, and the prompts present them as existing code to read in full, not as a change:
+that nothing on record explains them is not a finding. Those of them also edited since the base
+(`newlyCoveredChanged`) are named as a change of the unit like any other, to be explained. A unit whose
+only change is the files it took in is said to be so. The delta reviewer gets the context of the units
+whose findings the fixer was given.
 
 ### 6.3 The checks come from before the change
 
@@ -601,11 +631,12 @@ delta reviewer gets the context of the units whose findings the fixer was given.
 `plugins/discipline/src/discipline/review.py`, "the checks come from before the change"). A change is judged by discipline's review configuration and gate commands as they were before
 it; a change to them applies from the next change.
 
-- **The checks:** the units' `lenses` and `context` in `.claude/review/units.json`, the settings of
-  `.agents/profile.json` that decide its lenses (kinds, interfaces, languages, performance, ai,
+- **The checks:** the units' `lenses` and `context` in `.claude/review/units.yaml`, the settings of
+  `.agents/profile.yaml` that decide its lenses (kinds, interfaces, languages, performance, ai,
   `customLenses`, `overrides`), project lens checklists (built-in checklists come from the plugin and are
   not affected), lens overlays in `.agents/overlays/`, `.agents/review-context.md`, and `gate`,
-  `affectedGate` and `smoke` in `.claude/review/project.json`. A unit's own new paths still count for
+  `affectedGate` and `smoke` in `.claude/review/project.yaml` (each config read as the tree has it, its
+  YAML file there else the older JSON one, and compared by value: §5). A unit's own new paths still count for
   coverage. The project's own test code is not a check: tasks add tests by design.
 - **The base** of a unit: the base of an unfinished task covering it (building, or built and not yet
   reviewed; its recorded units and those its paths cover; the one that started first); else the tree the
@@ -805,17 +836,18 @@ and docs/decisions/2026-12-28-the-loops-agents-get-their-prompts-from-discipline
 - **What a reviewer skips:** a first review reads every file of the unit in full, and any file it did not
   is in `skipped`; a diff review reads every change in its diff and enough around it to judge it, and
   `skipped` lists only changed files whose changes it did not all read (the unchanged parts of a changed
-  file are not skips). A unit with a skip stays unmarked, to be reviewed again (confirmed by the maintainer 2026-12-29;
+  file are not skips). The files a unit took in since its base (`newlyCovered`, §6.2) are read in full, as
+  in a first review, and one it did not read is a skip. A unit with a skip stays unmarked, to be reviewed again (confirmed by the maintainer 2026-12-29;
   docs/decisions/2026-12-29-a-diff-review-s-skips-are-only-changed-files-whose-changes-w.md).
   The bookkeeping steps (plan, prepare, integrate, touched, record, commit, push, quota, listing
   assumptions) run their commands as before.
 
 ### 6.7 Lens selection: the lens registry
 
-Which lenses review a project follows from its profile, `.agents/profile.json` (docs/proposals/harness-independence.md
+Which lenses review a project follows from its profile, `.agents/profile.yaml` (or the older `.json`, §5; docs/proposals/harness-independence.md
 §3.10, build step 3; decision docs/decisions/2026-12-28-the-lens-rules-are-a-small-json-rule-language-in-a-registry.md;
 `plugins/discipline/src/discipline/lenses.py`, `lenses.json`). `discipline lenses show` prints each lens on or
-off with its reason, `apply` writes the selection into `.claude/review/units.json`, and `check` (part of
+off with its reason, `apply` writes the selection into `.claude/review/units.yaml` (or the older `.json`), and `check` (part of
 `discipline check`) fails while the two disagree.
 
 - **The registry:** the built-in lenses and their rules are data the plugin ships, `lenses.json` inside the
