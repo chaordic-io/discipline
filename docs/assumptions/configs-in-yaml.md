@@ -76,4 +76,60 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Yes: a base the schema refuses counts as absent
   - [ ] Other:
 
+- [ ] **A12. When the project's config is still the old JSON file, what do `lenses apply`, `lenses new` and `init` write?** — built (task configs-in-yaml/03 · plugins/discipline/src/discipline/lenses.py (_write_json, _main, new_lens); plugins/discipline/src/discipline/init.py (stamp_profile))
+  The proposal doesn't say. The brief recommends the first option, following CLAUDE.md's rule that users' repositories are someone else's.
+  - [x] Keep writing it as JSON exactly as before, and never migrate it as a side effect (migration is `discipline config migrate`, task 04) _(recommended, built)_
+  - [ ] Write a YAML file in its place on the first write
+  - [ ] Other:
+
+- [ ] **A13. What does `set` do when the value it has to replace has a comment inside it (between its key line and its last line)?** — built (task configs-in-yaml/03 · plugins/discipline/src/discipline/yamlconf.py (set); docs/SPEC.md §5 'Editing a file a person wrote')
+  The proposal requires every other byte to be kept but doesn't cover comments inside the value being replaced. A text-block line starting with `#` is refused the same way, as the brief asks.
+  - [x] Refuse with a YamlError naming the comment's line and saying to move the comment above the key or make the change by hand; nothing is written (setting the value the file already has is not refused) _(recommended, built)_
+  - [ ] Rewrite the value and drop the comment
+  - [ ] Try to keep the comment next to the item it seems to belong to
+  - [ ] Other:
+
+- [ ] **A14. When `lenses apply` leaves a unit's `context` with no lens in a YAML units file, what happens to the key?** — built (task configs-in-yaml/03 · plugins/discipline/src/discipline/lenses.py (yaml_edits); docs/SPEC.md §6.7)
+  For JSON, `apply` deletes the key. `{}` means the same to every reader and to `lenses check`.
+  - [x] Set it to `context: {}`, since `set` replaces values and never deletes keys _(recommended, built)_
+  - [ ] Delete the `context` key (needs a delete operation next to `set`)
+  - [ ] Other:
+
+- [ ] **A15. When `set` replaces a block value (a block list or mapping), what happens to blank lines inside it?** — built (task configs-in-yaml/03 · plugins/discipline/src/discipline/yamlconf.py (set))
+  The brief says to replace exactly the value's lines. I took those to run from the key's line to the value's last content line.
+  - [x] They go with the old value; blank lines and comments after its last line stay _(recommended, built)_
+  - [ ] Refuse the edit as well
+  - [ ] Other:
+
+- [ ] **A16. Which file should the write helper use when the config has no file yet?** — built (task configs-in-yaml/07 · plugins/discipline/tests/test_team.py write_config)
+  YAML is the target format (configs-in-yaml §3.1). Only `ConfigHelpersTest` hits this case; `NewFilesInUnitsTest` keeps its chosen file through `write_config_file`.
+  - [x] The YAML file (config.path's default for a new config) _(recommended, built)_
+  - [ ] Refuse, or write JSON while init still writes JSON
+  - [ ] Other:
+
+- [ ] **A17. Should expected messages and paths naming `units.json`/`project.json` (for example the `UNITS`/`PROJECT` constants in test_checks_from_base, the assertions in test_tasks) change in this task?** — built (task configs-in-yaml/07 · plugins/discipline/tests/test_checks_from_base.py:23-24, plugins/discipline/tests/test_tasks.py NewFilesInUnitsTest)
+  The brief says no test's expected value changes and limits this task to reads and writes of the configs.
+  - [x] Leave them for task 05, which switches init to YAML _(recommended, built)_
+  - [ ] Make them format-agnostic now through config.rel
+  - [ ] Other:
+
+- [ ] **A18. What does the profile template hold for `discipline:` so it stays the first key before init stamps it?** — built (task configs-in-yaml/05 · plugins/discipline/skills/bootstrap/templates/agents-folder/profile.yaml:8)
+  The brief asks for the key to come first so the stamp replaces it in place. The JSON template had no such key, so the YAML template loads to the JSON value plus `discipline: ''`.
+  - [x] An empty string, `discipline: ''`: it passes the schema (a string), and `check` asks for no upgrade while it is empty _(recommended, built)_
+  - [ ] Leave the key out: the stamp then adds it at the end, not first
+  - [ ] A placeholder version such as `'0.0'`: `check` would ask for an upgrade on a copied template
+  - [ ] Other:
+
+- [ ] **A19. Does project.json's `_adapt` key become a comment, like `_comment`?** — built (task configs-in-yaml/05 · plugins/discipline/skills/bootstrap/templates/claude/review/project.yaml:5)
+  The brief says the template loads like the JSON one minus its `_comment` keys. `_adapt` is another comment-like key, and a YAML file has real comments.
+  - [x] Yes: an `ADAPT:` comment at the top of project.yaml, so init still lists the file as to adapt _(recommended, built)_
+  - [ ] Keep it as a `_adapt` key, which the schema allows (keys starting with `_`)
+  - [ ] Other:
+
+- [ ] **A20. Should init's message for a kept JSON config already name `discipline config migrate`, which task configs-in-yaml/04 hasn't built yet?** — built (task configs-in-yaml/05 · plugins/discipline/src/discipline/init.py (main, the kept line))
+  E10: prompts and help texts never claim a command that doesn't exist. The command is planned for the same release, but until task 04 is built it doesn't exist.
+  - [x] Name it, as the brief asks and as config.py's old-format warning already does (both ship in the same release) _(recommended, built)_
+  - [ ] Say only 'kept (older JSON format)' until task 04 lands
+  - [ ] Other:
+
 ## Settled

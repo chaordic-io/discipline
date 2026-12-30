@@ -17,7 +17,7 @@ sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discipline import config, yamlconf  # noqa: E402
 from test_tasks import TaskRepo  # noqa: E402
-from test_team import Repo, clean_env  # noqa: E402
+from test_team import Repo, as_json, as_yaml, clean_env  # noqa: E402
 
 UNITS_JSON, UNITS_YAML = ".claude/review/units.json", ".claude/review/units.yaml"
 PROJECT_JSON, PROJECT_YAML = ".claude/review/project.json", ".claude/review/project.yaml"
@@ -26,11 +26,29 @@ HOOK = str(PLUGIN / "hooks" / "session_hooks.py")
 
 
 def to_yaml(repo: Repo, json_rel: str) -> dict:
-    """Move one of `repo`'s configs from JSON to YAML, the same value: what `discipline config migrate` does."""
-    value = json.loads((repo.root / json_rel).read_text())
-    (repo.root / json_rel).unlink()
-    repo.write(json_rel[:-len(".json")] + ".yaml", yamlconf.dumps(value))
-    return value
+    """One of `repo`'s configs (named by its JSON file) as its YAML file only, the same value, whichever
+    format init wrote: what `discipline config migrate` does."""
+    return as_yaml(repo.root, config.of(json_rel))
+
+
+def to_json(repo: Repo, json_rel: str) -> dict:
+    """One of `repo`'s configs as its older JSON file only, the same value, whichever format init wrote: a
+    repository from before configs in YAML (docs/proposals/configs-in-yaml.md §3.1)."""
+    return as_json(repo.root, config.of(json_rel))
+
+
+def json_era(repo: Repo) -> Repo:
+    """`repo` as a repository set up before configs in YAML: its three configs as their older JSON files,
+    each with the `_comment` key the JSON templates carried, committed (docs/proposals/configs-in-yaml.md
+    §3.1). Whichever format init writes now, the tests that start from a JSON project start from one."""
+    for name in ("profile", "project", "units"):
+        json_rel = config.names(name)[1]
+        to_json(repo, json_rel)
+        value = json.loads((repo.root / json_rel).read_text())
+        repo.write(json_rel, json.dumps({"_comment": f"{name} settings", **value}))
+    repo.git("add", "-A")
+    repo.git("commit", "-q", "--allow-empty", "-m", "configs in JSON")
+    return repo
 
 
 class Folder:
@@ -187,9 +205,11 @@ class SchemaTest(unittest.TestCase):
         """A key the code reads that the schema doesn't know would be a warning in every project: the
         templates `discipline init` copies have none."""
         templates = PLUGIN / "skills" / "bootstrap" / "templates"
-        for name, rel in (("profile", "agents-folder/profile.json"), ("project", "claude/review/project.json"),
-                          ("units", "claude/review/units.json")):
-            value = json.loads((templates / rel).read_text())
+        for name, base in (("profile", "agents-folder/profile"), ("project", "claude/review/project"),
+                           ("units", "claude/review/units")):
+            # Whichever format the template is in (docs/proposals/configs-in-yaml.md §3.1).
+            rel = next(f"{base}{ext}" for ext in (".yaml", ".json") if (templates / f"{base}{ext}").is_file())
+            value = config.load_file(name, templates / rel, validate=False)
             self.assertEqual([i.message for i in config.issues(name, value, rel)], [], rel)
 
 
@@ -198,7 +218,7 @@ class CheckTest(unittest.TestCase):
     config reported by the command, not at import."""
 
     def setUp(self):
-        self.repo = Repo()
+        self.repo = json_era(Repo())
 
     def tearDown(self):
         self.repo.close()
@@ -294,7 +314,7 @@ class ChecksFromBeforeTest(unittest.TestCase):
     no unit stale, and a real change in the YAML does both."""
 
     def setUp(self):
-        self.repo = Repo()
+        self.repo = json_era(Repo())
         self.repo.review_everything()
         self.repo.commit("reviewed")
 
@@ -362,7 +382,7 @@ class UnitsChangeRuleTest(unittest.TestCase):
     add a path covering files it added; any other change is refused."""
 
     def setUp(self):
-        self.repo = r = TaskRepo()
+        self.repo = r = json_era(TaskRepo())
         to_yaml(r, UNITS_JSON)
         r.commit("units in YAML")
         r.ok("tasks", "new", "Feed", "--proposal", "invoicing", "--owns", "lib/", "tests/test_feed.py",
@@ -409,7 +429,7 @@ class UnitsChangeBranchesTest(unittest.TestCase):
     project migrated (review records#2), and the refusals for a deleted, unparsable or doubled file."""
 
     def setUp(self):
-        self.repo = r = TaskRepo()
+        self.repo = r = json_era(TaskRepo())
         self.assertIn("_comment", json.loads((r.root / UNITS_JSON).read_text()))
         r.ok("tasks", "new", "Feed", "--proposal", "invoicing", "--owns", "lib/", "tests/test_feed.py",
              "--acceptance", "tests/test_feed.py")
@@ -526,11 +546,12 @@ class OverlapsTest(unittest.TestCase):
 
 class ReadersTest(unittest.TestCase):
     """The readers switched to the loader keep a person's YAML file: `discipline init` adds no JSON file
-    next to it, and `discipline lenses` doesn't rewrite it (edits that keep its comments are
-    docs/proposals/configs-in-yaml.md §3.4, a later step)."""
+    next to it, and `discipline lenses` edits it in place (docs/proposals/configs-in-yaml.md §3.4, task
+    configs-in-yaml/03; until then it refused to write YAML at all, assumption a8), writing nothing where a
+    value can't be edited so."""
 
     def setUp(self):
-        self.repo = Repo()
+        self.repo = json_era(Repo())
 
     def tearDown(self):
         self.repo.close()
@@ -553,44 +574,54 @@ class ReadersTest(unittest.TestCase):
         for rel in (PROFILE_JSON, PROJECT_JSON, UNITS_JSON):
             self.assertNotIn(rel, kept)
 
-    def test_lenses_read_yaml_and_refuse_to_rewrite_it(self):
+    def test_lenses_read_yaml_and_edit_it_in_place(self):
         to_yaml(self.repo, PROFILE_JSON)
         units = to_yaml(self.repo, UNITS_JSON)
         self.assertEqual(self.repo.run("lenses", "check").returncode, 0)
-        self.assertEqual(self.repo.run("lenses", "apply").returncode, 0, "nothing to change: nothing written")
+        before = (self.repo.root / UNITS_YAML).read_text()
+        self.assertEqual(self.repo.run("lenses", "apply").returncode, 0)
+        self.assertEqual((self.repo.root / UNITS_YAML).read_text(), before, "nothing to change: nothing written")
+        lenses = list(units["units"][0]["lenses"])
         units["units"][0]["lenses"].append("performance")  # a lens the profile turns off
-        text = yamlconf.dumps(units)
-        self.repo.write(UNITS_YAML, text)
+        self.repo.write(UNITS_YAML, yamlconf.dumps(units))
         r = self.repo.run("lenses", "apply")
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("units.yaml is YAML, which `discipline lenses` doesn't edit yet", r.stderr)
-        self.assertEqual((self.repo.root / UNITS_YAML).read_text(), text, "the person's file is untouched")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(yamlconf.loads((self.repo.root / UNITS_YAML).read_text())["units"][0]["lenses"], lenses)
+        self.assertFalse((self.repo.root / UNITS_JSON).exists())
 
     def written(self) -> str:
         return self.repo.git("status", "--porcelain", "--untracked-files=all")
 
-    def test_lenses_new_with_a_yaml_profile_writes_nothing(self):
+    def test_lenses_new_with_a_yaml_profile_it_cannot_edit_writes_nothing(self):
         # Regression (review review-loop#2): the checklist was written before the profile was refused.
         to_yaml(self.repo, PROFILE_JSON)
+        text = (self.repo.root / PROFILE_YAML).read_text()
+        (self.repo.root / PROFILE_YAML).write_bytes(text.replace("\n", "\r\n", 1).encode())  # mixed line endings
         self.repo.commit("profile in YAML")
         r = self.repo.run("lenses", "new", "gdpr", "--why", "we process EU personal data")
         self.assertEqual(r.returncode, 2)
         self.assertNotIn("Traceback", r.stderr)
-        self.assertIn("profile.yaml is YAML, which `discipline lenses` doesn't edit yet, so nothing was written", r.stderr)
-        for step in ('add gdpr to customLenses in profile.yaml: {"checklist": ".claude/agents/gdpr-reviewer.md"',
-                     "write its checklist .claude/agents/gdpr-reviewer.md", "add a `## gdpr` section"):
-            self.assertIn(step, r.stderr)
+        self.assertIn(f"nothing was written: {PROFILE_YAML}:1: mixed line endings", r.stderr)
         self.assertEqual(self.written(), "", "nothing written")
 
-    def test_lenses_new_with_yaml_units_needing_an_exclude_writes_nothing(self):
-        to_yaml(self.repo, UNITS_JSON)
+    def test_lenses_new_with_yaml_units_it_cannot_edit_writes_nothing(self):
+        units = to_yaml(self.repo, UNITS_JSON)
+        units["globalExclude"] = ["src/vendor/**"]
+        self.repo.write(UNITS_YAML, yamlconf.dumps(units, {("globalExclude", 0): "vendored code"}))
         self.repo.commit("units in YAML")
         r = self.repo.run("lenses", "new", "gdpr", "--why", "we process EU personal data", "--checklist", "src/gdpr.md")
         self.assertEqual(r.returncode, 2)
-        self.assertIn("units.yaml is YAML", r.stderr)
-        self.assertIn("add src/gdpr.md to globalExclude in units.yaml", r.stderr)
-        self.assertIn("add gdpr to customLenses in profile.json", r.stderr)
+        self.assertIn(f"nothing was written: {UNITS_YAML}:", r.stderr)
+        self.assertIn("a comment inside the value of `globalExclude`", r.stderr)
         self.assertEqual(self.written(), "", "the JSON profile isn't written either")
+
+    def test_lenses_new_with_yaml_units_needing_an_exclude_edits_them(self):
+        to_yaml(self.repo, UNITS_JSON)
+        self.repo.commit("units in YAML")
+        r = self.repo.run("lenses", "new", "gdpr", "--why", "we process EU personal data", "--checklist", "src/gdpr.md")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(yamlconf.loads((self.repo.root / UNITS_YAML).read_text())["globalExclude"][-1], "src/gdpr.md")
+        self.assertIn("added gdpr to customLenses in profile.json", r.stdout)
 
     def test_lenses_new_with_yaml_units_needing_no_exclude_goes_ahead(self):
         to_yaml(self.repo, UNITS_JSON)
@@ -638,7 +669,7 @@ class BrokenProfileCommandTest(unittest.TestCase):
     no traceback (review gate#2)."""
 
     def setUp(self):
-        self.repo = Repo()
+        self.repo = json_era(Repo())
         to_yaml(self.repo, PROFILE_JSON)
 
     def tearDown(self):
@@ -659,7 +690,7 @@ class SessionHookTest(unittest.TestCase):
     """The session hook acts in a repository whose profile is only YAML (a file test, nothing parsed)."""
 
     def setUp(self):
-        self.repo = Repo()
+        self.repo = json_era(Repo())
         self.assertEqual(self.repo.run("work").returncode, 0)
         work = self.repo.root / ".agents/work/main.md"
         work.write_text(work.read_text().replace("## Continuation point (start here)\n",

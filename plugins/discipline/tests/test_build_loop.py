@@ -28,9 +28,9 @@ class LoopRepo(TaskRepo):
             name, n = tid.split("/")
             path = self.ok("tasks", "new", f"Title of {tid}", "--proposal", name, "--owns", f"src/{n}/").strip()
             self.write(path, (self.root / path).read_text() + f"\nBuild {tid}.\n")
-        project = json.loads((self.root / ".claude/review/project.json").read_text())
+        project = self.read_config("project")
         project.update({k: settings[k] for k in ("gate", "affectedGate", "smoke", "fixGate", "targetedChecks") if k in settings})
-        self.write(".claude/review/project.json", json.dumps(project))
+        self.write_config("project", project)
 
 
 def rendered(out: dict, label: str, settings: dict | None = None) -> str:

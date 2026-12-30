@@ -1,0 +1,114 @@
+# The plugin's built-in review lenses and the rules that turn each on from the project profile
+# (.agents/profile.yaml), read by lenses.py; the format is in its docstring and docs/SPEC.md section 6.7.
+# The order is the catalogue order: the column order of `discipline review status`.
+#
+# Each lens has `cases`, tried in order: the first whose `when` holds decides it, on or off, with the
+# reason (`why`) `discipline lenses show` prints. The last case is `always`, so every profile decides it.
+# A `why` may name the profile's values: {field} (a list joined with ", "), {field.count}, {field.about}
+# (the value's description) and {field&set} (the list's entries in a set, sorted).
+#
+# A rule (`when`) is one of, over the profile's fields:
+#   always
+#   nonEmpty: FIELD                a list field has an entry
+#   notEqual: [FIELD, VALUE]       a single-valued field is not VALUE
+#   intersects: [FIELD, SET]       a list field has an entry in SET (a name in `sets`, or a list)
+#   countAbove: [FIELD, N]         a list field has more than N entries
+#   allOf: [RULE, ...]             every rule holds
+# `secondOpinion: true` gives a refuted critical or high finding of the lens a second verifier.
+
+# Named sets of values, for `intersects`.
+sets:
+  ui-kinds: [web-app, mobile-app, desktop-app, internal-tool, static-site]
+
+# The built-in lenses: name, checklist (an agent in the plugin's agents/ folder), cases.
+lenses:
+  - name: security
+    checklist: security-auditor.md
+    secondOpinion: true
+    cases:
+      - when: always
+        on: true
+        why: every project
+  - name: behaviour
+    checklist: behaviour-reviewer.md
+    cases:
+      - when: always
+        on: true
+        why: every project has intended behaviour
+  - name: tests
+    checklist: test-coverage-reviewer.md
+    cases:
+      - when: always
+        on: true
+        why: every project
+  - name: architecture
+    checklist: architecture-reviewer.md
+    cases:
+      - when: always
+        on: true
+        why: every project
+  - name: duplication
+    checklist: duplication-reviewer.md
+    cases:
+      - when: always
+        on: true
+        why: every project
+  - name: simplicity
+    checklist: simplicity-reviewer.md
+    cases:
+      - when: always
+        on: true
+        why: every project (agents tend to build more structure than the code needs)
+  - name: performance
+    checklist: performance-reviewer.md
+    cases:
+      - when:
+          notEqual: [performance, minor]
+        on: true
+        why: 'performance: {performance} ({performance.about})'
+      - when: always
+        on: false
+        why: 'performance: {performance} ({performance.about})'
+  - name: supply-chain
+    checklist: supply-chain-reviewer.md
+    secondOpinion: true
+    cases:
+      - when: always
+        on: true
+        why: every project has dependencies, a build or CI
+  - name: contracts
+    checklist: contract-reviewer.md
+    cases:
+      - when:
+          nonEmpty: interfaces
+        on: true
+        why: 'interfaces: {interfaces}'
+      - when: always
+        on: false
+        why: no interface that a separately built or released part depends on
+  - name: ai
+    checklist: ai-reviewer.md
+    cases:
+      - when:
+          nonEmpty: ai
+        on: true
+        why: 'calls models: {ai}'
+      - when: always
+        on: false
+        why: calls no models
+  - name: localisation
+    checklist: localisation-reviewer.md
+    cases:
+      - when:
+          allOf:
+            - countAbove: [languages, 1]
+            - intersects: [kinds, ui-kinds]
+        on: true
+        why: '{languages.count} languages ({languages}) shown in {kinds&ui-kinds}'
+      - when:
+          intersects: [kinds, ui-kinds]
+        on: false
+        why: one language ({languages})
+      - when: always
+        on: false
+        why: no user interface

@@ -695,7 +695,7 @@ flowchart TD
 The checklists are generic. Each starts by reading its section of `.agents/review-context.md`, which holds
 the project's specifics (layering, expected sizes, contracts, languages, test commands).
 
-**The rules are data.** The rules above are the plugin's lens registry (`lenses.json` in the CLI's
+**The rules are data.** The rules above are the plugin's lens registry (`lenses.yaml` in the CLI's
 package): for each lens its checklist, whether it gets a second verifier, and cases of a small rule
 language over the profile (`"always"`, `nonEmpty`, `notEqual`, `intersects`, `countAbove`, `allOf`).
 `discipline lenses show` prints each lens on or off with its reason. Where a built-in lens should follow
@@ -1090,7 +1090,7 @@ with its migration notes, and tag the commit `v<version>` (the pinned `uvx` line
 Changing the method: a lesson that applies beyond one project goes into `/discipline:working`; a new
 engineering principle or stack criterion gets the next number (never renumber: decisions cite them); a
 new built-in lens needs a checklist in `agents/`, an entry with its rule in the lens registry
-(`src/discipline/lenses.json`), tests, and a row in the tables above. A lens only one project needs is
+(`src/discipline/lenses.yaml`), tests, and a row in the tables above. A lens only one project needs is
 that project's own (`discipline lenses new`), not a built-in one.
 
 ## License

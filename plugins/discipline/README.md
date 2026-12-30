@@ -47,7 +47,7 @@ uvx --from "git+https://github.com/chaordic-io/discipline@v0.8.1#subdirectory=pl
 `spec-rules`, `ai-evals`, `handover`, `doc <guide>`.
 
 The loops' agents get their prompts from `discipline prompt <role>`, and the built-in lenses' rules are
-data, the lens registry `src/discipline/lenses.json`, which travels inside the wheel. The workflows run on
+data, the lens registry `src/discipline/lenses.yaml`, which travels inside the wheel. The workflows run on
 Claude Code's workflow runtime, the only agent harness they run on so far.
 
 ## Development

@@ -1,4 +1,5 @@
-"""The lens registry (lenses.json) and the rules that turn the profile into lenses (lenses.py)."""
+"""The lens registry (lenses.yaml) and the rules that turn the profile into lenses (lenses.py), and the
+lenses commands' edits in place of a YAML config (EditsInPlaceTest)."""
 import json
 import random
 import sys
@@ -6,8 +7,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from discipline import ai_evals, plugin  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from discipline import ai_evals, plugin, yamlconf  # noqa: E402
 from discipline import lenses  # noqa: E402
+from test_team import Repo  # noqa: E402
 
 EVALS = {"prompts": ["prompts/**"], "evals": "evals/{name}"}
 
@@ -117,9 +120,77 @@ class EquivalenceTest(unittest.TestCase):
         self.assertEqual(lenses.CATALOGUE["security"], "security-auditor.md")
 
 
+# The registry's value as lenses.json held it before it became lenses.yaml (docs/proposals/configs-in-yaml.md
+# §3.1; its `_comment` became the file's comments), pinned here so the conversion can't drift.
+OLD_REGISTRY = {'sets': {'ui-kinds': ['web-app', 'mobile-app', 'desktop-app', 'internal-tool', 'static-site']},
+ 'lenses': [{'name': 'security',
+             'checklist': 'security-auditor.md',
+             'secondOpinion': True,
+             'cases': [{'when': 'always', 'on': True, 'why': 'every project'}]},
+            {'name': 'behaviour',
+             'checklist': 'behaviour-reviewer.md',
+             'cases': [{'when': 'always', 'on': True, 'why': 'every project has intended behaviour'}]},
+            {'name': 'tests',
+             'checklist': 'test-coverage-reviewer.md',
+             'cases': [{'when': 'always', 'on': True, 'why': 'every project'}]},
+            {'name': 'architecture',
+             'checklist': 'architecture-reviewer.md',
+             'cases': [{'when': 'always', 'on': True, 'why': 'every project'}]},
+            {'name': 'duplication',
+             'checklist': 'duplication-reviewer.md',
+             'cases': [{'when': 'always', 'on': True, 'why': 'every project'}]},
+            {'name': 'simplicity',
+             'checklist': 'simplicity-reviewer.md',
+             'cases': [{'when': 'always',
+                        'on': True,
+                        'why': 'every project (agents tend to build more structure than the code needs)'}]},
+            {'name': 'performance',
+             'checklist': 'performance-reviewer.md',
+             'cases': [{'when': {'notEqual': ['performance', 'minor']},
+                        'on': True,
+                        'why': 'performance: {performance} ({performance.about})'},
+                       {'when': 'always', 'on': False, 'why': 'performance: {performance} ({performance.about})'}]},
+            {'name': 'supply-chain',
+             'checklist': 'supply-chain-reviewer.md',
+             'secondOpinion': True,
+             'cases': [{'when': 'always', 'on': True, 'why': 'every project has dependencies, a build or CI'}]},
+            {'name': 'contracts',
+             'checklist': 'contract-reviewer.md',
+             'cases': [{'when': {'nonEmpty': 'interfaces'}, 'on': True, 'why': 'interfaces: {interfaces}'},
+                       {'when': 'always',
+                        'on': False,
+                        'why': 'no interface that a separately built or released part depends on'}]},
+            {'name': 'ai',
+             'checklist': 'ai-reviewer.md',
+             'cases': [{'when': {'nonEmpty': 'ai'}, 'on': True, 'why': 'calls models: {ai}'},
+                       {'when': 'always', 'on': False, 'why': 'calls no models'}]},
+            {'name': 'localisation',
+             'checklist': 'localisation-reviewer.md',
+             'cases': [{'when': {'allOf': [{'countAbove': ['languages', 1]},
+                                           {'intersects': ['kinds', 'ui-kinds']}]},
+                        'on': True,
+                        'why': '{languages.count} languages ({languages}) shown in {kinds&ui-kinds}'},
+                       {'when': {'intersects': ['kinds', 'ui-kinds']},
+                        'on': False,
+                        'why': 'one language ({languages})'},
+                       {'when': 'always', 'on': False, 'why': 'no user interface'}]}]}
+
+
 class RegistryTest(unittest.TestCase):
     def raw(self) -> dict:
-        return json.loads(lenses.REGISTRY_FILE.read_text(encoding="utf-8"))
+        return yamlconf.loads(lenses.REGISTRY_FILE.read_text(encoding="utf-8"), "lenses.yaml")
+
+    def test_the_registry_is_yaml_and_loads_to_the_value_the_json_had(self):
+        # docs/proposals/configs-in-yaml.md §3.1: the catalogue is lenses.yaml, with no JSON beside it.
+        self.assertEqual(lenses.REGISTRY_FILE.name, "lenses.yaml")
+        self.assertFalse(lenses.REGISTRY_FILE.with_name("lenses.json").exists())
+        self.assertEqual(self.raw(), OLD_REGISTRY)
+        self.assertEqual(lenses.dump_registry(lenses.REGISTRY), OLD_REGISTRY)
+
+    def test_the_registry_file_explains_the_rule_operators(self):
+        text = lenses.REGISTRY_FILE.read_text(encoding="utf-8")
+        for op in ("always", "nonEmpty", "notEqual", "intersects", "countAbove", "allOf"):
+            self.assertRegex(text, rf"(?m)^#\s+{op}\b", op)
 
     def test_registry_parses_and_every_checklist_exists(self):
         registry = lenses.parse_registry(self.raw())
@@ -246,6 +317,139 @@ class ProjectRulesTest(unittest.TestCase):
         # The type is the profile schema's since docs/proposals/configs-in-yaml.md §3.3 (configs-in-yaml/02): its
         # message names the key, the file and what it must be (it said "overrides.rules must map ..." before).
         self.refused("`overrides.rules` in", "must be a mapping of built-in lenses to {when, why}", overrides={"rules": ["ai"]})
+
+
+UNITS_JSON, UNITS_YAML = ".claude/review/units.json", ".claude/review/units.yaml"
+PROFILE_JSON, PROFILE_YAML = ".agents/profile.json", ".agents/profile.yaml"
+
+
+class EditsInPlaceTest(unittest.TestCase):
+    """`lenses apply` and `lenses new` edit a YAML config a person wrote in place, by path: only the values
+    they change move, the comments and the rest stay byte for byte (docs/proposals/configs-in-yaml.md §3.4,
+    Q3 (a); docs/SPEC.md §5). An older JSON config is still written as JSON, never migrated on the way.
+    Real repositories in temporary folders (tests/test_team.py `Repo`, E5)."""
+
+    def setUp(self):
+        self.repo = Repo()
+        self.selected = self.repo.read_config("units")["lenses"]
+
+    def tearDown(self):
+        self.repo.close()
+
+    def read(self, rel: str) -> str:
+        return (self.repo.root / rel).read_text()
+
+    def units_yaml(self, core_lenses: str) -> str:
+        for rel in (UNITS_JSON, UNITS_YAML):  # init writes YAML (configs-in-yaml/05); either way, this one replaces it
+            (self.repo.root / rel).unlink(missing_ok=True)
+        text = ("# The review units of this repository.\n"
+                f"lenses: [{', '.join([*self.selected, 'performance'])}]   # set by `discipline lenses apply`\n"
+                "roots: [src/]\n"
+                "\n"
+                "units:\n"
+                "  # Everything under src.\n"
+                "  - id: core   # the code\n"
+                "    include: [src/**]\n"
+                "    lenses:\n"
+                f"{core_lenses}"
+                "    context:\n"
+                "      performance: [docs/**]\n"
+                "\n"
+                "  # The docs.\n"
+                "  - id: docs\n"
+                "    include: [docs/**]\n"
+                "    lenses: [behaviour, performance]  # what reads them\n")
+        self.repo.write(UNITS_YAML, text)
+        return text
+
+    def test_apply_changes_only_the_lens_lines_of_a_commented_units_file(self):
+        core = "".join(f"      - {l}\n" for l in self.selected)
+        text = self.units_yaml(core + "      - performance\n")  # a lens the profile (performance: minor) turns off
+        r = self.repo.run("lenses", "apply")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        top = yamlconf.dumps({"lenses": self.selected}).rstrip("\n").split("\n")
+        top[0] += "   # set by `discipline lenses apply`"
+        expected = text.split("\n")
+        expected[1:2] = top
+        expected = "\n".join(expected)
+        expected = expected.replace("      - performance\n", "")
+        expected = expected.replace("    context:\n      performance: [docs/**]\n", "    context: {}\n")
+        expected = expected.replace("[behaviour, performance]  # what reads them", "[behaviour]  # what reads them")
+        self.assertEqual(self.read(UNITS_YAML), expected)
+        self.assertIn("removed from unit core: performance", r.stdout)
+        self.assertEqual(self.repo.run("lenses", "check").returncode, 0)
+        self.assertFalse((self.repo.root / UNITS_JSON).exists(), "no JSON file next to it")
+        again = self.repo.run("lenses", "apply")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(self.read(UNITS_YAML), expected, "nothing more to change")
+
+    def test_apply_refuses_a_value_it_cannot_edit_and_writes_nothing(self):
+        core = "".join(f"      - {l}\n" for l in self.selected)
+        text = self.units_yaml(core + "      # slow paths\n      - performance\n")
+        r = self.repo.run("lenses", "apply")
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("Traceback", r.stderr)
+        line = text.split("\n").index("      # slow paths") + 1
+        self.assertIn(f"nothing was written: {UNITS_YAML}:{line}: a comment inside the value of `units[0].lenses`",
+                      r.stderr)
+        self.assertEqual(self.read(UNITS_YAML), text)
+
+    PROFILE = ("# What kind of product this is.\n"
+               "product: Invoicing\n"
+               "kinds: [backend-service]   # one kind\n"
+               "languages: [en]\n"
+               "interfaces: []\n"
+               "\n"
+               "performance: minor  # small data\n"
+               "data: tenant data\n"
+               "overrides:\n"
+               "  add: {}\n"
+               "  # nothing removed yet\n"
+               "  remove: {}")  # no final newline
+
+    def test_new_adds_the_lens_to_a_commented_profile(self):
+        for rel in (PROFILE_JSON, PROFILE_YAML):
+            (self.repo.root / rel).unlink(missing_ok=True)
+        self.repo.write(PROFILE_YAML, self.PROFILE)
+        r = self.repo.run("lenses", "new", "gdpr", "--why", "we process EU personal data")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"added gdpr to customLenses in {Path(PROFILE_YAML).name}", r.stdout)
+        self.assertEqual(self.read(PROFILE_YAML), self.PROFILE + "\ncustomLenses:\n  gdpr:\n"
+                         "    checklist: .claude/agents/gdpr-reviewer.md\n    why: we process EU personal data")
+        self.assertTrue((self.repo.root / ".claude/agents/gdpr-reviewer.md").is_file())
+        self.assertFalse((self.repo.root / PROFILE_JSON).exists())
+
+    def test_new_adds_the_exclude_to_a_commented_units_file(self):
+        core = "".join(f"      - {l}\n" for l in self.selected)
+        text = self.units_yaml(core)
+        r = self.repo.run("lenses", "new", "gdpr", "--why", "we process EU personal data", "--checklist", "src/gdpr.md")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.read(UNITS_YAML), text + "globalExclude: [src/gdpr.md]\n")
+        self.assertIn("gdpr", self.repo.read_config("profile")["customLenses"])
+
+    def as_json(self, name: str, json_rel: str, yaml_rel: str) -> dict:
+        """Config `name` turned back into the older JSON file a project set up before 0.9.0 has."""
+        value = self.repo.read_config(name)
+        (self.repo.root / yaml_rel).unlink()
+        self.repo.write(json_rel, json.dumps(value, indent=2) + "\n")
+        return value
+
+    def test_json_configs_are_still_written_as_json(self):
+        self.as_json("profile", PROFILE_JSON, PROFILE_YAML)
+        units = self.as_json("units", UNITS_JSON, UNITS_YAML)
+        units["units"][0]["lenses"].append("performance")
+        self.repo.write(UNITS_JSON, json.dumps(units))
+        r = self.repo.run("lenses", "apply")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        units["units"][0]["lenses"].remove("performance")
+        self.assertEqual(self.read(UNITS_JSON), json.dumps(units, indent=2, ensure_ascii=False) + "\n")
+        r = self.repo.run("lenses", "new", "gdpr", "--why", "we process EU personal data")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        profile = json.loads(self.read(PROFILE_JSON))
+        self.assertEqual(profile["customLenses"]["gdpr"]["why"], "we process EU personal data")
+        self.assertEqual(self.read(PROFILE_JSON), json.dumps(profile, indent=2, ensure_ascii=False) + "\n")
+        for rel in (UNITS_YAML, PROFILE_YAML):
+            self.assertFalse((self.repo.root / rel).exists(), f"{rel}: never migrated as a side effect")
 
 
 if __name__ == "__main__":

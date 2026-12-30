@@ -44,9 +44,9 @@ class GateCacheTest(unittest.TestCase):
 
     def set_gate(self, command: str) -> None:
         r = self.repo
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["gate"] = command
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
 
     def build(self, *args: str) -> str:
         """Start the task, write its code and test, and verify it (`tasks built`)."""
@@ -354,9 +354,9 @@ class AffectedGateCacheTest(unittest.TestCase):
     def setUp(self):
         self.repo = TaskRepo()
         r = self.repo
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["affectedGate"] = "true {files}"
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         r.commit("an affected gate")
 
     def tearDown(self):
@@ -400,9 +400,9 @@ class AffectedGateCacheTest(unittest.TestCase):
         self.assertNotEqual(self.gate("--affected", "--since", "HEAD~1")["reused"], "")
         for stdin in (False, True):  # without {files} the list given on standard input is part of the key
             if stdin:
-                project = json.loads((r.root / ".claude/review/project.json").read_text())
+                project = r.read_config("project")
                 project["affectedGate"] = "cat >/dev/null"
-                r.write(".claude/review/project.json", json.dumps(project))
+                r.write_config("project", project)
             self.assertEqual(self.gate("--affected", "--since", "HEAD~1")["reused"] != "", not stdin)
             self.assertEqual(self.gate("--affected", "--since", "HEAD")["reused"] != "", not stdin)
             self.assertNotEqual(self.gate("--affected", "--since", "HEAD")["reused"], "")

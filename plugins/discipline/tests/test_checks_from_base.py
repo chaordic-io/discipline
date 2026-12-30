@@ -18,10 +18,12 @@ sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_review_context import ContextRepo  # noqa: E402
 from test_prompt import reviewed  # noqa: E402
+from discipline import config  # noqa: E402
 
 OVERLAY = ".agents/overlays/security.md"
-UNITS = ".claude/review/units.json"
-PROJECT = ".claude/review/project.json"
+# The files init writes: the YAML ones (docs/proposals/configs-in-yaml.md §3.1; task configs-in-yaml/05).
+UNITS = config.names("units")[0]
+PROJECT = config.names("project")[0]
 EDITS = "This change edits the checks themselves"
 
 
@@ -43,16 +45,16 @@ class ChecksRepo(ContextRepo):
         return self.ok("review", "checklist", lens, *(["--unit", unit] if unit else []))
 
     def set_project(self, **changes) -> None:
-        project = json.loads((self.root / PROJECT).read_text())
+        project = self.read_config("project")
         for k, v in changes.items():
             if v is None:
                 project.pop(k, None)
             else:
                 project[k] = v
-        self.write(PROJECT, json.dumps(project))
+        self.write_config("project", project)
 
     def units(self) -> dict:
-        return json.loads((self.root / UNITS).read_text())
+        return self.read_config("units")
 
     def review_plan(self) -> dict:
         return json.loads(self.ok("review", "plan", "--max-units", "10"))
@@ -113,15 +115,15 @@ class OverlaysAndChecklistsTest(unittest.TestCase):
 
     def test_a_task_that_edits_a_project_checklist_is_reviewed_under_the_old_one(self):
         r = self.repo
-        profile = json.loads((r.root / ".agents/profile.json").read_text())
+        profile = r.read_config("profile")
         profile["customLenses"] = {"gdpr": {"checklist": "review/gdpr.md", "why": "EU personal data"}}
-        r.write(".agents/profile.json", json.dumps(profile))
+        r.write_config("profile", profile)
         r.write("review/gdpr.md", "---\nname: gdpr\n---\nGDPR v1: personal data has a retention period.\n")
         units = r.units()
         units["lenses"].append("gdpr")
         for u in units["units"]:
             u["lenses"].append("gdpr")
-        r.write(UNITS, json.dumps(units))
+        r.write_config("units", units)
         r.commit("a project lens")
         r.review_all()
         tid = r.new_task("Numbers", "review/")
@@ -169,9 +171,9 @@ class OverlaysAndChecklistsTest(unittest.TestCase):
 
     def test_a_project_checklist_absent_at_the_base_is_an_error_not_the_new_one(self):
         r = self.repo
-        profile = json.loads((r.root / ".agents/profile.json").read_text())
+        profile = r.read_config("profile")
         profile["customLenses"] = {"gdpr": {"checklist": "review/gdpr.md", "why": "EU personal data"}}
-        r.write(".agents/profile.json", json.dumps(profile))
+        r.write_config("profile", profile)
         r.write("src/x.py", "x = 0\n")
         r.commit("a project lens whose checklist is still missing")
         r.review_all()
@@ -235,7 +237,7 @@ class UnitsJsonTest(unittest.TestCase):
         units = r.units()
         billing = next(u for u in units["units"] if u["id"] == "billing")
         billing["lenses"].remove("security")
-        r.write(UNITS, json.dumps(units))
+        r.write_config("units", units)
         r.ok("tasks", "built", tid)
         plan = r.review_plan()
         selected = next(s for s in plan["selected"] if s["unit"] == "billing")
@@ -256,7 +258,7 @@ class UnitsJsonTest(unittest.TestCase):
         units = r.units()
         units["lenses"].append("performance")
         units["units"].insert(0, {"id": "pages", "include": ["src/pages/**"], "lenses": ["security", "performance"]})
-        r.write(UNITS, json.dumps(units))
+        r.write_config("units", units)
         r.ok("tasks", "built", tid)
         first = {s["unit"]: s["lenses"] for s in r.review_plan()["selected"]}
         # A unit the base doesn't have keeps only the lenses the base knows; its paths count already.
@@ -274,7 +276,7 @@ class UnitsJsonTest(unittest.TestCase):
         r.write("lib/helper.py", "h = 1\n")
         units = r.units()
         next(u for u in units["units"] if u["id"] == "billing")["include"].append("lib/helper.py")
-        r.write(UNITS, json.dumps(units))
+        r.write_config("units", units)
         r.ok("tasks", "built", tid)
         self.assertEqual(json.loads(r.ok("review", "context", "billing", "--json"))["checksEdited"], [])
         self.assertNotIn(EDITS, r.ok("review", "context", "billing"))
@@ -285,7 +287,7 @@ class UnitsJsonTest(unittest.TestCase):
         r.start(tid)
         units = r.units()
         next(u for u in units["units"] if u["id"] == "core")["lenses"].remove("security")
-        r.write(UNITS, json.dumps(units))
+        r.write_config("units", units)
         r.ok("tasks", "built", tid)
         self.assertEqual(json.loads(r.ok("review", "context", "billing", "--json"))["checksEdited"], [])
 
@@ -299,7 +301,7 @@ class UnitsJsonTest(unittest.TestCase):
         units["lenses"].remove("security")
         for u in units["units"]:
             u["lenses"].remove("security")
-        r.write(UNITS, json.dumps(units))
+        r.write_config("units", units)
         r.ok("tasks", "built", tid)
         plan = r.review_plan()
         selected = next(s for s in plan["selected"] if s["unit"] == "billing")
@@ -314,7 +316,7 @@ class UnitsJsonTest(unittest.TestCase):
         contract = "src/api/contract.yaml"
         units = r.units()
         next(u for u in units["units"] if u["id"] == "billing")["context"] = {"security": [contract]}
-        r.write(UNITS, json.dumps(units))
+        r.write_config("units", units)
         r.write(contract, "v: 1\n")
         r.commit("billing's security review depends on the contract")
         r.review_all()
@@ -323,7 +325,7 @@ class UnitsJsonTest(unittest.TestCase):
         r.write(contract, "v: 2\n")
         units = r.units()
         del next(u for u in units["units"] if u["id"] == "billing")["context"]
-        r.write(UNITS, json.dumps(units))
+        r.write_config("units", units)
         r.ok("tasks", "built", tid)
         self.assertIn(UNITS, json.loads(r.ok("review", "context", "billing", "--json"))["checksEdited"])
         plan = r.review_plan()

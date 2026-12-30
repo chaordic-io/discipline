@@ -79,6 +79,17 @@ naming the file and the line, never a value read some other way.
   back as anything else, a multi-line string as a `|` block when that reads back the same (else
   double-quoted), and comments from the caller before their keys. Writing and reading back gives the
   same value.
+- **Editing a file a person wrote** (`lenses apply`, `lenses new`, `init`'s version stamp;
+  docs/proposals/configs-in-yaml.md §3.4, Q3 (a)): commands edit a YAML config in place, by key path
+  (`yamlconf.set`), and keep the rest byte for byte. Only the lines of the value they change are
+  rewritten, in the canonical form at the value's indentation (a list of scalars stays a block list
+  when it was one); comments (the one on the key's own line too), blank lines, key order, the other
+  values as written, the line endings and the final newline or its absence stay. A key that is
+  missing goes at the end of its mapping, at its indentation, and a missing parent mapping is created
+  the same way. Where a value can't be edited so (a comment inside it, a text-block line starting with
+  `#`, a flow list over several lines, mixed line endings), the command refuses with the file and the
+  line and what to change by hand, and writes nothing. The result is read back before it is written and
+  must be the old value with only that path changed. The whole file is never rewritten.
 
 **The config files and their loader.** The three configs people edit are read through one loader,
 `config.py` (docs/proposals/configs-in-yaml.md §3.3, §3.5, §3.6; Q1 (a), Q4 (a)): the profile
@@ -101,6 +112,14 @@ naming the file and the line, never a value read some other way.
   back, and `discipline check` reports it (the `build` and `retro` numbers as warnings). The profile's
   lens settings get their types from the schema and their values from the lens catalogue (§6.7).
 - **The session hooks** test only that `profile.yaml` or `profile.json` exists; nothing is parsed.
+- **What `discipline init` copies** (docs/proposals/configs-in-yaml.md §3.1, §3.4, Q1 (a)): the three
+  configs as YAML templates, each setting explained by a comment before its key (what it does, its
+  allowed values, its default), loading to the value the JSON templates had without their `_comment`
+  keys; the profile's first key is `discipline:`, which init's version stamp replaces in place. The
+  `ADAPT` and `<PROJECT>` markers stay, so init lists the files to adapt and `discipline check` warns
+  that the profile is still the template. A config already there under either name is kept: init never
+  adds the YAML file beside an older JSON one (that would be two sources of truth), and leaves the JSON
+  one as it is, neither stamped nor converted, saying "`discipline config migrate` converts it".
 
 ## 6. Quality workflow
 
@@ -846,16 +865,20 @@ and docs/decisions/2026-12-28-the-loops-agents-get-their-prompts-from-discipline
 
 Which lenses review a project follows from its profile, `.agents/profile.yaml` (or the older `.json`, §5; docs/proposals/harness-independence.md
 §3.10, build step 3; decision docs/decisions/2026-12-28-the-lens-rules-are-a-small-json-rule-language-in-a-registry.md;
-`plugins/discipline/src/discipline/lenses.py`, `lenses.json`). `discipline lenses show` prints each lens on or
-off with its reason, `apply` writes the selection into `.claude/review/units.yaml` (or the older `.json`), and `check` (part of
+`plugins/discipline/src/discipline/lenses.py`, `lenses.yaml`). `discipline lenses show` prints each lens on or
+off with its reason, `apply` writes the selection into `.claude/review/units.yaml` (or the older `.json`), editing
+only the `lenses` values and the units' `context` in place (§5 "Editing a file a person wrote"; a unit's
+`context` left with no lens becomes `{}`), and `check` (part of
 `discipline check`) fails while the two disagree.
 
-- **The registry:** the built-in lenses and their rules are data the plugin ships, `lenses.json` inside the
+- **The registry:** the built-in lenses and their rules are data the plugin ships, `lenses.yaml` inside the
   package: per lens its name, checklist (an agent file of the plugin), whether a refuted critical or high
   finding gets a second verifier (security and supply-chain), and its `cases`, `[{when, on, why}, ...]`: the
   first case whose rule holds decides the lens, on or off with that reason, and the last case is `"always"`.
   The order is the catalogue order (the columns of `discipline review status`). The registry is validated
-  when it is read.
+  when it is read. It is YAML, read with the plugin's YAML subset (§5; docs/proposals/configs-in-yaml.md
+  §3.1), its comments explaining the rule operators; it is the plugin's own file, so there is no JSON
+  fallback (it was `lenses.json` before 0.9.0, with the same value).
 - **Rules:** `"always"`, `{"nonEmpty": F}`, `{"notEqual": [F, VALUE]}`, `{"intersects": [F, SET]}` (SET a
   list or a set the registry names, e.g. `ui-kinds`), `{"countAbove": [F, N]}` and `{"allOf": [RULE, ...]}`,
   over the profile's `kinds`, `interfaces`, `languages`, `ai` (lists) and `performance` (one value). A rule
@@ -872,8 +895,10 @@ off with its reason, `apply` writes the selection into `.claude/review/units.yam
   `overrides.rules`, `{lens: {when, why}}`, replaces a built-in lens's rule: on with `project rule: <why>`,
   off with `project rule: <why> (its rule does not hold)`. `overrides.add` and `overrides.remove` turn a
   lens on or off by hand and win over every rule. Reasons the project writes are shown as written.
-  That `overrides.rules` takes built-in lenses only (a custom lens has its own `when`) is a built
-  convention (assumed 2026-12-28, not confirmed; docs/assumptions/harness-independence.md#a10).
+  `overrides.rules` takes built-in lenses only: naming a custom lens there is refused, saying to set
+  `customLenses.<name>.when` instead. Both keys stay until docs/proposals/project-owned-lenses.md replaces
+  them with lenses the project owns (decision
+  docs/decisions/2026-12-30-overrides-rules-stays-built-in-only-until-project-owned-lens.md).
 
 ### 6.8 Harness independence: the boundary, and what phase 1 built
 
@@ -903,7 +928,7 @@ in the CLI and its records, so it holds whatever runs the agents:
   and `discipline report` show time and cost per role. Under Claude Code's workflow runtime a step has
   no time, tokens or cost (unknown, never estimated): the runner of phase 2 times its own nodes, and
   the adapters report what their harness does.
-- **The lens registry** (§6.7, task 03): the built-in lenses' rules are data (`lenses.json`), which a
+- **The lens registry** (§6.7, task 03): the built-in lenses' rules are data (`lenses.yaml`), which a
   project extends (`customLenses` with `when`) or overrides (`overrides.rules`); `discipline lenses show`
   explains each lens as before.
 - **Escaped defects** (§6.1, "`Fixes:` on a fix" and "`escaped`", task 04): a `Fixes:` trailer marks a

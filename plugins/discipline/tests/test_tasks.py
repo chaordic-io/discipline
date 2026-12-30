@@ -1,6 +1,7 @@
 """Tasks: the build steps of accepted proposals, what can be built next, and when a task is done (built,
 then reviewed); assumptions built on and kept visible until a person confirms or reverses them. Real git
 repositories, through the `discipline` command."""
+import copy
 import json
 import os
 import subprocess
@@ -13,8 +14,8 @@ from unittest import mock
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from discipline import config, frontmatter, gate, tasks  # noqa: E402
-from test_team import Repo, clean_env  # noqa: E402
+from discipline import config, frontmatter, gate, tasks, yamlconf  # noqa: E402
+from test_team import Repo, clean_env, write_config_file  # noqa: E402
 
 PROPOSAL = "---\ntitle: Invoicing\nstatus: {status}             # proposal | accepted | building | built | dropped\ndate: 2026-12-01\narea: [invoicing]\ndecisions: []\n---\n\n## Summary\n"
 
@@ -24,16 +25,16 @@ class TaskRepo(Repo):
 
     def __init__(self, status: str = "accepted") -> None:
         super().__init__()
-        units = json.loads((self.root / ".claude/review/units.json").read_text())
+        units = self.read_config("units")
         lenses = list(units["lenses"])
         units["units"] = [{"id": "billing", "include": ["src/billing/**"], "lenses": lenses},
                           {"id": "core", "include": ["src/**"], "exclude": ["src/billing/**"], "lenses": lenses}]
-        self.write(".claude/review/units.json", json.dumps(units))
+        self.write_config("units", units)
         self.write("src/billing/invoice.py", "total = 0\n")
         self.write("docs/proposals/invoicing.md", PROPOSAL.format(status=status))
-        project = json.loads((self.root / ".claude/review/project.json").read_text())
+        project = self.read_config("project")
         project["gate"] = "true"  # the gate `tasks built` runs; a test sets it to fail where it matters
-        self.write(".claude/review/project.json", json.dumps(project))
+        self.write_config("project", project)
         self.commit("units and a proposal")
 
     def ok(self, *args: str) -> str:
@@ -127,9 +128,9 @@ class ReviewableChangeTest(unittest.TestCase):
 
     def setUp(self):
         self.repo = r = TaskRepo()
-        units = json.loads((r.root / ".claude/review/units.json").read_text())
+        units = r.read_config("units")
         units["globalExclude"] = [*units.get("globalExclude", []), "src/billing/generated/**"]
-        r.write(".claude/review/units.json", json.dumps(units))
+        r.write_config("units", units)
         r.write("src/billing/generated/schema.py", "v = 1\n")
         r.write("src/core.py", "x = 1\n")
         r.commit("generated code, left out of review")
@@ -175,10 +176,10 @@ class ReviewableChangeTest(unittest.TestCase):
         # billing's first lens reads src/core.py as context: changing it makes that pair stale for the
         # review loop, so the task waits for billing too (it no longer goes in before that review).
         r = self.repo
-        units = json.loads((r.root / ".claude/review/units.json").read_text())
+        units = r.read_config("units")
         lens = units["units"][0]["lenses"][0]
         units["units"][0]["context"] = {lens: ["src/core.py"]}
-        r.write(".claude/review/units.json", json.dumps(units))
+        r.write_config("units", units)
         r.commit("billing reviewed against core")
         r.review_all()
         r.commit("reviewed")
@@ -191,9 +192,9 @@ class ReviewableChangeTest(unittest.TestCase):
 
     def test_a_file_in_two_units_touches_both(self):
         r = self.repo
-        units = json.loads((r.root / ".claude/review/units.json").read_text())
+        units = r.read_config("units")
         units["units"].append({"id": "everything", "include": ["src/**"], "lenses": units["units"][0]["lenses"]})
-        r.write(".claude/review/units.json", json.dumps(units))
+        r.write_config("units", units)
         r.commit("an overlapping unit")
         r.review_all()
         r.commit("reviewed")
@@ -385,10 +386,9 @@ class BuildTimeVerificationTest(unittest.TestCase):
         self.repo.close()
 
     def gate(self, command: str) -> None:
-        path = self.repo.root / ".claude/review/project.json"
-        project = json.loads(path.read_text())
+        project = self.repo.read_config("project")
         project["gate"] = command
-        path.write_text(json.dumps(project))
+        self.repo.write_config("project", project)
 
     def start_with_gate(self, command: str) -> None:
         """The task started again with `command` as the gate: the gate that judges a task is the one of its
@@ -548,10 +548,11 @@ class BuildTimeVerificationTest(unittest.TestCase):
         r.write(".claude/review/ledger.jsonl", before + "not json\n")
         self.assertIn(".claude/review/ledger.jsonl", self.built("--strict").stderr)
         r.write(".claude/review/ledger.jsonl", before)
-        units = (r.root / ".claude/review/units.json").read_text()
-        r.write(".claude/review/units.json", units.replace('"units"', '"note": "fewer lenses", "units"', 1))
-        self.assertIn(".claude/review/units.json", self.built("--strict").stderr)
-        r.write(".claude/review/units.json", units)
+        units_file, units = config.path("units", r.root), r.read_config("units")
+        before_units = units_file.read_bytes()
+        r.write_config("units", {**units, "note": "fewer lenses"})
+        self.assertIn(config.rel("units", r.root), self.built("--strict").stderr)
+        units_file.write_bytes(before_units)
         # Only the test outside its paths is left (this task's owns name no tests/): the records, the work
         # file, the history and the other unit's ledger row all pass.
         self.assertTrue(self.built("--strict").stderr.endswith("changed files outside what it owns: tests/test_numbers.py\n"))
@@ -579,10 +580,9 @@ class BuildTimeVerificationTest(unittest.TestCase):
 
     def test_project_test_globs_decide_what_counts_as_a_test(self):
         r = self.repo
-        path = r.root / ".claude/review/project.json"
-        project = json.loads(path.read_text())
+        project = r.read_config("project")
         project["testGlobs"] = ["checks/**"]
-        path.write_text(json.dumps(project))
+        r.write_config("project", project)
         r.write("src/billing/numbers.py", "seq = 1\n")
         r.write("tests/test_numbers.py", "def test_seq(): pass\n")  # not a test by this project's globs
         self.assertIn("code changed without a test", self.built().stderr)
@@ -610,16 +610,19 @@ class NewFilesInUnitsTest(unittest.TestCase):
         r.write("lib/new/a.py", "a = 1\n")
         r.write("lib/new/b.py", "b = 1\n")
         r.write("tests/test_feed.py", "def test_feed(): pass\n")
-        self.path = r.root / ".claude/review/units.json"
+        self.path = config.path("units", r.root)  # the file init wrote, whichever format
         self.before = self.path.read_text()
+        self.data = r.read_config("units")
 
     def tearDown(self):
         self.repo.close()
 
     def units(self, change) -> None:
-        data = json.loads(self.before)
+        data = copy.deepcopy(self.data)
         change(data)
-        self.path.write_text(json.dumps(data, indent=2))
+        write_config_file(self.path, data)  # this file even once the test removed it
+        with self.path.open("a") as fh:
+            fh.write("\n")  # a different text whatever the format, so an unchanged value is "reformatted only"
 
     def unit(self, data: dict, uid: str) -> dict:
         return next(u for u in data["units"] if u["id"] == uid)
@@ -637,8 +640,9 @@ class NewFilesInUnitsTest(unittest.TestCase):
         self.units(change)
         out = self.built()
         self.assertEqual(out.returncode, 2, out.stderr)
-        self.assertIn("changed files outside what it owns: .claude/review/units.json", out.stderr)
-        self.assertIn(f".claude/review/units.json: {why}; a task that doesn't own it may only add paths", out.stderr)
+        units = config.rel("units", self.repo.root)  # the file init wrote (docs/proposals/configs-in-yaml.md §3.1)
+        self.assertIn(f"changed files outside what it owns: {units}", out.stderr)
+        self.assertIn(f"{units}: {why}; a task that doesn't own it may only add paths", out.stderr)
         self.assertEqual(self.repo.meta("docs/tasks/invoicing/01-feed.md")["status"], "building")
 
     def test_a_new_path_in_an_existing_unit(self):
@@ -708,14 +712,14 @@ class NewFilesInUnitsTest(unittest.TestCase):
 
     def test_a_new_unit_with_fewer_or_other_lenses(self):
         # Assumed (records#1, docs/assumptions/gate-speed.md): a new unit has every lens units.json lists.
-        every = json.loads(self.before)["lenses"]
+        every = self.data["lenses"]
         self.refused(lambda d: d["units"].append({"id": "lib", "include": ["lib/feed.py"], "lenses": []}),
                      f"new unit 'lib' leaves out lenses {', '.join(every)}")
         self.refused(lambda d: d["units"].append({"id": "lib", "include": ["lib/feed.py"], "lenses": every[:1]}),
                      f"new unit 'lib' leaves out lenses {', '.join(every[1:])}")
         self.refused(lambda d: d["units"].append({"id": "lib", "include": ["lib/feed.py"],
                                                   "lenses": [*every, "made-up"]}),
-                     "new unit 'lib' has lenses units.json doesn't list: made-up")
+                     f"new unit 'lib' has lenses {self.path.name} doesn't list: made-up")
 
     def test_a_path_that_takes_an_added_file_from_the_unit_that_covered_it(self):
         # Assumed (records#1): a new file stays in the unit that covered it at the task's base.
@@ -726,7 +730,7 @@ class NewFilesInUnitsTest(unittest.TestCase):
         r.ok("tasks", "start", "invoicing/02")
         r.write("src/new/c.py", "c = 1\n")
         r.write("tests/test_feed.py", "def test_feed(): assert True\n")
-        every = json.loads(self.before)["lenses"]
+        every = self.data["lenses"]
         for change, why in [
             (lambda d: d["units"].insert(0, {"id": "new", "include": ["src/new/**"], "lenses": list(every)}),
              "'new' takes src/new/c.py from unit 'core'"),
@@ -736,18 +740,20 @@ class NewFilesInUnitsTest(unittest.TestCase):
             self.units(change)
             out = r.run("tasks", "built", "invoicing/02", "--strict")
             self.assertEqual(out.returncode, 2, out.stderr)
-            self.assertIn(f".claude/review/units.json: {why}; a task that doesn't own it", out.stderr)
+            self.assertIn(f"{config.rel('units', r.root)}: {why}; a task that doesn't own it", out.stderr)
             self.assertEqual(r.meta("docs/tasks/invoicing/02-src.md")["status"], "building")
 
     def test_units_json_that_does_not_parse_as_units(self):
-        # records#3: the parser's refusals over malformed files.
-        self.assertEqual(self.refusal_of_text("{"), "it isn't valid JSON")
-        self.assertEqual(self.refusal_of_text("[]"), "it isn't a JSON object")
+        # records#3: the parser's refusals over malformed files, named in the format of the file init wrote
+        # (docs/proposals/configs-in-yaml.md §3.1).
+        is_json = self.path.suffix == ".json"
+        self.assertEqual(self.refusal_of_text("{"), f"it isn't valid {'JSON' if is_json else 'YAML'}")
+        self.assertEqual(self.refusal_of_text("[]"), f"it isn't a {'JSON object' if is_json else 'YAML mapping'}")
         self.assertEqual(self.refusal_of_text(self.before), "it adds no paths")
         def changed(change) -> str:
-            data = json.loads(self.before)
+            data = copy.deepcopy(self.data)
             change(data)
-            return self.refusal_of_text(json.dumps(data))
+            return self.refusal_of_text(json.dumps(data) if is_json else yamlconf.dumps(data))
         self.assertEqual(changed(lambda d: d["units"].append({"id": "lib", "lenses": list(d["lenses"])})),
                          "its units aren't a list of units with an id and include paths")
         self.assertEqual(changed(lambda d: d.update(units={"core": {}})),
@@ -767,7 +773,7 @@ class NewFilesInUnitsTest(unittest.TestCase):
         self.units(lambda d: self.unit(d, "core")["include"].append("lib/feed.py"))
         out = r.run("tasks", "built", "invoicing/02", "--strict")
         self.assertEqual(out.returncode, 2, out.stderr)
-        self.assertIn(".claude/review/units.json: it is new; a task that doesn't own it", out.stderr)
+        self.assertIn(f"{config.rel('units', r.root)}: it is new; a task that doesn't own it", out.stderr)
 
     def test_a_task_that_owns_units_json_may_change_it_as_it_likes(self):
         r = self.repo
@@ -1111,9 +1117,9 @@ class AffectedGateTest(unittest.TestCase):
 
     def settings(self, commit: bool = True, **changes) -> None:
         r = self.repo
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project.update(changes)
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         if commit:
             r.commit("settings")
 
@@ -1374,12 +1380,12 @@ class SmokeTest(unittest.TestCase):
     def start(self, smoke=None, gate_command: str = "true") -> None:
         """Set the gate and `smoke` (None leaves it out), then start the task: its base holds them."""
         r = self.repo
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["gate"] = gate_command
         project.pop("smoke", None)
         if smoke is not None:
             project["smoke"] = smoke
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         r.ok("tasks", "start", "invoicing/01")
         r.write("src/billing/numbers.py", "seq = 1\n")
         r.write("tests/billing/test_numbers.py", "def test(): pass\n")
@@ -1481,9 +1487,9 @@ class SmokeTest(unittest.TestCase):
         r.write("docs/tasks/invoicing/01-numbers.md", text.replace("owns: [src/billing/, tests/billing/]",
                                                                     "owns: [src/billing/, tests/billing/, .claude/review/project.json]"))
         self.start("echo the old smoke; exit 1")
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["smoke"] = "true"
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         out = self.built("--strict")
         self.assertEqual(out.returncode, 2, out.stdout)
         self.assertIn("the smoke command (`echo the old smoke; exit 1`) fails", out.stderr)

@@ -6,8 +6,10 @@ merge by hand. It also enables the discipline plugin for everyone working in the
 .claude/settings.json (adding keys, never changing ones that are there), adds the review loop's
 per-run scratch files, `discipline report`'s default output and each person's own .agents/USER.local.md
 to .gitignore, marks the append-only files for git's union merge in .gitattributes (so branches never
-conflict on them), and stamps the version into a new .agents/profile.json. A config already there, as
-.yaml or the older .json, is kept (never a second file for it). --statusline also installs the usage
+conflict on them), and stamps the version into a new .agents/profile.yaml (edited in place, its comments
+kept). The configs (.agents/profile.yaml, .claude/review/project.yaml and units.yaml) are YAML; one already
+there, as .yaml or the older .json, is kept (never a second file for it), and an older .json one is left
+as it is, neither stamped nor converted: `discipline config migrate` converts it. --statusline also installs the usage
 status line into ~/.claude/ (see the usage guard in /discipline:bootstrap). At the end it lists every file that still has ADAPT markers or
 <PROJECT> placeholders to fill in.
 
@@ -29,7 +31,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-from . import __version__, config, plugin
+from . import __version__, config, plugin, yamlconf
 
 # Template path prefix → target path prefix. Names Claude Code treats specially (CLAUDE.md, .claude/)
 # are stored under neutral names in the templates, so they don't act as instructions inside the plugin.
@@ -275,17 +277,16 @@ def ignore_run_files(target: Path, dry_run: bool) -> list[str]:
 
 
 def stamp_profile(target: Path) -> None:
-    path = target / ".agents" / "profile.json"
-    profile = json.loads(path.read_text())
-    stamped = {"discipline": __version__, **{k: v for k, v in profile.items() if k != "discipline"}}
-    if "_comment" in profile:  # keep the comment first
-        stamped = {"_comment": profile["_comment"], "discipline": __version__,
-                   **{k: v for k, v in profile.items() if k not in ("_comment", "discipline")}}
-    path.write_text(json.dumps(stamped, indent=2, ensure_ascii=False) + "\n")
+    """Stamp the plugin's version into the new .agents/profile.yaml `install` just copied, in place: the
+    `discipline:` value replaced, every other byte, the template's comments included, kept (added at the
+    end when the file has none). An older .agents/profile.json is never stamped: init leaves it as it is."""
+    path = target / config.names("profile")[0]
+    yamlconf.set_in_file(path, ("discipline",), __version__, config.names("profile")[0])
 
 
 def install(target: Path, dry_run: bool = False, statusline: bool = False, home: Path | None = None) -> dict[str, list[str]]:
-    result: dict[str, list[str]] = {"new": [], "kept": [], "adapt": [], "settings": [], "gitignore": [], "gitattributes": []}
+    result: dict[str, list[str]] = {"new": [], "kept": [], "old": [], "adapt": [], "settings": [], "gitignore": [],
+                                    "gitattributes": []}
     base = templates()
     for rel in template_files():
         dst_rel = target_of(rel)
@@ -294,13 +295,15 @@ def install(target: Path, dry_run: bool = False, statusline: bool = False, home:
         kept = kept_as(target, dst_rel)  # a config there as YAML is kept too: never a second file
         if kept:
             result["kept"].append(kept)
+            if kept != dst_rel and config.of(kept) and kept.endswith(".json"):
+                result["old"].append(kept)  # the older JSON format: `discipline config migrate` converts it
             continue
         outcome = _copy(base / rel, target / dst_rel, dry_run)
         result[outcome].append(dst_rel)
     if not dry_run:
         for d in EMPTY_DIRS:
             (target / d).mkdir(parents=True, exist_ok=True)
-        if ".agents/profile.json" in result["new"]:
+        if config.names("profile")[0] in result["new"]:
             stamp_profile(target)
     result["settings"] = enable_plugin(target, dry_run)
     result["gitignore"] = ignore_run_files(target, dry_run)
@@ -346,7 +349,10 @@ def main(argv: list[str] | None = None) -> int:
     for f in result["new"]:
         print(f"{verb}: {f}")
     for f in result["kept"]:
-        print(f"kept (exists, merge by hand): {f}")
+        if f in result["old"]:
+            print(f"kept (the older JSON format; `discipline config migrate` converts it): {f}")
+        else:
+            print(f"kept (exists, merge by hand): {f}")
     for key in result["settings"]:
         print(f"{'would add' if a.dry_run else 'added'} to .claude/settings.json: {key}")
     for line in result["gitignore"]:

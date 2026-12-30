@@ -13,7 +13,7 @@ from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
-from discipline import decisions, init  # noqa: E402
+from discipline import config, decisions, init, yamlconf  # noqa: E402
 
 DISCIPLINE = str(PLUGIN / "bin" / "discipline")
 PROFILE = {"product": "Invoicing", "kinds": ["backend-service"], "languages": ["en"], "interfaces": [],
@@ -33,6 +33,51 @@ def clean_env() -> dict:
     return {k: v for k, v in os.environ.items() if k not in LEAKS}
 
 
+def read_config(root: Path, name: str):
+    """Config `name` ("profile", "project", "units") of the repository at `root`, whichever format init
+    wrote: its YAML file, else its JSON file (`config.load`, unvalidated: a test may read back a value it
+    broke on purpose)."""
+    return config.load(name, root, validate=False)
+
+
+def write_config(root: Path, name: str, value) -> Path:
+    """Write config `name` of the repository at `root` to the file in use (`config.path`), in that file's
+    format: YAML through `yamlconf.dumps`, JSON as `json.dumps`. A test never leaves both files (two
+    sources of truth, docs/proposals/configs-in-yaml.md §3.5). The file written."""
+    return write_config_file(config.path(name, root), value)
+
+
+def write_config_file(file: Path, value) -> Path:
+    """`value` written to the config file `file` in the format its suffix names (`.json`: JSON, else YAML
+    through `yamlconf.dumps`), for a test that has already chosen the file (`write_config` chooses it)."""
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(json.dumps(value) if file.suffix == ".json" else yamlconf.dumps(value))
+    return file
+
+
+def as_yaml(root: Path, name: str):
+    """Config `name` of the repository at `root` as its YAML file only, the same value, whichever format
+    init wrote: what `discipline config migrate` does. The value."""
+    return _as(root, name, 0)
+
+
+def as_json(root: Path, name: str):
+    """Config `name` of the repository at `root` as its older JSON file only, the same value, whichever
+    format init wrote: a repository from before configs in YAML (docs/proposals/configs-in-yaml.md §3.1).
+    The value."""
+    return _as(root, name, 1)
+
+
+def _as(root: Path, name: str, which: int):
+    """`as_yaml` (`which` 0) and `as_json` (1): every file of config `name` removed, then its value written
+    to the `which`-th of `config.names(name)`."""
+    value = config.load(name, root, validate=False)
+    for rel in config.names(name):
+        (root / rel).unlink(missing_ok=True)
+    write_config_file(root / config.names(name)[which], value)
+    return value
+
+
 class Repo:
     """A set-up repository on `main`, with one unit `core` (src/**) and the lenses the profile selects."""
 
@@ -43,13 +88,13 @@ class Repo:
         self.git("config", "user.name", "t")
         self.git("config", "commit.gpgsign", "false")
         init.install(self.root)
-        profile = json.loads((self.root / ".agents/profile.json").read_text())
+        profile = self.read_config("profile")
         profile.update(PROFILE)
-        self.write(".agents/profile.json", json.dumps(profile))
+        self.write_config("profile", profile)
         assert self.run("lenses", "apply").returncode == 0
-        units = json.loads((self.root / ".claude/review/units.json").read_text())
+        units = self.read_config("units")
         units.update({"roots": ["src/"], "units": [{"id": "core", "include": ["src/**"], "lenses": list(units["lenses"])}]})
-        self.write(".claude/review/units.json", json.dumps(units))
+        self.write_config("units", units)
         self.write("src/a.py", "a = 1\n")
         self.write("src/b.py", "b = 1\n")
         self.commit("set up")
@@ -64,6 +109,12 @@ class Repo:
         path = self.root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
+
+    def read_config(self, name: str):
+        return read_config(self.root, name)
+
+    def write_config(self, name: str, value) -> Path:
+        return write_config(self.root, name, value)
 
     def commit(self, msg: str) -> None:
         self.git("add", "-A")
@@ -91,6 +142,61 @@ class Repo:
 
     def close(self) -> None:
         shutil.rmtree(self.root, ignore_errors=True)
+
+
+class ConfigHelpersTest(unittest.TestCase):
+    """`read_config` and `write_config`, which every test that changes a config of an init'd repository goes
+    through: they work whichever format init wrote (docs/proposals/configs-in-yaml.md §3.1, §3.5; task
+    configs-in-yaml/07) and never leave a JSON file beside a YAML one (two sources of truth)."""
+
+    def setUp(self):
+        self.repo = Repo()
+
+    def tearDown(self):
+        self.repo.close()
+
+    def to_yaml(self, name: str) -> Path:
+        """Config `name` as its YAML file only, whichever format init wrote."""
+        as_yaml(self.repo.root, name)
+        return self.repo.root / config.names(name)[0]
+
+    def to_json(self, name: str) -> Path:
+        """Config `name` as its older JSON file only, whichever format init wrote."""
+        as_json(self.repo.root, name)
+        return self.repo.root / config.names(name)[1]
+
+    def test_they_read_and_rewrite_yaml_profile_and_units_leaving_no_json(self):
+        r = self.repo
+        for name, key, value in (("profile", "product", "Payroll"), ("units", "roots", ["src/", "lib/"])):
+            yaml_file = self.to_yaml(name)
+            data = r.read_config(name)
+            self.assertEqual(data, config.load(name, r.root))
+            data[key] = value
+            self.assertEqual(r.write_config(name, data), yaml_file)
+            self.assertEqual(yamlconf.loads(yaml_file.read_text()), data)
+            self.assertEqual(r.read_config(name), data)
+            self.assertFalse((r.root / config.names(name)[1]).exists(), f"{name}: a JSON file beside the YAML one")
+        # The CLI reads what the helpers wrote: no "two sources of truth", the units and lenses as written.
+        out = r.run("review", "status")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn("two sources of truth", out.stdout + out.stderr)
+        self.assertIn("core", out.stdout)
+
+    def test_they_keep_a_json_config_json(self):
+        r = self.repo
+        json_file = self.to_json("project")
+        project = r.read_config("project")
+        project["gate"] = "true"
+        self.assertEqual(r.write_config("project", project), json_file)
+        self.assertEqual(json.loads(json_file.read_text()), project)
+        self.assertFalse((r.root / ".claude/review/project.yaml").exists())
+
+    def test_a_missing_config_is_written_as_yaml(self):
+        r = self.repo
+        for rel in config.names("project"):
+            (r.root / rel).unlink(missing_ok=True)
+        self.assertEqual(write_config(r.root, "project", {"gate": "true"}), r.root / ".claude/review/project.yaml")
+        self.assertEqual(read_config(r.root, "project"), {"gate": "true"})
 
 
 class MergeTest(unittest.TestCase):
@@ -458,9 +564,9 @@ class AdoptionTest(unittest.TestCase):
 
     def test_decisions_kept_elsewhere_are_indexed_and_searched(self):
         self.repo.write("docs/adr/0001-use-postgres.md", "# Use Postgres\n\nWe chose Postgres for invoicing.\n")
-        profile = json.loads((self.repo.root / ".agents/profile.json").read_text())
+        profile = self.repo.read_config("profile")
         profile["decisionsElsewhere"] = ["docs/adr"]
-        self.repo.write(".agents/profile.json", json.dumps(profile))
+        self.repo.write_config("profile", profile)
         self.assertEqual(self.repo.run("decisions", "check").returncode, 1, "the index must mention the old folder")
         self.assertEqual(self.repo.run("decisions", "index").returncode, 0)
         index = (self.repo.root / "docs/DECISIONS.md").read_text()
@@ -469,7 +575,7 @@ class AdoptionTest(unittest.TestCase):
         hits = self.repo.run("decisions", "search", "postgres").stdout
         self.assertIn("docs/adr/0001-use-postgres.md", hits)
         profile["decisionsElsewhere"] = "docs/adr"
-        self.repo.write(".agents/profile.json", json.dumps(profile))
+        self.repo.write_config("profile", profile)
         self.assertIn("decisionsElsewhere", self.repo.run("check").stdout)
 
     def test_survey_finds_what_exists_and_init_overwrites_none_of_it(self):

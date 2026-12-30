@@ -9,7 +9,7 @@
 
 The profile records what kind of product this is: its kinds, its languages, the interfaces that
 separately built or released parts depend on, and how much performance matters. The rules in the
-plugin's lens registry (lenses.json, next to this module) turn that into lenses, so reviewers run only
+plugin's lens registry (lenses.yaml, next to this module) turn that into lenses, so reviewers run only
 where they can find something: no localisation review for a product in one language, no contract
 review without an interface. `overrides` adds or removes a lens by hand, with the reason written next
 to it; `overrides.rules` replaces a built-in lens's rule: {lens: {when, why}}, `when` in the rule
@@ -24,7 +24,10 @@ Editing a custom checklist does not re-queue earlier reviews; `discipline review
 
 Re-run `apply` whenever the profile changes (a second language, a public API, a mobile client).
 `apply` only edits the `lenses` map, the units' lens lists and their `context`; it never adds a lens
-to a unit, because only you know where a newly enabled lens applies.
+to a unit, because only you know where a newly enabled lens applies. A YAML file is edited in place:
+only those values' lines change, the rest (comments included) stays byte for byte, and where a value
+can't be edited so (a comment inside it) nothing is written and the line is named. An older JSON file
+is written as JSON, as before.
 """
 from __future__ import annotations
 
@@ -35,7 +38,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import ai_evals, config, frontmatter, plugin, review, spec_rules
+from . import ai_evals, config, frontmatter, plugin, review, spec_rules, yamlconf
 
 ROOT = review.ROOT
 
@@ -76,7 +79,8 @@ class ProfileError(ValueError):
     pass
 
 
-# The lens registry (lenses.json, shipped inside the package): the built-in lenses and the rules that turn
+# The lens registry (lenses.yaml, shipped inside the package, read with `yamlconf`; the plugin's own file, so
+# there is no JSON fallback): the built-in lenses and the rules that turn
 # them on, as data. A rule ("when") is one of:
 #   "always"
 #   {"nonEmpty": FIELD}                  a list field has an entry
@@ -89,7 +93,7 @@ class ProfileError(ValueError):
 # profile's values: {field} (a list joined with ", "), {field.count}, {field.about} (the value's
 # description) and {field&SET} (the list's entries in SET, sorted). Decision:
 # docs/decisions/2026-12-28-the-lens-rules-are-a-small-json-rule-language-in-a-registry.md.
-REGISTRY_FILE = Path(__file__).with_name("lenses.json")
+REGISTRY_FILE = Path(__file__).with_name("lenses.yaml")
 
 # The profile fields a rule may read: whether each holds a list, and its allowed values (None: any).
 FIELDS: dict[str, tuple[bool, object]] = {
@@ -220,7 +224,7 @@ def _fill(why: str, profile: dict, sets: dict) -> str:
 
 
 def parse_registry(data) -> Registry:
-    """The registry from its JSON value; ValueError naming the lens for anything malformed."""
+    """The registry from its loaded value (lenses.yaml); ValueError naming the lens for anything malformed."""
     if not isinstance(data, dict) or not isinstance(data.get("lenses"), list):
         raise ValueError("lens registry: give {sets, lenses: [...]}")
     sets = data.get("sets", {})
@@ -279,7 +283,7 @@ def dump_registry(registry: Registry) -> dict:
     return {"sets": registry.sets, "lenses": [lens(l) for l in registry.lenses]}
 
 
-REGISTRY = parse_registry(json.loads(REGISTRY_FILE.read_text(encoding="utf-8")))
+REGISTRY = parse_registry(yamlconf.loads(REGISTRY_FILE.read_text(encoding="utf-8"), "lenses.yaml"))
 
 # Every lens the plugin knows, with its checklist (an agent in the plugin's agents/ folder, also usable
 # by hand as `discipline:<name>`). The order is the column order of `discipline review status`.
@@ -524,16 +528,54 @@ def check(profile: dict, units: dict) -> list[str]:
     return problems
 
 
+def yaml_edits(units: dict, new: dict) -> list[tuple[tuple, object]]:
+    """The edits in place that turn the units `units` into `apply`'s `new` ones: the `lenses` list, and each
+    unit's `lenses` and `context` that changed. A unit's `context` left with no lens is set to `{}` (an edit
+    in place replaces a value, it doesn't delete a key), which means the same as none."""
+    edits: list[tuple[tuple, object]] = []
+    if units.get("lenses") != new["lenses"]:
+        edits.append((("lenses",), new["lenses"]))
+    for i, (old, u) in enumerate(zip(units["units"], new["units"])):
+        if old.get("lenses") != u["lenses"]:
+            edits.append((("units", i, "lenses"), u["lenses"]))
+        if "context" in old and old["context"] != u.get("context", {}):
+            edits.append((("units", i, "context"), u.get("context", {})))
+    return edits
+
+
 CONTEXT_FILE = ROOT / ".agents" / "review-context.md"
 
 
-def _write(path: Path, value: dict, what: str) -> None:
-    """Write a config the CLI changed as JSON. A YAML file isn't written here: rewriting it would drop the
-    person's comments and layout (edits that keep them are docs/proposals/configs-in-yaml.md §3.4), so it is
-    refused with the change to make by hand."""
-    if path.suffix != ".json":
-        raise ProfileError(f"{path.name} is YAML, which `discipline lenses` doesn't edit yet: {what} by hand")
+def _write_json(path: Path, value: dict) -> None:
+    """Write an older JSON config the CLI changed, as JSON (it is never migrated as a side effect: that is
+    the planned `discipline config migrate`'s, task configs-in-yaml/04)."""
     path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
+
+
+def _shown(path: Path) -> str:
+    """`path` as messages name it: repository-relative when it is in the repository."""
+    try:
+        return path.resolve().relative_to(ROOT.resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _edited(path: Path, edits: list[tuple[tuple, object]]) -> str | None:
+    """The text of the YAML file `path` with each (key path, value) of `edits` set in place
+    (`yamlconf.set`: every other byte kept), None when that changes nothing; ProfileError, with the file,
+    the line and what to change by hand, where a value can't be edited in place. Nothing is written."""
+    text = yamlconf.read_file(path)
+    new = text
+    try:
+        # Each edit on the file as it is first, so a refusal names the line the person has (an earlier
+        # edit can move the lines below it); then all of them, one after the other.
+        for key_path, value in edits:
+            yamlconf.set(text, key_path, value, _shown(path))
+        for key_path, value in edits:
+            new = yamlconf.set(new, key_path, value, _shown(path))
+    except yamlconf.YamlError as e:
+        raise ProfileError(f"nothing was written: {e}") from e
+    return None if new == text else new
 
 
 def _units(path: Path) -> dict:
@@ -561,19 +603,11 @@ def new_lens(name: str, why: str, checklist: str | None, second: bool, profile_p
     roots = [r + "**" if r.endswith("/") else r for r in (units or {}).get("roots", [])]
     exclude = units is not None and review.matches(checklist, roots) and not review.matches(
         checklist, units.get("globalExclude", []))
-    # Every write is decided before any is made: a YAML file to change refuses the whole command with
-    # nothing written, naming every change (a8), so that doing them by hand leaves nothing out.
-    yaml = [p for p in (profile_path, *([units_path] if exclude else [])) if p.suffix != ".json"]
-    if yaml:
-        steps = [f"add {name} to customLenses in {profile_path.name}: {json.dumps(entry)}",
-                 f"write its checklist {checklist} (the template is the plugin's "
-                 "skills/bootstrap/reference/lens-checklist.md)" if not (ROOT / checklist).exists() else "",
-                 f"add a `## {name}` section to .agents/review-context.md"
-                 if CONTEXT_FILE.exists() and f"\n## {name}\n" not in CONTEXT_FILE.read_text(encoding="utf-8") else "",
-                 f"add {checklist} to globalExclude in {units_path.name}" if exclude else ""]
-        raise ProfileError(f"{', '.join(p.name for p in yaml)} {'is' if len(yaml) == 1 else 'are'} YAML, which "
-                           "`discipline lenses` doesn't edit yet, so nothing was written; by hand: "
-                           + "; ".join(s for s in steps if s))
+    # Every write is decided before any is made: a YAML file that can't be edited in place refuses the
+    # whole command with nothing written.
+    excluded = [*units.get("globalExclude", []), checklist] if exclude else []
+    profile_text = None if profile_path.suffix == ".json" else _edited(profile_path, [(("customLenses", name), entry)])
+    units_text = None if not exclude or units_path.suffix == ".json" else _edited(units_path, [(("globalExclude",), excluded)])
     done = []
     path = ROOT / checklist
     if path.exists():
@@ -585,15 +619,20 @@ def new_lens(name: str, why: str, checklist: str | None, second: bool, profile_p
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         done.append(f"wrote {checklist} (fill in its ADAPT parts)")
-    _write(profile_path, candidate, f"add {name} to customLenses: {json.dumps(entry)}")
+    if profile_path.suffix == ".json":
+        _write_json(profile_path, candidate)
+    elif profile_text is not None:
+        yamlconf.write_file(profile_path, profile_text)
     done.append(f"added {name} to customLenses in {profile_path.name}")
     if CONTEXT_FILE.exists() and f"\n## {name}\n" not in CONTEXT_FILE.read_text(encoding="utf-8"):
         with CONTEXT_FILE.open("a", encoding="utf-8") as fh:
             fh.write(f"\n## {name}\n\n- <!-- ADAPT: this project's specifics for the {name} lens -->\n")
         done.append(f"added a ## {name} section to .agents/review-context.md")
     if exclude:
-        units["globalExclude"] = [*units.get("globalExclude", []), checklist]
-        _write(units_path, units, f"add {checklist} to globalExclude")
+        if units_path.suffix == ".json":
+            _write_json(units_path, {**units, "globalExclude": excluded})
+        elif units_text is not None:
+            yamlconf.write_file(units_path, units_text)
         done.append(f"added {checklist} to globalExclude in {units_path.name} (a checklist is not reviewed code)")
     return done
 
@@ -655,8 +694,12 @@ def _main(p: argparse.ArgumentParser, a: argparse.Namespace) -> int:
             print(problem)
         return 1 if problems else 0
     new, removed, unused = apply(profile, units)
-    if new != units or a.units.suffix == ".json":  # a YAML file that already agrees needs no edit
-        _write(a.units, new, f"set the lenses to {new['lenses']} and each unit's lenses to those of them it uses")
+    if a.units.suffix == ".json":
+        _write_json(a.units, new)
+    else:
+        text = _edited(a.units, yaml_edits(units, new))
+        if text is not None:
+            yamlconf.write_file(a.units, text)
     for lens, on, why in decisions:
         print(f"{'on ' if on else 'off'}  {lens:13} {why}")
     for uid, gone in removed.items():

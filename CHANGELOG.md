@@ -32,7 +32,7 @@ adapters are later phases, each a proposal of its own.
   role: steps, seconds, median and 90th percentile, failed, tokens, cost), and `discipline report` draws
   them in the cost section. Under Claude Code's workflow runtime a step has no time, tokens or cost: they
   are logged as unknown (`null`, `billing: "unknown"`), never estimated (docs/SPEC.md §6.1).
-- **The lens registry.** The built-in lenses' rules are data, `lenses.json` in the CLI's package, in a
+- **The lens registry.** The built-in lenses' rules are data, `lenses.yaml` in the CLI's package, in a
   small rule language over the profile (`"always"`, `nonEmpty`, `notEqual`, `intersects`, `countAbove`,
   `allOf`). The profile can give a custom lens a `when` rule (on only while it holds) and replace a
   built-in lens's rule with `overrides.rules` (`{lens: {when, why}}`). `discipline lenses show` explains
@@ -49,6 +49,12 @@ adapters are later phases, each a proposal of its own.
   keeps limiting rework only), `retro --json` gains `escapedDays` beside `reworkDays`, and
   `discipline report` draws it, naming the window. The working guide and the `.agents/WORKING.md`
   template ask for the trailer on a fix committed by hand (docs/SPEC.md §6.1).
+- **YAML templates and lens catalogue** (docs/proposals/configs-in-yaml.md §3.1, task configs-in-yaml/05).
+  `discipline init` copies `.agents/profile.yaml`, `.claude/review/project.yaml` and `units.yaml`, each
+  setting explained by a comment before its key, in place of the JSON templates; the version stamp is an
+  edit in place that keeps the comments. A config already there as JSON is kept as it is (neither
+  stamped nor converted), and init adds no YAML file beside it. The plugin's lens catalogue is
+  `lenses.yaml` (the same value as `lenses.json` had; it still travels inside the wheel).
 - **The guides.** The retro guide reads the escaped defects and the per-step figures; the README says
   which harness runs the loops and what is harness-neutral already.
 
@@ -62,8 +68,9 @@ adapters are later phases, each a proposal of its own.
   (the session plugin and the gate's pinned version alike) upgrades together.
 - **The lens registry.** Nothing to do: profiles are unchanged and select the same lenses, and
   `discipline lenses check` passes on an existing `units.json` as before. The `when` key of
-  `customLenses` and `overrides.rules` are optional. The profile template's comment describes them; merge
-  it into `.agents/profile.json` if you want the note (`/discipline:upgrade` compares changed templates).
+  `customLenses` and `overrides.rules` are optional, so a JSON profile needs nothing. The comments before
+  `customLenses` and `overrides` in the profile template (`agents-folder/profile.yaml`) describe them; a
+  YAML profile can take those comments by hand if you want the note (a JSON one can't hold comments).
 - **The `Fixes:` trailer.** New commits only: nothing rewrites history. An older commit counts as a fix
   only when its `Task:` trailer names a fix task (one building an answer that changed what was built).
   Merge the new lines of the `.agents/WORKING.md` template (the trailer on a fix committed by hand) into

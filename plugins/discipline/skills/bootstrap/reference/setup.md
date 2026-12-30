@@ -19,7 +19,7 @@ Read from /discipline:bootstrap when a step needs it.
 | localisation | `discipline:localisation-reviewer` | the product has a user interface and more than one language |
 
 `discipline lenses` applies these rules to `.agents/profile.json`; they are data, the plugin's lens
-registry (`lenses.json` in the CLI's package). The profile's `overrides` turn a lens on or off by hand,
+registry (`lenses.yaml` in the CLI's package). The profile's `overrides` turn a lens on or off by hand,
 with the reason written next to it (for example, localisation ahead of a launch in a second market, or
 no duplication lens for a generated SDK), and win over every rule. Where a built-in lens should follow
 another rule for good, `overrides.rules` replaces its rule: `{"performance": {"when": {"intersects":

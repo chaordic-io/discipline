@@ -262,7 +262,7 @@ class FallbackTest(unittest.TestCase):
         r = self.repo
         (r.root / ".claude/review/trees.jsonl").unlink()
         reviewed = self.ledger_at("core")
-        lens = json.loads((r.root / ".claude/review/units.json").read_text())["units"][1]["lenses"][0]
+        lens = r.read_config("units")["units"][1]["lenses"][0]
         r.ok("review", "requeue", "--lens", lens, "--unit", "core", "--reason", "checklist changed")
         r.write("src/a.py", "a = 2\n")
         r.commit("after the review")

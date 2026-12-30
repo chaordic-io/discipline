@@ -82,9 +82,9 @@ class BuildTest(unittest.TestCase):
 
     def set_affected_gate(self, command) -> None:
         r = self.repo
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["affectedGate"] = command
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         r.commit("an affected gate")
 
     def test_plan_carries_the_affected_gate_for_the_builders_prompt(self):
@@ -194,12 +194,12 @@ class BuildTest(unittest.TestCase):
         self.json("build", "integrate", "invoicing/01")
         self.assertIn("only built tasks are committed", r.run("build", "commit", "invoicing/01").stderr)
         r.ok("tasks", "built", "invoicing/01")
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["gate"] = "exit 1"
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         self.assertIn("nothing committed: the gate", r.run("build", "commit", "invoicing/01").stderr)
         project["gate"] = "true"
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         r.write("notes/inbox.md", "a person's notes\n")  # another tool's untracked file: not the task's
         r.write("docs/templates/weekly.md", "x\n")
         out = r.ok("build", "commit", "invoicing/01")
@@ -258,10 +258,10 @@ class BuildTest(unittest.TestCase):
         r.write("tests/billing/test_numbers.py", "def test(): pass\n")
         self.json("build", "integrate", "invoicing/01")
         r.ok("tasks", "built", "invoicing/01")
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["gate"] = ("mkdir -p src/billing/__snapshots__ && echo x > src/billing/__snapshots__/x.snap"
                            " && echo r > .claude/review/gate-report.txt")
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         r.ok("build", "commit", "invoicing/01")
         files = r.git("show", "--name-only", "--format=", "HEAD").split()
         self.assertIn("src/billing/numbers.py", files)
@@ -551,12 +551,12 @@ class BuildTest(unittest.TestCase):
         noted = r.run("build", "stamp", "--none", "nothing ran")
         self.assertEqual(noted.stdout.strip(), "Verified: gate, review")  # the records win
         self.assertIn("names them rather than the reason", noted.stderr)
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["gate"] = "exit 1"  # stamp never runs it: the line stays what the records show
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         self.assertEqual(r.ok("build", "stamp").strip(), "Verified: review")  # a different gate passed nothing
         project["gate"] = "true"
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         self.assertEqual(r.ok("build", "stamp").strip(), "Verified: gate, review")
         r.write("src/billing/numbers.py", "seq = 2\n")
         self.assertEqual(r.ok("build", "stamp").strip(), "Verified: none")
@@ -585,9 +585,9 @@ class BuildTest(unittest.TestCase):
 
     def set_smoke(self, value, commit: bool = True) -> None:
         r = self.repo
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["smoke"] = value
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         if commit:
             r.commit("a smoke command")
 
@@ -870,10 +870,10 @@ class BatchTest(unittest.TestCase):
         r.ok("tasks", "new", "Pages", "--proposal", "invoicing", "--owns", "src/pages/", "tests/pages/",
              "--depends-on", "invoicing/01")
         r.ok("tasks", "new", "Schema", "--proposal", "invoicing", "--owns", "src/schema/", "tests/schema/", "--alone")
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["affectedGate"] = "true {files}"
         project["build"] = {"batch": {"tasks": 3, "lines": 50}}
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         r.commit("tasks")
 
     def tearDown(self):
@@ -921,9 +921,9 @@ class BatchTest(unittest.TestCase):
         self.build("invoicing/01", "billing/numbers", 60)
         plan = self.json("build", "plan", "--batch", "invoicing/01")
         self.assertEqual((plan["selected"], plan["batch"]["close"]), ([], "it changed 61 lines, the limit is 50"))
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["affectedGate"] = ""  # without one, a batch is one task whatever build.batch says
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         plan = self.json("build", "plan", "--batch", "invoicing/01")
         self.assertEqual((plan["batch"]["limits"], plan["batch"]["close"]), ({"tasks": 1, "lines": 50}, "it holds 1 task, the limit"))
 
@@ -976,9 +976,9 @@ class BatchTest(unittest.TestCase):
         r = self.repo
         self.build("invoicing/01", "billing/numbers")
         self.build("invoicing/02", "pages/home", 1, "invoicing/01")
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["gate"] = "echo broken; exit 1"
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         failed = r.run("build", "commit", "invoicing/01", "invoicing/02")
         self.assertEqual(failed.returncode, 2)
         self.assertTrue(failed.stderr.startswith(build_module().GATE_FAILS), failed.stderr)  # the loop's repair starts on it
@@ -1011,20 +1011,20 @@ class BatchTest(unittest.TestCase):
 
     def break_gate(self) -> None:
         r = self.repo
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["gate"] = "echo broken; exit 1"
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
 
     def test_the_batch_repair_adds_the_units_it_changed_to_every_task_so_the_commit_waits_for_their_review(self):
         # Regression: the repair changed a unit no task of the batch had changed, and `commit --reviewed`
         # checked only the units the tasks recorded, so the repair's change went in unreviewed.
         r = self.repo
-        units = json.loads((r.root / ".claude/review/units.json").read_text())
+        units = r.read_config("units")
         lenses = units["units"][0]["lenses"]
         units["units"] = [{"id": "helpers", "include": ["src/billing/helpers/**"], "lenses": lenses},
                           {"id": "billing", "include": ["src/billing/**"], "exclude": ["src/billing/helpers/**"], "lenses": lenses},
                           {"id": "core", "include": ["src/**"], "exclude": ["src/billing/**"], "lenses": lenses}]
-        r.write(".claude/review/units.json", json.dumps(units))
+        r.write_config("units", units)
         r.commit("a unit for the helpers")
         self.build("invoicing/01", "billing/numbers")
         self.build("invoicing/02", "pages/home", 1, "invoicing/01")
@@ -1057,9 +1057,9 @@ class BatchTest(unittest.TestCase):
         r.ok("build", "reopen", "invoicing/01", "invoicing/02")
         self.assertEqual(r.meta("docs/tasks/invoicing/01-numbers.md")["batch"], ["invoicing/02"])
         self.assertEqual(r.meta("docs/tasks/invoicing/02-pages.md")["batch"], ["invoicing/01"])
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["gate"] = "true"
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         for tid in ("invoicing/01", "invoicing/02"):
             self.assertEqual(self.json("tasks", "built", tid, "--strict", "--affected", "--json")["status"], "built", tid)
         # The batch-mates' paths only: a file nobody in the batch owns is still refused.
@@ -1209,9 +1209,9 @@ class PushTest(unittest.TestCase):
 
     def commits(self, **values) -> None:
         r = self.repo
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["commits"] = {"by": "agent", "granularity": "task", "since": "", **values}
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         r.commit("commit policy")
 
     def change(self, text: str) -> None:
@@ -1324,9 +1324,9 @@ class HumanUnitTest(unittest.TestCase):
 
     def setUp(self):
         self.repo = r = TaskRepo()
-        units = json.loads((r.root / ".claude/review/units.json").read_text())
+        units = r.read_config("units")
         units["units"][0]["human"] = True  # billing
-        r.write(".claude/review/units.json", json.dumps(units))
+        r.write_config("units", units)
         r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/", "tests/billing/")
         r.ok("tasks", "new", "Pages", "--proposal", "invoicing", "--owns", "src/pages/", "tests/pages/")
         r.ok("tasks", "new", "Reports", "--proposal", "invoicing", "--owns", "src/reports/", "--depends-on", "invoicing/01")
@@ -1420,9 +1420,9 @@ class HumanUnitTest(unittest.TestCase):
         r.write("tests/pages/test_home.py", "def test(): pass\n")
         r.ok("tasks", "built", "invoicing/02", "--strict")
         # The commit's gate judges exactly what is committed: here it fails if the waiting task's work is in it.
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["gate"] = "test ! -e src/billing/numbers.py && grep -q 'total = 0' src/billing/invoice.py"
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         r.ok("build", "commit", "invoicing/02")
         committed = r.git("show", "--name-only", "--format=", "HEAD").split()
         self.assertIn("src/pages/home.py", committed)
@@ -1436,7 +1436,7 @@ class HumanUnitTest(unittest.TestCase):
         self.assertEqual(json.loads(r.ok("tasks", "list", "--json"))[0]["state"], "approval")
         # Approved, it is committed on its own (the gate as it was).
         project["gate"] = "true"
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         r.ok("build", "approve", "invoicing/01")
         r.ok("build", "commit", "invoicing/01")
         self.assertIn("src/billing/numbers.py", r.git("show", "--name-only", "--format=", "HEAD"))
@@ -1449,9 +1449,9 @@ class HumanUnitTest(unittest.TestCase):
         r.write("src/pages/home.py", "home = 1\n")
         r.write("tests/pages/test_home.py", "def test(): pass\n")
         r.ok("tasks", "built", "invoicing/02", "--strict")
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["gate"] = "kill -9 $PPID"  # the commit dies while the waiting task's work is set aside
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         self.assertNotEqual(r.run("build", "commit", "invoicing/02").returncode, 0)
         self.assertFalse((r.root / "src/billing/numbers.py").exists())
         self.assertTrue((r.root / ".claude/build/aside.json").exists())
@@ -1468,9 +1468,9 @@ class HumanUnitTest(unittest.TestCase):
         r.write("src/pages/home.py", "home = 1\n")
         r.write("tests/pages/test_home.py", "def test(): pass\n")
         r.ok("tasks", "built", "invoicing/02", "--strict")
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["gate"] = "kill -9 $PPID"
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         self.assertNotEqual(r.run("build", "commit", "invoicing/02").returncode, 0)
         r.write("src/billing/numbers.py", "seq = 'mine'\n")  # a person rewrites a file that was set aside
         out = r.run("build", "cleanup")
@@ -1559,9 +1559,9 @@ class HumanUnitTest(unittest.TestCase):
         """The checks come from before the change (§3.8, step 10): a task can't take the mark off its unit."""
         r = self.repo
         r.ok("tasks", "start", "invoicing/01")
-        units = json.loads((r.root / ".claude/review/units.json").read_text())
+        units = r.read_config("units")
         del units["units"][0]["human"]
-        r.write(".claude/review/units.json", json.dumps(units))
+        r.write_config("units", units)
         r.write("src/billing/numbers.py", "seq = 1\n")
         r.ok("tasks", "built", "invoicing/01", "--no-tests", "fixture code")
         self.assertEqual(json.loads(r.ok("tasks", "list", "--json"))[0]["approval"], ["billing"])

@@ -1,12 +1,15 @@
 """yamlconf: the YAML subset of the config files (docs/SPEC.md §5, docs/proposals/configs-in-yaml.md
 §3.2, §3.4). Golden cases from the yaml-test-suite and the YAML spec's examples, one test per refused
-construct, the core-schema typing table, the lines of values, text blocks and a seeded round trip."""
+construct, the core-schema typing table, the lines of values, text blocks, a seeded round trip, and the
+edits in place (`set`, §3.4 "A file a person has edited"): exactly the value's lines change."""
 from __future__ import annotations
 
+import difflib
 import json
 import math
 import random
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -549,6 +552,319 @@ class RoundTrip(unittest.TestCase):
             dumps({"a": (1, 2)})
         with self.assertRaises(TypeError):
             dumps({"a": {1, 2}})
+
+
+# --- edits in place (`set`) ------------------------------------------------------------------------------
+
+DOC = """\
+# The project's settings.
+gate: make check   # the full gate
+quoted: 'it''s'
+flow: [a, 'b c']  # on one line
+
+block:
+  - x  # first
+  - y
+nested:
+  inner: 1
+  # about deep
+  deep:
+    k: v
+units:
+  - id: core  # the core
+    lenses: [security, tests]
+    include: [src/**]
+  - id: docs
+    lenses:
+      - behaviour
+note: |
+  kept as
+  written
+empty:
+last: end"""  # no final newline
+
+
+def changed(old: str, new: str) -> list[tuple[int, int, list[str]]]:
+    """The edits from `old` to `new` by line, as a line diff gives them: (first old line, 1-based, the
+    number of old lines replaced, the new lines), for every part that differs."""
+    a, b = old.split("\n"), new.split("\n")
+    return [(i1 + 1, i2 - i1, b[j1:j2]) for tag, i1, i2, j1, j2 in
+            difflib.SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes() if tag != "equal"]
+
+
+def spliced(old: str, at: int, replaced: int, lines: list[str]) -> str:
+    """`old` with its `replaced` lines from line `at` (1-based) replaced by `lines`, every other byte kept."""
+    a = old.split("\n")
+    return "\n".join(a[:at - 1] + lines + a[at - 1 + replaced:])
+
+
+class SetEdits(unittest.TestCase):
+    """Each value form, by a line diff: only the value's own lines change, every other byte stays."""
+
+    def edit(self, path, value, at: int, replaced: int, lines: list[str], text: str = DOC):
+        new = yamlconf.set(text, path, value)
+        self.assertEqual(new, spliced(text, at, replaced, lines), "exactly these lines change")
+        for i1, count, _ in changed(text, new):  # and the line diff agrees: nothing outside them
+            self.assertTrue(at <= i1 and i1 + count <= at + max(replaced, 1), changed(text, new))
+        expected = loads(text)
+        node = expected
+        for k in path[:-1]:
+            if isinstance(node, dict) and node.get(k) is None:  # missing, or no value: it becomes a mapping
+                node[k] = {}
+            node = node[k]
+        node[path[-1]] = value
+        self.assertEqual(loads(new), expected)
+        return new
+
+    def test_a_plain_scalar_keeps_the_comment_on_its_line(self):
+        self.edit(("gate",), "make test", 2, 1, ["gate: make test   # the full gate"])
+
+    def test_a_quoted_scalar(self):
+        self.edit(("quoted",), "plain", 3, 1, ["quoted: plain"])
+        self.edit(("quoted",), "yes: no", 3, 1, ["quoted: 'yes: no'"])
+
+    def test_a_flow_list_stays_a_flow_list(self):
+        self.edit(("flow",), ["a", "true"], 4, 1, ["flow: [a, 'true']  # on one line"])
+        self.edit(("flow",), [], 4, 1, ["flow: []  # on one line"])
+
+    def test_a_block_list_stays_a_block_list(self):
+        # The comment on an item is inside the value: set refuses it (SetRefusals); without it, block style.
+        text = DOC.replace("  - x  # first", "  - x")
+        self.edit(("block",), ["x", "z", "w"], 6, 3, ["block:", "  - x", "  - z", "  - w"], text)
+        self.edit(("units", 1, "lenses"), ["behaviour", "tests"], 19, 2,
+                  ["    lenses:", "      - behaviour", "      - tests"])
+        self.edit(("block",), [], 6, 3, ["block: []"], text)
+
+    def test_a_block_mapping(self):
+        self.edit(("nested", "deep"), {"k": "w", "j": [1]}, 12, 2, ["  deep:", "    k: w", "    j: [1]"])
+        self.edit(("nested", "deep", "k"), None, 13, 1, ["    k: null"])
+
+    def test_a_nested_mapping_in_a_list_item(self):
+        self.edit(("units", 0, "lenses"), ["security"], 16, 1, ["    lenses: [security]"])
+        self.edit(("units", 0, "id"), "main", 15, 1, ["  - id: main  # the core"])
+        self.edit(("units", 1), {"id": "d", "lenses": []}, 18, 3, ["  - id: d", "    lenses: []"])
+
+    def test_a_text_block(self):
+        self.edit(("note",), "one line", 21, 3, ["note: one line"])
+        self.edit(("note",), "new\n  text\n", 21, 3, ["note: |", "  new", "    text"])
+        self.edit(("gate",), "two\nlines\n", 2, 1, ["gate: |   # the full gate", "  two", "  lines"])
+
+    def test_an_empty_value(self):
+        self.edit(("empty",), "now", 24, 1, ["empty: now"])
+        self.edit(("empty",), {"a": 1}, 24, 1, ["empty:", "  a: 1"])
+
+    def test_a_missing_key_goes_at_the_end_of_its_mapping(self):
+        self.edit(("added",), [1, 2], 26, 0, ["added: [1, 2]"])
+        self.edit(("nested", "added"), "x", 14, 0, ["  added: x"])
+        self.edit(("units", 0, "context"), {"tests": ["docs/**"]}, 18, 0,
+                  ["    context:", "      tests: [docs/**]"])
+        self.edit(("units", 1, "human"), True, 21, 0, ["    human: true"])
+        self.edit(("weird key",), "v", 26, 0, ["'weird key': v"])
+
+    def test_a_missing_parent_is_created(self):
+        self.edit(("custom", "gdpr", "why"), "EU data", 26, 0, ["custom:", "  gdpr:", "    why: EU data"])
+        self.edit(("nested", "more", "x"), 1, 14, 0, ["  more:", "    x: 1"])
+        self.edit(("empty", "x"), 1, 24, 1, ["empty:", "  x: 1"])
+        text = "a: {}  # none yet\nb: 1\n"
+        self.assertEqual(yamlconf.set(text, ("a", "k"), "v"), "a:  # none yet\n  k: v\nb: 1\n")
+
+    def test_a_document_that_is_an_empty_mapping_gets_its_first_key(self):
+        # Regression (review records#1): a root `{}`, what dumps({}) writes, was refused as "a mapping, not
+        # a mapping".
+        self.assertEqual(yamlconf.dumps({}), "{}\n")
+        lens = {"why": "EU data"}
+        self.assertEqual(yamlconf.set("{}\n", ("customLenses",), {"gdpr": lens}),
+                         "customLenses:\n  gdpr:\n    why: EU data\n")
+        self.assertEqual(yamlconf.set("# c\n{}  # none\n", ("customLenses", "gdpr"), lens),
+                         "# c\ncustomLenses:  # none\n  gdpr:\n    why: EU data\n")
+        self.assertEqual(yamlconf.set("{}\r\n# end\r\n", ("a",), 1), "a: 1\r\n# end\r\n")
+        self.assertEqual(yamlconf.set("{}", ("a",), 1), "a: 1")
+        self.assertEqual(yamlconf.set("{}\n", ("a",), {}), "a: {}\n")
+        self.assertEqual(yamlconf.loads(yamlconf.set("{}\n", ("a", "b"), [1, 2])), {"a": {"b": [1, 2]}})
+
+    def test_the_final_newline_or_its_absence_is_kept(self):
+        self.assertFalse(yamlconf.set(DOC, ("last",), "x").endswith("\n"))
+        self.assertFalse(yamlconf.set(DOC, ("added",), "x").endswith("\n"))
+        self.assertEqual(yamlconf.set("a: 1\n", ("a",), 2), "a: 2\n")
+        self.assertEqual(yamlconf.set("a: 1\n", ("b",), 2), "a: 1\nb: 2\n")
+
+    def test_line_endings_a_byte_order_mark_and_a_document_marker_are_kept(self):
+        self.assertEqual(yamlconf.set("a: 1\r\n# c\r\nb: 2\r\n", ("a",), 3), "a: 3\r\n# c\r\nb: 2\r\n")
+        self.assertEqual(yamlconf.set("\ufeffa: 1\n", ("a",), 3), "\ufeffa: 3\n")
+        self.assertEqual(yamlconf.set("--- # doc\na: 1\n", ("a",), 3), "--- # doc\na: 3\n")
+
+    def test_an_empty_document_gets_its_first_key(self):
+        self.assertEqual(yamlconf.set("", ("a",), 1), "a: 1\n")
+        self.assertEqual(yamlconf.set("# only a comment\n", ("a", "b"), 1), "# only a comment\na:\n  b: 1\n")
+
+    def test_the_same_value_changes_nothing(self):
+        text = "a: 'x'  # quoted\nl:\n  # a comment inside\n  - 1\n"
+        self.assertIs(yamlconf.set(text, ("a",), "x"), text)
+        self.assertIs(yamlconf.set(text, ("l",), [1]), text, "not refused: nothing to write")
+
+    def test_other_values_keep_their_quoting(self):
+        text = "a: 'x'\nb: \"y\"\nc: z\n"
+        self.assertEqual(yamlconf.set(text, ("c",), "w"), "a: 'x'\nb: \"y\"\nc: w\n")
+
+
+class SetRefusals(unittest.TestCase):
+    """The forms `set` doesn't rewrite: YamlError naming the line and what to do by hand."""
+
+    def refused(self, text: str, path, value, line: int, what: str):
+        with self.assertRaises(YamlError) as e:
+            yamlconf.set(text, path, value, "units.yaml")
+        self.assertEqual(e.exception.line, line, str(e.exception))
+        self.assertIn(f"units.yaml:{line}: ", str(e.exception))
+        self.assertIn(what, str(e.exception))
+
+    def test_a_comment_inside_the_value(self):
+        self.refused(DOC, ("block",), ["z"], 7, "a comment inside the value of `block` (lines 6-8)")
+        self.refused(DOC, ("nested",), {}, 11, "move the comment above the key, or make the change by hand")
+        self.refused(DOC, ("units",), [], 15, "a comment inside the value of `units`")
+
+    def test_a_text_block_with_a_comment_inside(self):
+        text = "note: |\n  text\n  # not a comment\nnext: 1\n"
+        self.refused(text, ("note",), "x", 3, "a text-block line starting with `#`")
+
+    def test_a_flow_list_over_several_lines(self):
+        self.refused("lenses: [a,\n  b]\n", ("lenses",), ["c"], 1, "a flow list not closed on its line")
+
+    def test_paths_that_are_not_there(self):
+        self.refused(DOC, ("block", 5), "z", 7, "has no item 5; `set` replaces items, it doesn't add them")
+        self.refused(DOC, ("gate", "x"), 1, 2, "`gate` is a string, not a mapping")
+        self.refused(DOC, ("units", "x"), 1, 15, "the list `units` has no item 'x'")
+        self.refused(DOC, ("nested", 0), 1, 10, "`nested` is a mapping: its keys are strings")  # line 10: its first key
+        self.refused("- a\n", ("k",), 1, 1, "the list `the document` has no item 'k'")
+        self.refused("a: 1\n", (), {}, 1, "not the whole document")
+
+    def test_mixed_line_endings(self):
+        self.refused("a: 1\r\nb: 2\n", ("a",), 3, 1, "mixed line endings")
+
+    def test_an_edit_that_would_mean_something_else_is_refused(self):
+        # A bug in the rendering must never reach the file: the result is read back and compared.
+        real = yamlconf._render
+        try:
+            yamlconf._render = lambda *a: [*real(*a), "extra: 1"]
+            self.refused("a: 1\nb: 2\n", ("a",), 3, 1, "would change more than that value")
+            yamlconf._render = lambda *a: [*real(*a), "  - bad"]
+            self.refused("a: 1\nb: 2\n", ("a",), 3, 1, "would not read back")
+        finally:
+            yamlconf._render = real
+
+
+def _commented(rng: random.Random, value) -> str:
+    """`value` written with comments: before random keys and items, after random key lines, and blank lines
+    before random keys."""
+    paths: list = []
+
+    def walk(v, p):
+        if isinstance(v, dict):
+            for k, x in v.items():
+                paths.append(p + (k,))
+                walk(x, p + (k,))
+        elif isinstance(v, list):
+            for n, x in enumerate(v):
+                paths.append(p + (n,))
+                walk(x, p + (n,))
+    walk(value, ())
+    comments = {p: f"about {n}" for n, p in enumerate(paths) if rng.random() < 0.3}
+    text = dumps(value, comments)
+    parser = yamlconf._Parser(text, "<doc>")
+    parser.document()
+    keyed = {li for li, _, _ in parser.keys.values()}
+    out = []
+    for n, line in enumerate(text.rstrip("\n").split("\n")):
+        if n in keyed and rng.random() < 0.15:
+            out.append("")
+        out.append(line + ("  # trailing" if n in keyed and n not in parser.comments and rng.random() < 0.3 else ""))
+    return "\n".join(out) + ("\n" if rng.random() < 0.8 else "")
+
+
+class SetProperty(unittest.TestCase):
+    def test_generated_documents_change_only_at_the_path(self):
+        rng = random.Random(20261230)
+        done = refused = 0
+        for n in range(500):
+            value = {_key(rng): _value(rng, 1) for _ in range(rng.randint(1, 5))}
+            text = _commented(rng, value)
+            if not _same_json(loads(text), value):
+                continue  # a trailing comment or a blank line that changed a text block: not this test's case
+            parser = yamlconf._Parser(text, "<doc>")
+            parser.document()
+            paths = [p for p in parser.keys]
+            path = rng.choice(paths)
+            if rng.random() < 0.3:  # a key the mapping doesn't have yet
+                parent = path[:-1]
+                node = value
+                for k in parent:
+                    node = node[k]
+                if isinstance(node, dict):
+                    path = parent + ("new-key",)
+            new_value = _value(rng, 2)
+            with self.subTest(n=n, text=text, path=path, value=new_value):
+                try:
+                    new = yamlconf.set(text, path, new_value)
+                except YamlError as e:
+                    self.assertRegex(str(e), "a comment inside the value|a text-block line starting with `#`")
+                    refused += 1
+                    continue
+                expected = json.loads(json.dumps(value))
+                node = expected
+                for k in path[:-1]:
+                    node = node[k]
+                node[path[-1]] = new_value
+                self.assertTrue(_same_json(loads(new), expected))
+                old, now = text.split("\n"), new.split("\n")
+                if path in parser.keys:  # the value's lines, from its key's line to its last line
+                    first, after = parser.keys[path][0], parser.ends[path] + 1
+                else:  # an insertion after the mapping's last line
+                    first = after = parser.ends[path[:-1]] + 1
+                self.assertEqual(now[:first], old[:first], "the lines before the value are untouched")
+                self.assertEqual(now[len(now) - (len(old) - after):], old[after:],
+                                 "the lines after the value are untouched")
+                self.assertEqual(new.endswith("\n"), text.endswith("\n"))
+                done += 1
+        self.assertGreater(done, 300, (done, refused))
+        self.assertGreater(refused, 10, "the refusals are exercised too")
+
+
+def _same_json(a, b) -> bool:
+    return json.dumps(a) == json.dumps(b)
+
+
+class SetInFile(unittest.TestCase):
+    """`set_in_file` and its read/write pair: the one place a config file's line endings are kept (review
+    review-loop#2), for lenses.py and init.py alike."""
+
+    def test_a_crlf_file_is_edited_byte_for_byte(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "profile.yaml"
+            f.write_bytes(b"# keep\r\ndiscipline: 0.1\r\nname: x  # mine\r\n")
+            self.assertTrue(yamlconf.set_in_file(f, ("discipline",), "0.2", "profile.yaml"))
+            self.assertEqual(f.read_bytes(), b"# keep\r\ndiscipline: '0.2'\r\nname: x  # mine\r\n")
+            self.assertEqual(yamlconf.read_file(f), "# keep\r\ndiscipline: '0.2'\r\nname: x  # mine\r\n")
+
+    def test_the_same_value_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "a.yaml"
+            f.write_bytes(b"a: 1\n")
+            before = f.stat().st_mtime_ns
+            self.assertFalse(yamlconf.set_in_file(f, ("a",), 1))
+            self.assertEqual((f.read_bytes(), f.stat().st_mtime_ns), (b"a: 1\n", before))
+
+    def test_a_refusal_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "a.yaml"
+            f.write_bytes(b"a: 1\n")
+            with self.assertRaises(YamlError):
+                yamlconf.set_in_file(f, ("a", "b"), 2)
+            self.assertEqual(f.read_bytes(), b"a: 1\n")
+
+    def test_write_file_keeps_the_text_as_it_is(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "a.yaml"
+            yamlconf.write_file(f, "a: 1\r\nb: 2\n")
+            self.assertEqual(f.read_bytes(), b"a: 1\r\nb: 2\n")
 
 
 if __name__ == "__main__":

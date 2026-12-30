@@ -1,13 +1,19 @@
 ---
 title: 'Bootstrap templates as YAML with per-key comments; the plugin''s lens catalogue as YAML'
 proposal: docs/proposals/configs-in-yaml.md
-status: ready                # draft | ready | building | built | blocked | dropped
-owns: [plugins/discipline/skills/bootstrap/templates/agents-folder/profile.json, plugins/discipline/skills/bootstrap/templates/agents-folder/profile.yaml, plugins/discipline/skills/bootstrap/templates/claude/review/, plugins/discipline/src/discipline/lenses.json, plugins/discipline/src/discipline/lenses.yaml, plugins/discipline/src/discipline/lenses.py, plugins/discipline/src/discipline/init.py, plugins/discipline/src/discipline/check.py, plugins/discipline/tests/test_lenses.py, plugins/discipline/tests/test_plugin.py, plugins/discipline/tests/test_check.py, README.md, CHANGELOG.md, plugins/discipline/README.md, plugins/discipline/skills/bootstrap/reference/setup.md] # the paths this task changes; nobody else edits them meanwhile
-depends-on: [configs-in-yaml/03] # task ids (<proposal>/<NN>) that must be done first
+status: built                # draft | ready | building | built | blocked | dropped
+owns: [plugins/discipline/skills/bootstrap/templates/agents-folder/profile.json, plugins/discipline/skills/bootstrap/templates/agents-folder/profile.yaml, plugins/discipline/skills/bootstrap/templates/claude/review/, plugins/discipline/src/discipline/lenses.json, plugins/discipline/src/discipline/lenses.yaml, plugins/discipline/src/discipline/lenses.py, plugins/discipline/src/discipline/init.py, plugins/discipline/src/discipline/check.py, plugins/discipline/tests/test_lenses.py, plugins/discipline/tests/test_plugin.py, plugins/discipline/tests/test_check.py, plugins/discipline/tests/test_checks_from_base.py, plugins/discipline/tests/test_tasks.py, plugins/discipline/tests/test_team.py, plugins/discipline/tests/test_signals.py, plugins/discipline/tests/test_config.py, plugins/discipline/skills/bootstrap/templates/agents-folder/README.md, README.md, CHANGELOG.md, plugins/discipline/README.md, plugins/discipline/skills/bootstrap/reference/setup.md, .claude/review/units.json] # the paths this task changes; nobody else edits them meanwhile
+depends-on: [configs-in-yaml/03, configs-in-yaml/07] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [5, 6.7]               # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_plugin.py, plugins/discipline/tests/test_lenses.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-30T18:09:54.227Z'
+base: 56ad1b49a63c97d3c785d94b643d863fec426ddb
+built: '2026-12-30T19:37:22.189Z'
+built-tree: 50bbbc423103c3df4525bb2ebd637b37169517de
+units: [cli, feedback, gate, method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief

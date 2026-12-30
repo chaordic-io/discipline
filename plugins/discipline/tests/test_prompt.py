@@ -87,10 +87,9 @@ class PromptRepo(TaskRepo):
         self.commit("tasks")
 
     def settings(self, **changes) -> None:
-        path = self.root / ".claude/review/project.json"
-        project = json.loads(path.read_text())
+        project = self.read_config("project")
         project.update(changes)
-        path.write_text(json.dumps(project))
+        self.write_config("project", project)
 
     def prompt(self, *args: str) -> str:
         return self.ok("prompt", *args)

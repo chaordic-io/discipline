@@ -23,7 +23,7 @@ Read in this order:
 6. [`ENVIRONMENT.md`](ENVIRONMENT.md): the machine, containers, tool versions, gotchas.
 7. [`HISTORY.md`](HISTORY.md): what was built in what order, with pointers to decisions. Read the
    last three entries; the older ones are reference.
-8. [`profile.json`](profile.json): what kind of product this is; it decides which review lenses run
+8. [`profile.yaml`](profile.yaml): what kind of product this is; it decides which review lenses run
    (`discipline lenses show`).
 
 `overlays/` (if there is one) holds this project's own text added to a review lens's checklist, the

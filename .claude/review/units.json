@@ -35,7 +35,7 @@
         "plugins/discipline/agents/**",
         "plugins/discipline/hooks/readonly_guard.py",
         "plugins/discipline/src/discipline/lenses.py",
-        "plugins/discipline/src/discipline/lenses.json",
+        "plugins/discipline/src/discipline/lenses.yaml",
         "plugins/discipline/src/discipline/prompt.py",
         "plugins/discipline/src/discipline/review.py",
         "plugins/discipline/tests/parse_workflow.js",

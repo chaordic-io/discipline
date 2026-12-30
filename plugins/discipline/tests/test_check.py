@@ -77,6 +77,20 @@ class CheckTest(unittest.TestCase):
         self.assertIn("src/b/y.txt belongs to several units", problems)
         self.assertIn("no unit covers (add them to a unit): src/c/z.txt", problems)
 
+    def test_the_yaml_template_profile_is_still_the_template(self):
+        # docs/proposals/configs-in-yaml.md §3.1 (configs-in-yaml/05): init copies profile.yaml; its <PROJECT>
+        # placeholders and empty kinds are "still the template", as the JSON template's were, before and
+        # after init stamps the version into it; its empty `discipline:` asks for no upgrade.
+        self.repo.write("src/x.txt", "x")
+        self.repo.units([{"id": "all", "include": ["src/**"], "lenses": ["tests"]}])
+        template = (PLUGIN / "skills/bootstrap/templates/agents-folder/profile.yaml").read_text()
+        for text in (template, template.replace("discipline: ''", f"discipline: '{__version__}'")):
+            self.repo.write(".agents/profile.yaml", text)
+            out = self.repo.check()
+            self.assertEqual((out["rc"], out["problems"]), (0, []), text)
+            self.assertEqual([w for w in out["warnings"] if w.startswith("profile: ")],
+                             ["profile: .agents/profile.yaml is still the template: fill it in, then `discipline lenses apply`"])
+
     def test_profile_template_is_a_warning_and_a_filled_profile_must_match_the_units(self):
         self.repo.write("src/x.txt", "x")
         self.repo.units([{"id": "all", "include": ["src/**"], "lenses": ["tests"]}])
@@ -272,6 +286,10 @@ class CommitsWarningTest(unittest.TestCase):
         self.assertTrue(many.endswith("c9 …"))
         self.assertNotIn("extra", many)
 
+# The project settings `discipline init` writes, which the messages name (YAML since configs-in-yaml/05,
+# docs/proposals/configs-in-yaml.md §3.1).
+PROJECT = ".claude/review/project.yaml"
+
 
 class UntracedCommitsTest(unittest.TestCase):
     """The gate warns, never fails, about commits since `commits.since` that name no task or proposal."""
@@ -287,10 +305,9 @@ class UntracedCommitsTest(unittest.TestCase):
         return json.loads(self.repo.run("check", "--json").stdout)
 
     def since(self, date: str) -> None:
-        path = self.repo.root / ".claude/review/project.json"
-        project = json.loads(path.read_text())
+        project = self.repo.read_config("project")
         project["commits"] = {"by": "agent", "granularity": "task", "since": date}
-        path.write_text(json.dumps(project))
+        self.repo.write_config("project", project)
 
     def test_only_commits_after_the_date_without_trailers_are_named(self):
         r = self.repo
@@ -384,10 +401,9 @@ class UntracedCommitsTest(unittest.TestCase):
                         "- **The user commits.** a lesson's bold text, outside the Git section\n")
 
     def commits(self, **values) -> None:
-        path = self.repo.root / ".claude/review/project.json"
-        project = json.loads(path.read_text())
+        project = self.repo.read_config("project")
         project["commits"] = values
-        path.write_text(json.dumps(project))
+        self.repo.write_config("project", project)
 
     def policy_problems(self) -> list:
         return [p for p in self.check()["problems"] if p.startswith("commits")]
@@ -413,7 +429,7 @@ class UntracedCommitsTest(unittest.TestCase):
         self.policy("Agents commit and push")
         self.commits(by="agent")
         [problem] = self.policy_problems()
-        self.assertIn('`commits.push` in .claude/review/project.json should be "agent", but it is "user" (absent means user)', problem)
+        self.assertIn(f'`commits.push` in {PROJECT} should be "agent", but it is "user" (absent means user)', problem)
 
     def test_nothing_to_compare_means_no_problem(self):
         r = self.repo
@@ -426,10 +442,9 @@ class UntracedCommitsTest(unittest.TestCase):
         (r.root / ".agents/WORKING.md").unlink()
         self.assertEqual(self.policy_problems(), [])
         self.policy("Agents commit and push")  # a policy, but no `commits` setting: the tools read none
-        path = r.root / ".claude/review/project.json"
-        project = json.loads(path.read_text())
+        project = r.read_config("project")
         project.pop("commits", None)
-        path.write_text(json.dumps(project))
+        r.write_config("project", project)
         self.assertEqual(self.policy_problems(), [])
 
     def test_an_unreadable_working_md_states_no_policy(self):
@@ -447,10 +462,9 @@ class UntracedCommitsTest(unittest.TestCase):
         """Without `commits` the tools read user and user: a stated policy that lets agents commit is a
         warning, not a problem, so repositories set up before `commits` existed keep passing (assumed
         2026-12-14, not confirmed; docs/assumptions/gate-speed.md, review finding gate#1)."""
-        path = self.repo.root / ".claude/review/project.json"
-        project = json.loads(path.read_text())
+        project = self.repo.read_config("project")
         project.pop("commits", None)
-        path.write_text(json.dumps(project))
+        self.repo.write_config("project", project)
         for name, warned in (("Agents commit and push", True), ("Agents commit as the user; the user pushes.", True),
                              ("The user commits.", False)):
             self.policy(name)
@@ -460,19 +474,21 @@ class UntracedCommitsTest(unittest.TestCase):
             self.assertEqual(len(warns), int(warned), (name, warns))
             if warned:
                 said = name.split(";")[0].rstrip(".")
-                self.assertIn(f'says "{said}", but .claude/review/project.json has no `commits` setting', warns[0])
+                self.assertIn(f'says "{said}", but {PROJECT} has no `commits` setting', warns[0])
                 self.assertIn("the build loop never commits", warns[0])
         self.commits(by="agent", push="agent")  # once set, the comparison is a problem again, never a warning
         self.policy("Agents commit and push")
         self.assertFalse([w for w in self.check()["warnings"] if w.startswith("commits")])
 
     def test_commit_settings_must_be_one_of_their_values(self):
-        for values, why in [({"by": "agents"}, '`commits.by` in .claude/review/project.json must be "user" or "agent", not "agents"'),
-                            ({"push": True}, '`commits.push` in .claude/review/project.json must be "user" or "agent", not true'),
-                            ({"pushDefault": "yes"}, '`commits.pushDefault` in .claude/review/project.json must be true or false, not "yes"')]:
+        # A YAML file's message adds the line and what to write (config.py, docs/proposals/configs-in-yaml.md §3.3).
+        for values, key, why in [({"by": "agents"}, "by", 'must be "user" or "agent", not "agents"'),
+                                 ({"push": True}, "push", 'must be "user" or "agent", not true'),
+                                 ({"pushDefault": "yes"}, "pushDefault", 'must be true or false, not "yes"')]:
             self.commits(**values)
             out = self.check()
-            self.assertIn(f"commits: {why}", out["problems"])
+            self.assertTrue([p for p in out["problems"] if p.startswith(f"commits: `commits.{key}` in {PROJECT}:")
+                             and f" {why}" in p], out["problems"])
         self.commits(by="user", push="user", pushDefault=False)
         self.assertEqual(self.policy_problems(), [])
 
@@ -504,6 +520,15 @@ class UntracedCommitsTest(unittest.TestCase):
 
     def test_an_unreadable_project_file_is_a_problem_not_a_crash(self):
         r = self.repo
+        path = r.root / PROJECT
+        for broken in ('{"gate": "true",}', "[]", "gate: [make"):
+            path.write_text(broken)
+            out = r.run("check", "--json")
+            self.assertNotIn("Traceback", out.stderr)
+            problems = json.loads(out.stdout)["problems"]
+            self.assertTrue(any(PROJECT in p for p in problems), problems)
+        # The older JSON file, as a project set up before 0.9.0 has it.
+        path.unlink()
         path = r.root / ".claude/review/project.json"
         for broken in ('{"gate": "true",}', "[]"):
             path.write_text(broken)

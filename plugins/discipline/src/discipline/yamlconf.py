@@ -46,6 +46,7 @@ dicts with string keys, lists, strings, ints, bools and None.
 """
 from __future__ import annotations
 
+import builtins
 import math
 import re
 
@@ -128,6 +129,14 @@ class _Parser:
         if text.endswith("\n"):
             self.raw.pop()
         self.lines: dict[Path, int] = {}
+        # For `set`: where each key (or list item's `-`) is, (line index, its column, the column after its
+        # `:` or `-`); the last content line of each value; the lines holding a comment (line index: the
+        # column of its `#`); the text-block lines whose text starts with `#`.
+        self.keys: dict[Path, tuple[int, int, int]] = {}
+        self.ends: dict[Path, int] = {}
+        self.comments: dict[int, int] = {}
+        self.hashes: set[int] = builtins.set()  # `set` is this module's edit, below
+        self.last = 0
         self.over: tuple[int, int] | None = None  # (line index, column): a node after `- `
         for n, line in enumerate(self.raw):
             if m := _NONPRINTABLE.search(line):
@@ -144,6 +153,10 @@ class _Parser:
 
     def refuse(self, i: int, what: str):
         self.fail(i, f"{what} is not supported in discipline's YAML")
+
+    def note(self, i: int, text: str, k: int):
+        """A comment on line i at text[k], `text` being a suffix of the line."""
+        self.comments.setdefault(i, len(self.raw[i]) - len(text) + k)
 
     # --- lines ------------------------------------------------------------------------------------
     def at(self, i: int) -> tuple[int, str]:
@@ -168,6 +181,8 @@ class _Parser:
             if "\t" in line[:len(line) - len(stripped)]:
                 self.refuse(i, "a tab used for indentation" + ("" if stripped[:1] not in ("", "#") else
                             " (on a blank line)" if not stripped else " (before a comment)"))
+            if stripped.startswith("#"):
+                self.comments.setdefault(i, len(line) - len(stripped))
             if stripped and not stripped.startswith("#"):
                 if line.startswith("%"):
                     self.refuse(i, "a directive (`%`)")
@@ -183,6 +198,7 @@ class _Parser:
             return None
         col, _ = self.at(i)
         value, j = self.node(i, col, (), -1)
+        self.ends[()] = self.last
         j = self.next(j)
         if j is not None:
             self.fail(j, "unexpected content after the document's top-level value (bad indentation?)")
@@ -222,8 +238,11 @@ class _Parser:
             key, after = found
             if key in result:
                 self.refuse(i, f"a duplicate key (`{key}` appears twice in this mapping)")
+            self.keys[path + (key,)], self.last = (i, col, col + after), i
             result[key], i = self.value(i, col + after, indent, path + (key,))
+            self.ends[path + (key,)] = self.last
             i = self.next(i)
+        self.ends[path] = self.last
         return result, i if i is not None else len(self.raw)
 
     def seq(self, i: int, indent: int, path: Path):
@@ -244,13 +263,18 @@ class _Parser:
             if rest[:1] == "\t":
                 self.refuse(i, "a tab after `-`")
             item = path + (len(result),)
+            self.keys[item], self.last = (i, col, col + 1), i
             if not rest or rest.startswith("#"):
+                if rest:
+                    self.note(i, rest, 0)
                 value, i = self.below(i, indent, item, False)
             else:
                 self.over = (i, col + 1 + skip)
                 value, i = self.node(i, col + 1 + skip, item, indent)
+            self.ends[item] = self.last
             result.append(value)
             i = self.next(i)
+        self.ends[path] = self.last
         return result, i if i is not None else len(self.raw)
 
     def below(self, i: int, indent: int, path: Path, same_level_list: bool):
@@ -306,12 +330,15 @@ class _Parser:
             col += 1
         text = line[col:]
         if not text or text.startswith("#"):
+            if text:
+                self.note(i, text, 0)
             return self.below(i, indent, path, True)
         self.lines[path] = i + 1
         return self.inline(i, col, text, indent, path)
 
     def inline(self, i: int, col: int, text: str, parent: int, path: Path):
         """The scalar, flow list, `{}` or text block that `text` (line i from col) starts."""
+        self.last = max(self.last, i)
         self.no_indicator(i, text)
         first = text[0]
         if first == "-" and (len(text) == 1 or _ws(text[1])):
@@ -336,7 +363,10 @@ class _Parser:
             self.fail(i, f"a plain value can't start with `{first}` (it is reserved): quote it")
         if first in "]},":
             self.fail(i, f"unexpected `{first}`")
-        plain = text[:_comment_at(text)].rstrip(" \t")
+        cut = _comment_at(text)
+        if cut < len(text):
+            self.note(i, text, cut)
+        plain = text[:cut].rstrip(" \t")
         for k, ch in enumerate(plain):
             if ch == ":" and (k + 1 == len(plain) or _ws(plain[k + 1])):
                 self.fail(i, "a `: ` inside a plain value (a mapping on one line is not valid YAML): "
@@ -349,6 +379,8 @@ class _Parser:
         stripped = rest.lstrip(" \t")
         if stripped and not (stripped.startswith("#") and len(stripped) < len(rest)):
             self.fail(i, f"unexpected text after the value: `{stripped}`")
+        if stripped:
+            self.note(i, text, len(text) - len(stripped))
 
     def quoted(self, i: int, text: str, k: int) -> tuple[str, int]:
         """The quoted string starting at text[k], and the index after its closing quote."""
@@ -483,6 +515,8 @@ class _Parser:
             j += 1
         while content and content[-1][1] is None:  # trailing empty lines: clipped
             content.pop()
+        self.last = content[-1][0] if content else i
+        self.hashes.update(n for n, t in content if t is not None and t.lstrip(" ").startswith("#"))
         parts: list[str] = []
         breaks = 0
         last = None
@@ -676,3 +710,233 @@ def dumps(value, comments: dict[Path, str] | None = None) -> str:
         out.append(lines[0][1:])  # the space after the empty prefix
         out.extend(lines[1:])
     return "\n".join(out) + "\n"
+
+
+# --- editing in place --------------------------------------------------------------------------------
+
+def _same(a, b) -> bool:
+    """Whether two loaded values are the same: types too (`true` is not `1`), mapping order too, and a NaN
+    is the same as a NaN."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return list(a) == list(b) and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    if isinstance(a, float) and math.isnan(a):
+        return math.isnan(b)
+    return a == b
+
+
+def _copy(v):
+    if isinstance(v, dict):
+        return {k: _copy(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_copy(x) for x in v]
+    return v
+
+
+def _put(root, path: Path, value):
+    """`root` (a copy) with the value at `path` replaced by `value`; `path` () is the whole document."""
+    if not path:
+        return value
+    node = root
+    for k in path[:-1]:
+        node = node[k]
+    node[path[-1]] = value
+    return root
+
+
+def _nested(keys: Path, value):
+    """`value` under the mapping keys `keys`: (a, b), v -> {a: {b: v}}."""
+    for k in reversed(keys):
+        value = {k: value}
+    return value
+
+
+def _shown_path(path: Path) -> str:
+    out = ""
+    for k in path:
+        out += f"[{k}]" if isinstance(k, int) else (f".{k}" if out else str(k))
+    return out or "the document"
+
+
+def _render(prefix: str, value, indent: int, item: bool, block_list: bool) -> list[str]:
+    """The lines of `value` after `prefix` (a key's text up to its `:`, or a list item's text up to its
+    `-`), its block at `indent`, in the canonical form; a list of scalars in block style when
+    `block_list`."""
+    out: list[str] = []
+    if item and isinstance(value, dict) and value:
+        _seq(out, [value], indent, (), {})
+        out[0] = prefix + out[0][indent + 1:]
+    elif block_list and isinstance(value, list) and value:
+        out.append(prefix)
+        _seq(out, value, indent + 2, (), {})
+    else:
+        _entry(out, prefix, value, indent, (), {})
+    return out
+
+
+def set(text: str, path, value, source: str = "<string>") -> str:  # noqa: A001  (the name the proposal gives it, §3.4)
+    """`text` (a document in the subset) with the value at `path` replaced by `value`, every other byte
+    kept: comments (the one on the key's own line too), blank lines, key order, the other values as they
+    are written, the line endings and the final newline or its absence. `path` is a key path, as
+    `loads_with_lines` gives them; `value` anything `dumps` writes, written in its canonical form at the
+    value's indentation (a list of scalars in block style when the old value was a block list).
+    - A key missing from an existing mapping is added at the end of that mapping, at its indentation; a
+      missing parent mapping (or one that is empty, `{}` or no value) is created the same way; a document
+      that is `{}` gets the key in place of its `{}`.
+    - The same value as there already gives back `text` unchanged.
+    - YamlError, naming the line and what to change by hand, where the old value is in a form `set`
+      doesn't rewrite: a comment or a text-block line starting with `#` inside the value, a list index
+      that isn't there, a parent that isn't a mapping. And where the result would not read back as the old
+      value with only `path` changed, which a bug would be: `set` never writes a file that means
+      something else. It never rewrites the whole file."""
+    path = tuple(path)
+    if not path:
+        raise YamlError(source, 1, "`set` edits a value inside the document, not the whole document")
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    body = text[len(bom):]
+    nl = "\r\n" if "\r\n" in body else "\n"
+    if "\r" in body.replace("\r\n", "") or (nl == "\r\n" and "\n" in body.replace("\r\n", "")):
+        raise YamlError(source, 1, "mixed line endings, which `set` doesn't edit: use one kind of line "
+                                   "ending throughout the file")
+    parser = _Parser(body, source)
+    old = parser.document()
+    lines = body.split(nl)
+    final = body.endswith(nl)
+    if final or not body:
+        lines.pop()
+
+    # The deepest part of `path` the document has, and what the edit is.
+    node, depth = old, 0
+    while depth < len(path):
+        k = path[depth]
+        if isinstance(node, dict) and isinstance(k, str) and k in node:
+            node = node[k]
+        elif isinstance(node, list) and isinstance(k, int) and not isinstance(k, bool) and 0 <= k < len(node):
+            node = node[k]
+        else:
+            break
+        depth += 1
+    where = parser.lines.get(path[:depth], 1)
+    if depth == len(path):
+        if _same(node, value):
+            return text
+        target, new = path, value
+    elif isinstance(node, list):
+        raise YamlError(source, where, f"`{_shown_path(path[:depth + 1])}`: the list `{_shown_path(path[:depth])}` "
+                                       f"has no item {path[depth]!r}; `set` replaces items, it doesn't add them "
+                                       "(set the whole list)")
+    elif not isinstance(path[depth], str):
+        raise YamlError(source, where, f"`{_shown_path(path[:depth])}` is a mapping: its keys are strings, not "
+                                       f"{path[depth]!r}")
+    elif isinstance(node, dict) and node:
+        target, new = path[:depth + 1], _nested(path[depth + 1:], value)
+    elif depth and (node is None or node == {}):  # an empty mapping, or no value: it becomes the mapping
+        target, new = path[:depth], _nested(path[depth:], value)
+    elif not depth and old is None and parser.next(0) is None:  # no content yet: the first key
+        target, new = path[:1], _nested(path[1:], value)
+    elif not depth and old == {}:  # the document is `{}`: it becomes the mapping's first key
+        target, new = path[:1], _nested(path[1:], value)
+    else:
+        raise YamlError(source, where, f"`{_shown_path(path[:depth])}` is {_kind_words(node)}, not a mapping, so "
+                                       f"`{_shown_path(path)}` can't be set in it: change it by hand")
+    expected = _put({} if old is None else _copy(old), target, _copy(new))
+
+    if target in parser.keys:  # replace the lines of the value
+        li, col, after = parser.keys[target]
+        end = parser.ends[target]
+        line = lines[li]
+        inside = [n for n in range(li + 1, end + 1) if n in parser.comments]
+        if inside:
+            raise YamlError(source, inside[0] + 1, f"a comment inside the value of `{_shown_path(target)}` "
+                                                   f"(lines {li + 1}-{end + 1}), which `set` would drop: move the "
+                                                   "comment above the key, or make the change by hand")
+        hashes = [n for n in range(li + 1, end + 1) if n in parser.hashes]
+        if hashes:
+            raise YamlError(source, hashes[0] + 1, f"a text-block line starting with `#` in the value of "
+                                                   f"`{_shown_path(target)}` (it is text, not a comment): make "
+                                                   "the change by hand")
+        trailing = ""
+        if li in parser.comments:
+            c = parser.comments[li]
+            if c >= after:
+                trailing = line[len(line[:c].rstrip(" \t")):]
+        old_value = old
+        for k in target:
+            old_value = old_value[k]
+        block_list = (isinstance(old_value, list) and bool(old_value)
+                      and parser.lines.get(target) != li + 1)
+        out = _render(line[:after], new, col, isinstance(target[-1], int), block_list)
+        out[0] += trailing
+        result = lines[:li] + out + lines[end + 1:]
+        at = li + 1
+    elif old == {}:  # the document's `{}` line (a flow `{}` is one line) replaced by the first key, its comment kept
+        li = parser.lines[()] - 1
+        line, trailing = lines[li], ""
+        if li in parser.comments:
+            c = parser.comments[li]
+            trailing = line[len(line[:c].rstrip(" \t")):]
+        out = _render(_key(target[0]) + ":", new, 0, False, False)
+        out[0] += trailing
+        result = lines[:li] + out + lines[li + 1:]
+        at = li + 1
+    else:  # add the key at the end of its mapping
+        parent, key = target[:-1], target[-1]
+        if old is None:
+            col, insert = 0, len(lines)
+        else:
+            first = next(k for k in parser.keys if k[:-1] == parent and len(k) == len(target))
+            col, insert = parser.keys[first][1], parser.ends[parent] + 1
+        out = _render(" " * col + _key(key) + ":", new, col, False, False)
+        result = lines[:insert] + out + lines[insert:]
+        at = insert + 1
+    written = bom + nl.join(result) + (nl if final or (not body and result) else "")
+    try:
+        back = loads(written, source)
+    except YamlError as e:
+        raise YamlError(source, at, f"setting `{_shown_path(path)}` here would not read back ({e}): make the "
+                                    "change by hand") from e
+    if not _same(back, expected):
+        raise YamlError(source, at, f"setting `{_shown_path(path)}` here would change more than that value: make "
+                                    "the change by hand")
+    return written
+
+
+def read_file(file) -> str:
+    """The text of the config file `file` (a path) with its line endings as they are (`newline=""`: no
+    universal newlines turning CRLF into LF), for `set`, so a CRLF file stays byte for byte."""
+    with builtins.open(file, encoding="utf-8", newline="") as fh:
+        return fh.read()
+
+
+def write_file(file, text: str) -> None:
+    """Write `text` (from `set` on `read_file`'s text) to `file` as it is, its line endings untranslated."""
+    with builtins.open(file, "w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
+
+
+def set_in_file(file, path, value, source: str = "<string>") -> bool:
+    """`set` on the file `file` in place, its line endings kept; True when it changed (and was written),
+    False when the value was already there (nothing written). YamlError as `set`, nothing written."""
+    text = read_file(file)
+    new = set(text, path, value, source)
+    if new == text:
+        return False
+    write_file(file, new)
+    return True
+
+
+def _kind_words(v) -> str:
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "a boolean"
+    if isinstance(v, (int, float)):
+        return "a number"
+    if isinstance(v, str):
+        return "a string"
+    if isinstance(v, list):
+        return "a list"
+    return "a mapping"

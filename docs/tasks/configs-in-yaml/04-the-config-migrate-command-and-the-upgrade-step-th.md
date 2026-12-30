@@ -3,7 +3,7 @@ title: 'The config migrate command and the upgrade step; this repository''s conf
 proposal: docs/proposals/configs-in-yaml.md
 status: ready                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/config.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/tests/test_config.py, plugins/discipline/skills/upgrade/SKILL.md, .agents/profile.json, .agents/profile.yaml, .claude/review/project.json, .claude/review/project.yaml, .claude/review/units.json, .claude/review/units.yaml, CLAUDE.md, .agents/README.md, .agents/ENGINEERING.md, .agents/STATUS.md, .agents/review-context.md, .github/affected.py] # the paths this task changes; nobody else edits them meanwhile
-depends-on: [configs-in-yaml/02, configs-in-yaml/05] # task ids (<proposal>/<NN>) that must be done first
+depends-on: [configs-in-yaml/02, configs-in-yaml/03, configs-in-yaml/05] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 alone: yes                   # yes: committed in a batch of its own (migrations, shared configuration, the gate)
 spec: [5, 6.3]               # the docs/SPEC.md section(s)

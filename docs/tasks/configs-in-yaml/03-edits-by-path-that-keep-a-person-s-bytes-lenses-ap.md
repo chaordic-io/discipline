@@ -1,13 +1,19 @@
 ---
 title: 'Edits by path that keep a person''s bytes; lenses apply, init and the profile writes use them'
 proposal: docs/proposals/configs-in-yaml.md
-status: ready                # draft | ready | building | built | blocked | dropped
-owns: [plugins/discipline/src/discipline/yamlconf.py, plugins/discipline/tests/test_yamlconf.py, plugins/discipline/src/discipline/lenses.py, plugins/discipline/src/discipline/init.py, plugins/discipline/tests/test_lenses.py, plugins/discipline/tests/test_plugin.py] # the paths this task changes; nobody else edits them meanwhile
+status: built                # draft | ready | building | built | blocked | dropped
+owns: [plugins/discipline/src/discipline/yamlconf.py, plugins/discipline/tests/test_yamlconf.py, plugins/discipline/src/discipline/lenses.py, plugins/discipline/src/discipline/init.py, plugins/discipline/tests/test_lenses.py, plugins/discipline/tests/test_plugin.py, plugins/discipline/tests/test_config.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [configs-in-yaml/01, configs-in-yaml/02] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [5, 6.7]               # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_yamlconf.py, plugins/discipline/tests/test_lenses.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-30T17:23:32.618Z'
+base: dc3113b63170fcaf62b8205625e1afaf55386852
+built: '2026-12-30T17:40:00.486Z'
+built-tree: 7fb80f87b53d5acadb5f4e77d02c24f7254eb0d5
+units: [cli, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -70,3 +76,13 @@ Done: the tests below pass, the existing lenses and init tests pass, `make check
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- `yamlconf.set` uses positions the parser records (key lines and columns, the last line of each value,
+  comment lines, text-block lines starting with `#`). It reads its result back and compares it strictly
+  with the expected value. Decision:
+  docs/decisions/2026-12-30-config-edits-in-place-are-checked-by-reading-the-result-back.md.
+- Assumptions (reported to the workflow, which lists them in docs/assumptions/configs-in-yaml.md):
+  - an older JSON config stays JSON when the lenses commands write it, and is never migrated as a side
+    effect;
+  - a value with a comment inside is refused rather than rewritten without the comment;
+  - `lenses apply` sets a unit's `context` that no longer has any lens to `{}` instead of deleting the key.

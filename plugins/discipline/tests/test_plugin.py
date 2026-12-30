@@ -14,8 +14,8 @@ PLUGIN = Path(__file__).resolve().parents[1]
 REPO = PLUGIN.parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from discipline import __version__, build, config, init, lenses, overlays, plugin, prompt, tasks  # noqa: E402
-from test_team import clean_env  # noqa: E402
+from discipline import __version__, build, config, init, lenses, overlays, plugin, prompt, tasks, yamlconf  # noqa: E402
+from test_team import clean_env, read_config, write_config  # noqa: E402
 from test_build_loop import rendered  # noqa: E402
 from test_prompt import reviewed  # noqa: E402
 
@@ -34,6 +34,22 @@ CREATED_LATER = {"docs/history.md", ".claude/settings.json",
 def texts(*suffixes: str) -> list[Path]:
     return [p for p in sorted(PLUGIN.rglob("*")) if p.is_file() and p.suffix in suffixes
             and "__pycache__" not in p.parts and ".pytest_cache" not in p.parts]
+
+
+TEMPLATES = PLUGIN / "skills" / "bootstrap" / "templates"
+# The configs `discipline init` copies, YAML since docs/proposals/configs-in-yaml.md §3.1 (task 05): config
+# name -> template file.
+TEMPLATE_CONFIGS = {"profile": "agents-folder/profile.yaml", "project": "claude/review/project.yaml",
+                    "units": "claude/review/units.yaml"}
+
+
+def template_config(name: str) -> tuple[dict, str]:
+    """(the value, the comments) of a config template: loaded through its schema (`config.load_file`), and
+    its comment lines joined into one text, a line break read as a space, so phrases can be looked for."""
+    path = TEMPLATES / TEMPLATE_CONFIGS[name]
+    lines = [line.strip() for line in path.read_text().splitlines()]
+    comments = " ".join(line.lstrip("#").strip() for line in lines if line.startswith("#"))
+    return config.load_file(name, path), comments
 
 
 def git(cwd: Path, *args: str) -> None:
@@ -60,16 +76,57 @@ class InitTest(unittest.TestCase):
                 self.assertIsNotNone(init.target_of(rel), rel)
 
     def test_init_then_check_passes_with_only_the_template_warning(self) -> None:
+        # docs/proposals/configs-in-yaml.md §3.1, §3.4 (task 05): init writes the three configs as YAML, the
+        # profile stamped in place with the template's comments kept.
         r = self.run_cmd("init")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("copied: CLAUDE.md", r.stdout)
-        self.assertTrue((self.repo / ".claude/review/units.json").exists())
+        for name, rel in TEMPLATE_CONFIGS.items():
+            yaml_rel, json_rel = config.names(name)
+            self.assertIn(f"copied: {yaml_rel}", r.stdout)
+            self.assertFalse((self.repo / json_rel).exists(), json_rel)
+            if name != "profile":
+                self.assertEqual((self.repo / yaml_rel).read_text(), (TEMPLATES / rel).read_text(), yaml_rel)
+        template = (TEMPLATES / TEMPLATE_CONFIGS["profile"]).read_text()
+        self.assertEqual((self.repo / ".agents/profile.yaml").read_text(),
+                         template.replace("discipline: ''", yamlconf.dumps({"discipline": __version__}).strip(), 1))
         (self.repo / "src").mkdir()
         (self.repo / "src/main.txt").write_text("hello\n")
         check = self.run_cmd("check")
         self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
-        self.assertIn("still the template", check.stdout)
+        self.assertIn(".agents/profile.yaml is still the template", check.stdout)
+        self.assertNotIn("old format", check.stdout)
         self.assertEqual(self.run_cmd("review", "status").returncode, 0)
+
+    def test_init_keeps_the_older_json_configs_and_adds_no_yaml_beside_them(self) -> None:
+        # A project set up before 0.9.0: a second file would be two sources of truth (docs/proposals/
+        # configs-in-yaml.md §3.5); init keeps the JSON as it is, unstamped, and points at `config migrate`.
+        old = {"profile": {"product": "Invoicing", "kinds": []}, "project": {"gate": "make check"},
+               "units": {"lenses": [], "roots": [], "units": []}}
+        for name, value in old.items():
+            path = self.repo / config.names(name)[1]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(value))
+        r = self.run_cmd("init")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for name, value in old.items():
+            yaml_rel, json_rel = config.names(name)
+            self.assertFalse((self.repo / yaml_rel).exists(), yaml_rel)
+            self.assertEqual((self.repo / json_rel).read_text(), json.dumps(value), "neither stamped nor converted")
+            self.assertIn(f"kept (the older JSON format; `discipline config migrate` converts it): {json_rel}", r.stdout)
+        self.assertEqual(init.install(self.repo, dry_run=True)["old"], [config.names(n)[1] for n in old])
+
+    def test_every_config_template_loads_through_its_schema_and_explains_each_key(self) -> None:
+        for name, rel in TEMPLATE_CONFIGS.items():
+            value, _ = template_config(name)  # config.load_file: the schema's errors raise
+            self.assertEqual(config.messages(name, value), [], name)
+            lines = (TEMPLATES / rel).read_text().splitlines()
+            keys = [n for n, line in enumerate(lines) if re.match(r"[A-Za-z_]\w*:", line)]
+            self.assertEqual([lines[n].split(":")[0] for n in keys], list(value), name)
+            for n in keys:
+                self.assertTrue(n > 0 and lines[n - 1].startswith("#"), f"{rel}: `{lines[n]}` has no comment before it")
+            self.assertTrue(lines[0].startswith("#"), f"{rel}: a comment at the top")
+        self.assertEqual(list(template_config("profile")[0])[0], "discipline", "the stamp's key comes first")
 
     def test_init_enables_the_plugin_without_touching_existing_settings(self) -> None:
         (self.repo / ".claude").mkdir()
@@ -121,24 +178,23 @@ class InitTest(unittest.TestCase):
         init.install(self.repo)
         (self.repo / "src").mkdir()
         (self.repo / "src/main.txt").write_text("hello\n")
-        profile = json.loads((self.repo / ".agents/profile.json").read_text())
+        profile = read_config(self.repo, "profile")
         profile.update({"product": "A static marketing site", "kinds": ["static-site"], "languages": ["en"],
                         "interfaces": [], "performance": "minor", "data": "none"})
-        (self.repo / ".agents/profile.json").write_text(json.dumps(profile))
+        write_config(self.repo, "profile", profile)
         self.assertEqual(self.run_cmd("lenses", "apply").returncode, 0)
         r = self.run_cmd("lenses", "new", "team-working", "--why", "how this team works")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        units_path = self.repo / ".claude/review/units.json"
-        units = json.loads(units_path.read_text())
+        units = read_config(self.repo, "units")
         units["lenses"].append("team-working")
         units["units"][0]["lenses"].append("team-working")
-        units_path.write_text(json.dumps(units))
+        write_config(self.repo, "units", units)
         self.assertEqual(self.run_cmd("check").returncode, 0, self.run_cmd("check").stdout)
         # The same lens as a 0.6.0 profile could have named it: `working`, a skill of the plugin.
-        old = json.loads((self.repo / ".agents/profile.json").read_text())
+        old = read_config(self.repo, "profile")
         old["customLenses"] = {"working": {**old["customLenses"].pop("team-working"),
                                            "checklist": ".claude/agents/working-reviewer.md"}}
-        (self.repo / ".agents/profile.json").write_text(json.dumps(old))
+        write_config(self.repo, "profile", old)
         (self.repo / ".claude/agents/team-working-reviewer.md").rename(self.repo / ".claude/agents/working-reviewer.md")
         failing = self.run_cmd("check")
         self.assertNotEqual(failing.returncode, 0)
@@ -147,22 +203,55 @@ class InitTest(unittest.TestCase):
         for name in sorted(set(lenses.RESERVED) | lenses.plugin_skills()):
             self.assertIn(name, out.split("reserved ones:", 1)[1], name)
         # The migration: rename the key and the checklist, `discipline lenses apply`, put it back on its units.
-        (self.repo / ".agents/profile.json").write_text(json.dumps(profile | {"customLenses": {
-            "team-working": {**old["customLenses"]["working"], "checklist": ".claude/agents/team-working-reviewer.md"}}}))
+        write_config(self.repo, "profile", profile | {"customLenses": {
+            "team-working": {**old["customLenses"]["working"], "checklist": ".claude/agents/team-working-reviewer.md"}}})
         (self.repo / ".claude/agents/working-reviewer.md").rename(self.repo / ".claude/agents/team-working-reviewer.md")
         self.assertEqual(self.run_cmd("lenses", "apply").returncode, 0)
-        units = json.loads(units_path.read_text())
+        units = read_config(self.repo, "units")
         self.assertIn("team-working", units["lenses"])
         units["units"][0]["lenses"].append("team-working")
-        units_path.write_text(json.dumps(units))
+        write_config(self.repo, "units", units)
         passing = self.run_cmd("check")
         self.assertEqual(passing.returncode, 0, passing.stdout + passing.stderr)
 
     def test_profile_is_stamped_with_the_version(self) -> None:
         init.install(self.repo)
-        profile = json.loads((self.repo / ".agents/profile.json").read_text())
+        profile = read_config(self.repo, "profile")
         self.assertEqual(profile["discipline"], __version__)
-        self.assertEqual(list(profile)[:2], ["_comment", "discipline"])
+        self.assertEqual(list(profile)[0], "discipline")  # the YAML template's first key (configs-in-yaml/05)
+
+    def test_a_yaml_profile_is_stamped_in_place_keeping_its_comments(self) -> None:
+        # docs/proposals/configs-in-yaml.md §3.4 (task configs-in-yaml/03): the YAML template (task 05) gets
+        # the version by an edit in place. A copy of the templates with the profile as YAML stands in for it.
+        templates = self.tmp / "templates"
+        shutil.copytree(init.templates(), templates)
+        (templates / "agents-folder/profile.yaml").unlink()
+        fixture = ("# The project profile: what kind of product this is.\n"
+                   "discipline: '0.0'   # the plugin version that wrote it\n"
+                   "\n"
+                   "# One line on what it is.\n"
+                   "product: '<PROJECT>: what it is'\n"
+                   "kinds: []\n"
+                   "languages: [en]   # the languages users read\n")
+        (templates / "agents-folder/profile.yaml").write_text(fixture)
+        real = init.templates
+        init.templates = lambda: templates
+        try:
+            result = init.install(self.repo)
+        finally:
+            init.templates = real
+        self.assertIn(".agents/profile.yaml", result["new"])
+        self.assertFalse((self.repo / ".agents/profile.json").exists())
+        stamped = (self.repo / ".agents/profile.yaml").read_text()
+        self.assertEqual(stamped, fixture.replace("discipline: '0.0'", yamlconf.dumps({"discipline": __version__}).strip()))
+        self.assertEqual(list(config.load("profile", self.repo))[0], "discipline", "the stamp stays first")
+
+    def test_a_yaml_profile_without_a_stamp_gets_one_at_the_end(self) -> None:
+        (self.repo / ".agents").mkdir()
+        (self.repo / ".agents/profile.yaml").write_text("# a comment\nproduct: x\n")
+        init.stamp_profile(self.repo)
+        self.assertEqual((self.repo / ".agents/profile.yaml").read_text(),
+                         "# a comment\nproduct: x\n" + yamlconf.dumps({"discipline": __version__}))
 
     def test_never_overwrites(self) -> None:
         (self.repo / "CLAUDE.md").write_text("mine\n")
@@ -189,15 +278,15 @@ class InitTest(unittest.TestCase):
         (self.repo / "src").mkdir()
         (self.repo / "src/main.txt").write_text("hello\n")
         self.assertEqual(self.run_cmd("lenses", "check").returncode, 2, "the template profile must be refused")
-        profile = json.loads((self.repo / ".agents/profile.json").read_text())
+        profile = read_config(self.repo, "profile")
         profile.update({"product": "A static marketing site", "kinds": ["static-site"], "languages": ["en"],
                         "interfaces": [], "performance": "minor", "data": "none"})
-        (self.repo / ".agents/profile.json").write_text(json.dumps(profile))
+        write_config(self.repo, "profile", profile)
         failing = self.run_cmd("check")
         self.assertNotEqual(failing.returncode, 0)
         self.assertIn("discipline lenses apply", failing.stdout)
         self.assertEqual(self.run_cmd("lenses", "apply").returncode, 0)
-        units = json.loads((self.repo / ".claude/review/units.json").read_text())
+        units = read_config(self.repo, "units")
         self.assertEqual(units["lenses"], ["security", "behaviour", "tests", "architecture", "duplication", "simplicity", "supply-chain"])
         passing = self.run_cmd("check")
         self.assertEqual(passing.returncode, 0, passing.stdout)
@@ -208,10 +297,13 @@ class InitTest(unittest.TestCase):
             for m in INSTALLED_PATH.finditer(text.read_text()):
                 path = m.group(1)
                 # Overlays are the project's own, written when it wants one (tests/test_overlays.py).
-                if ("<" in path or "*" in path or path.startswith(".claude/review/") and not path.endswith(("units.json", "project.json"))
+                if ("<" in path or "*" in path or path.startswith(".claude/review/") and not config.of(path)
                         or path in CREATED_LATER or path.startswith(".agents/overlays/")):
                     continue
-                self.assertTrue((self.repo / path).exists(), f"{text.relative_to(PLUGIN)} mentions {path}, which init does not create")
+                # A config under either name: init writes the YAML one, a text may still name the older
+                # JSON one (docs/proposals/configs-in-yaml.md §3.5 reads it until 1.0).
+                self.assertTrue(any((self.repo / p).exists() for p in config.alike(path)),
+                                f"{text.relative_to(PLUGIN)} mentions {path}, which init does not create")
 
 
 class TextTest(unittest.TestCase):
@@ -283,7 +375,7 @@ class TextTest(unittest.TestCase):
             path = plugin.agent_file(name)
             self.assertTrue(path.exists(), lens)
             self.assertIn(f"`{lens}` section of `.agents/review-context.md`", path.read_text(), lens)
-        units = json.loads((init.templates() / "claude/review/units.json").read_text())
+        units, _ = template_config("units")
         self.assertEqual(units["lenses"], list(lenses.CATALOGUE))
         self.assertEqual({l for u in units["units"] for l in u["lenses"]}, set(lenses.CATALOGUE))
         context = (init.templates() / "agents-folder/review-context.md").read_text()
@@ -434,24 +526,26 @@ class ProjectTemplateTest(unittest.TestCase):
 
     def test_affected_gate_is_offered_empty(self) -> None:
         """gate-speed §3.3: the template has the key, empty (no affected gate) until bootstrap fills it."""
-        template = json.loads((PLUGIN / "skills/bootstrap/templates/claude/review/project.json").read_text())
+        # Its `_comment` and `_adapt` keys became comments (docs/proposals/configs-in-yaml.md §3.1, task 05).
+        template, comments = template_config("project")
         self.assertEqual(template["affectedGate"], "")
-        self.assertIn("{files}", template["_comment"])
-        self.assertIn("`discipline gate --affected`", template["_comment"])
-        self.assertIn("affectedGate", template["_adapt"])
+        self.assertIn("{files}", comments)
+        self.assertIn("`discipline gate --affected`", comments)
+        self.assertIn("ADAPT: set name, gate, affectedGate", comments)
 
     def test_smoke_is_offered_empty_and_bootstrap_asks_only_where_something_runs(self) -> None:
         """gate-speed §3.8, build step 12: the template has `smoke`, empty (nothing changes) until bootstrap
         fills it, and documents it; bootstrap asks for it only for products with something to run, and
         /discipline:stack gives examples marked as examples. The template's empty value is no smoke command."""
-        template = json.loads((PLUGIN / "skills/bootstrap/templates/claude/review/project.json").read_text())
+        template, comments = template_config("project")  # comments: the JSON `_comment` until task 05
         self.assertEqual(template["smoke"], "")
         self.assertEqual(tasks.smoke_settings(template["smoke"]), ("", tasks.SMOKE_TIMEOUT))
         self.assertEqual(config.messages("project", template, only=("smoke",)), [])
-        for words in ("`smoke`", "`discipline tasks built --strict`", "`discipline build commit`", "300 seconds",
-                      "\"timeout\": seconds", "lint and tests stay the gate"):
-            self.assertIn(words, template["_comment"])
-        self.assertIn("smoke", template["_adapt"])
+        # The comment sits on the `smoke:` key itself, so it no longer names it (configs-in-yaml/05).
+        for words in ("`discipline tasks built --strict`", "`discipline build commit`", "300 seconds",
+                      "{command: ..., timeout: seconds}", "lint and tests stay the gate"):
+            self.assertIn(words, comments)
+        self.assertIn("smoke (or leave it empty when there is nothing to run)", comments)
         self.assertEqual(tasks.SMOKE_TIMEOUT, 300.0)  # the 300 seconds the copy promises
         bootstrap = (PLUGIN / "skills/bootstrap/SKILL.md").read_text()
         row = next(line for line in bootstrap.splitlines() if line.startswith("| 7b |"))
@@ -469,12 +563,12 @@ class ProjectTemplateTest(unittest.TestCase):
     def test_who_pushes_is_offered_with_who_commits(self) -> None:
         """gate-speed §3.6: `commits.push` next to `commits.by`, the user by default, as `build.settings` reads it;
         bootstrap batch 3 question 1 writes both, and the comment names `pushDefault`."""
-        template = json.loads((PLUGIN / "skills/bootstrap/templates/claude/review/project.json").read_text())
+        template, comments = template_config("project")  # comments: the JSON `_comment` until task 05
         self.assertEqual((template["commits"]["by"], template["commits"]["push"]), ("user", "user"))
         self.assertEqual(build.DEFAULTS["commits"]["push"], "user")
         self.assertIs(build.DEFAULTS["commits"]["pushDefault"], False)
-        self.assertIn("`pushDefault`", template["_comment"])
-        self.assertIn("`discipline build push`", template["_comment"])
+        self.assertIn("`pushDefault`", comments)
+        self.assertIn("`discipline build push`", comments)
         skill = (PLUGIN / "skills/bootstrap/SKILL.md").read_text()
         row = next(line for line in skill.splitlines() if line.startswith("| 1 | Who commits and pushes?"))
         self.assertIn("`commits.by`", row)
@@ -490,10 +584,10 @@ class ProjectTemplateTest(unittest.TestCase):
         self.assertIn("discipline build push", help_text)
 
     def test_test_globs_are_left_to_the_defaults(self) -> None:
-        template = json.loads((PLUGIN / "skills/bootstrap/templates/claude/review/project.json").read_text())
+        template, comments = template_config("project")  # comments: the JSON `_comment` until task 05
         self.assertEqual(template.get("testGlobs", tasks.DEFAULT_TEST_GLOBS), tasks.DEFAULT_TEST_GLOBS)
         for glob in tasks.DEFAULT_TEST_GLOBS:  # the comment names each default
-            self.assertIn(glob.removeprefix("**/").replace("/**", "/"), template["_comment"])
+            self.assertIn(glob.removeprefix("**/").replace("/**", "/"), comments)
 
 
 class AnswersSkillTest(unittest.TestCase):
@@ -836,7 +930,7 @@ class GateSpeedDocsTest(unittest.TestCase):
         # What the notes promise of the code: init ignores the cache; the template offers the keys empty,
         # as the notes say upgrade can add them; the defaults are one task and the user pushing.
         self.assertIn(".claude/review/gate.jsonl", init.GITIGNORE)
-        template = json.loads((PLUGIN / "skills/bootstrap/templates/claude/review/project.json").read_text())
+        template, _ = template_config("project")
         self.assertEqual((template["affectedGate"], template["smoke"], template["commits"]["push"]), ("", "", "user"))
         self.assertEqual(build.DEFAULTS["build"]["batch"], {"tasks": 1})
         self.assertEqual(build.batch_limits({"tasks": 3}, False)["tasks"], 1)  # "without one a batch is one task"
@@ -1085,6 +1179,15 @@ class CliTest(unittest.TestCase):
         for name, (module, func) in cli.COMMANDS.items():
             self.assertTrue(callable(getattr(importlib.import_module(f"discipline.{module}"), func)), name)
             self.assertIn(f"discipline {name}", cli.__doc__, name)
+
+    def test_the_lenses_help_names_only_commands_that_exist(self):
+        # Regression (review review-loop#1, E10): it pointed to `discipline config migrate` before that
+        # command was built (task configs-in-yaml/04).
+        from discipline import cli  # noqa: PLC0415
+        out = subprocess.run([DISCIPLINE, "lenses", "--help"], capture_output=True, text=True).stdout
+        named = set(re.findall(r"`discipline ([a-z][\w-]*)", out))
+        self.assertTrue(named)
+        self.assertEqual(sorted(named - set(cli.COMMANDS)), [])
 
     def test_the_help_names_every_subcommand(self):
         from discipline import cli  # noqa: PLC0415
@@ -1519,8 +1622,11 @@ class HarnessIndependenceDocsTest(unittest.TestCase):
         self.assertEqual(sorted(rows), sorted(lenses.CATALOGUE))  # the always-on lenses first, then the rest
         self.assertEqual(len(rows), len(set(rows)))
         part = self.README.split("**The rules are data.**", 1)[1].split("**Turning a lens off.**", 1)[0]
-        self.assertIn("`lenses.json`", part)
+        # lenses.json became lenses.yaml (docs/proposals/configs-in-yaml.md §3.1, task configs-in-yaml/05).
+        self.assertIn(f"`{lenses.REGISTRY_FILE.name}`", part)
+        self.assertEqual(lenses.REGISTRY_FILE.name, "lenses.yaml")
         self.assertTrue(lenses.REGISTRY_FILE.exists())
+        self.assertNotIn("lenses.json", self.README)
         named = re.findall(r"`\"?(\w+)\"?`", part.split("(`\"always\"`", 1)[1].split(")", 1)[0])
         self.assertEqual(["always", *named], list(lenses.OPERATORS))
         example = json.loads("{" + re.search(r"```json\n(.*?)\n```", part, re.S).group(1) + "}")
@@ -1548,7 +1654,8 @@ class HarnessIndependenceDocsTest(unittest.TestCase):
         decision = "docs/decisions/2026-12-28-discipline-orchestrates-any-agent-cli-and-builds-no-harness.md"
         self.assertIn(decision, flat)
         self.assertTrue((REPO / decision).exists())
-        for ref in ("§6.6", "§6.1", "§6.7", "`discipline prompt <role>`", "`Fixes:`", "`lenses.json`", "`kind: step`"):
+        # `lenses.yaml` was `lenses.json` until docs/proposals/configs-in-yaml.md §3.1 renamed it (task 05).
+        for ref in ("§6.6", "§6.1", "§6.7", "`discipline prompt <role>`", "`Fixes:`", "`lenses.yaml`", "`kind: step`"):
             self.assertIn(ref, flat, ref)
         for n in ("6.1", "6.6", "6.7"):
             self.assertIn(f"\n### {n} ", self.SPEC, n)

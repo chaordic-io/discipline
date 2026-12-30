@@ -636,8 +636,7 @@ class ReworkTest(unittest.TestCase):
         # Regression (review feedback#1, #2): `_project` checked the schema, so `gate: 5` silently dropped
         # the retro windows to their defaults; and no test read them from project.yaml.
         r = self.repo
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
-        (r.root / ".claude/review/project.json").unlink()
+        project = r.read_config("project")
         r.write(".claude/review/project.yaml", yamlconf.dumps({**project, "gate": 5,
                                                                "retro": {"reworkDays": 30, "escapedDays": 20}}))
         data = json.loads(r.run("retro", "--json").stdout)
@@ -648,9 +647,9 @@ class ReworkTest(unittest.TestCase):
 
     def test_retro_reads_the_records_and_the_window(self):
         r = self.repo
-        project = json.loads((r.root / ".claude/review/project.json").read_text())
+        project = r.read_config("project")
         project["retro"] = {"reworkDays": 40, "escapedDays": 120}
-        r.write(".claude/review/project.json", json.dumps(project))
+        r.write_config("project", project)
         now = BASE * 1000
         r.write(".claude/review/history.jsonl", "".join(json.dumps(x) + "\n" for x in [
             row("a", at=now, kind="missing-test"), row("b", at=now + 1, kind="missing-test"), row("c", "rejected", at=now + 2)]))
@@ -1184,11 +1183,10 @@ class EscapedTest(unittest.TestCase):
         r.write(".claude/review/history.jsonl", json.dumps(
             {"unit": "core", "lens": "tests", "file": "src/x.py", "line": 3, "title": "line three", "status": "fixed",
              "at": self.ms(30.5), "run": raised, "type": "defect"}) + "\n")
-        project_file = r.root / ".claude/review/project.json"
-        project = json.loads(project_file.read_text())
+        project = r.read_config("project")
 
         def escaped(retro: dict | None) -> tuple:
-            r.write(".claude/review/project.json", json.dumps({**project, **({"retro": retro} if retro else {})}))
+            r.write_config("project", {**project, **({"retro": retro} if retro else {})})
             data = json.loads(r.run("retro", "--json").stdout)
             e = data["signals"]["escaped"]
             return (data["reworkDays"], e["days"], e["fromFixes"], e["fromFindings"],
