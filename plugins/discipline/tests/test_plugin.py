@@ -1409,46 +1409,57 @@ class HarnessIndependenceDocsTest(unittest.TestCase):
     SPEC = (REPO / "docs/SPEC.md").read_text()
 
     PROPOSAL = "docs/proposals/harness-independence.md"
+    PHASE = re.compile(r"Harness independence, phase 1\b")  # only these notes say it; later phases cite the proposal too
+    PREVIOUS = "0.8.1"  # the last release before phase 1
 
     def notes_in(self, changelog: str) -> tuple[str, str]:
-        """The phase's notes and their heading, found by the proposal they cite, so releasing them (renaming
-        `## Unreleased` to the dated `## <version> (YYYY-MM-DD)` heading that `.github/release.py` asks for)
-        keeps the gate green, as FeedbackLoopDocsTest.release does for 0.7.0."""
+        """The phase's notes and their heading, found by what only they say, not by being the newest section,
+        so releasing them (renaming `## Unreleased` to the dated `## <version> (YYYY-MM-DD)` heading that
+        `.github/release.py` asks for) and adding newer sections above them keep the gate green, as
+        FeedbackLoopDocsTest.release does for 0.7.0."""
+        found = []
         for heading in re.findall(r"^## (?:Unreleased\b|\d+\.\d+\.\d+\b).*$", changelog, re.M):
             section = FeedbackLoopDocsTest.section(self, changelog, heading)
-            if self.PROPOSAL in section:
-                if heading.startswith("## Unreleased"):
-                    self.assertEqual(heading, "## Unreleased", "while unreleased, the heading has no version or date")
-                return heading, section
-        self.fail(f"no CHANGELOG section cites {self.PROPOSAL}")
+            if self.PHASE.search(section):
+                found.append((heading, section))
+        self.assertEqual(len(found), 1, f"one CHANGELOG section says {self.PHASE.pattern}")
+        heading, section = found[0]
+        self.assertIn(self.PROPOSAL, section)
+        if heading.startswith("## Unreleased"):
+            self.assertEqual(heading, "## Unreleased", "while unreleased, the heading has no version or date")
+        return heading, section
 
     def unreleased(self) -> str:
         return self.notes_in(self.CHANGELOG)[1]
 
-    def check_notes_come_first(self, changelog: str) -> None:
-        # Releasing is the maintainer's: the notes are the newest section, unreleased or this version's.
+    def check_notes_placed(self, changelog: str) -> None:
+        # Releasing is the maintainer's: the notes sit above the last release before them, unreleased or
+        # under the dated heading of the version they ship in; newer sections may come above them.
         heading = self.notes_in(changelog)[0]
-        self.assertEqual(re.search(r"^## .*$", changelog, re.M).group(0), heading, "the notes come first")
-        if heading == "## Unreleased":
-            self.assertLess(changelog.index("\n## Unreleased\n"), changelog.index(f"\n## {__version__} ("))
-        else:
-            self.assertTrue(heading.startswith(f"## {__version__} ("), heading)
+        self.assertLess(changelog.index(f"\n{heading}\n"), changelog.index(f"\n## {self.PREVIOUS} ("), heading)
+        if heading != "## Unreleased":
+            self.assertRegex(heading, r"^## \d+\.\d+\.\d+ \(\d{4}-\d{2}-\d{2}\)$")
 
     def test_releasing_the_notes_keeps_them_found(self) -> None:
         # Regression: the section was found only under a literal `## Unreleased`, so the release commit,
-        # which dates it, turned the gate red. A released copy, with __version__ as its version, still passes.
-        released = re.sub(r"^## Unreleased$", f"## {__version__} (2027-01-05)", self.CHANGELOG, count=1, flags=re.M)
-        released = re.sub(rf"^## {re.escape(__version__)} \((?!2027-01-05).*$", "## 0.0.1 (2020-01-01)", released,
-                          count=1, flags=re.M)
+        # which dates it, turned the gate red. A released copy, under the next version's dated heading, still passes.
+        released = re.sub(r"^## Unreleased$", "## 9.9.0 (2027-01-05)", self.CHANGELOG, count=1, flags=re.M)
         heading, section = self.notes_in(released)
-        self.assertEqual(heading, f"## {__version__} (2027-01-05)")
+        self.assertEqual(heading, "## 9.9.0 (2027-01-05)")
         self.assertEqual(section.split("\n", 2)[2], self.unreleased().split("\n", 2)[2])
-        self.check_notes_come_first(released)
-        with self.assertRaises(AssertionError):  # a version or date while still unreleased is refused
+        self.check_notes_placed(released)
+        # Regression: the notes had to be the newest section, so the next section added above them, or a
+        # later phase citing the same proposal, turned the gate red. Both above the released notes still pass.
+        later = released.replace(f"\n{heading}\n", (
+            f"\n## Unreleased\n\nHarness independence, phase 2 ({self.PROPOSAL}).\n"
+            f"\n## 9.9.1 (2027-02-01)\n\nA patch release; see {self.PROPOSAL}.\n\n{heading}\n"), 1)
+        self.assertEqual(self.notes_in(later), (heading, section))
+        self.check_notes_placed(later)
+        with self.assertRaisesRegex(AssertionError, "while unreleased, the heading has no version or date"):
             self.notes_in(self.CHANGELOG.replace("\n## Unreleased\n", "\n## Unreleased (0.9.0)\n", 1))
 
-    def test_the_unreleased_notes_come_first_and_migrate_each_change(self) -> None:
-        self.check_notes_come_first(self.CHANGELOG)
+    def test_the_unreleased_notes_sit_above_the_last_release_and_migrate_each_change(self) -> None:
+        self.check_notes_placed(self.CHANGELOG)
         notes = " ".join(self.unreleased().split())
         self.assertIn("docs/proposals/harness-independence.md", notes)
         for role in prompt.ROLES:

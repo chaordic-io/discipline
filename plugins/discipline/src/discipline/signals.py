@@ -894,7 +894,7 @@ def escaped_fixes(root: Path, window_days: int, fix_tasks: set[str], reviewed_ta
     a line written at most `window_days` before the fix by a commit the records show reviewed
     (`is_reviewed`) escaped review. A batch commit naming fix tasks and other tasks is the fix only in
     the files the fix tasks own (`fix_owns`: {task id: its `owns`}), not in the other tasks' edits
-    (assumed 2026-12-29, not confirmed; docs/assumptions/harness-independence.md#a19); a commit whose tasks
+    (docs/decisions/2026-12-30-only-the-files-a-batch-commit-s-fix-tasks-own-count-as-its-f.md); a commit whose tasks
     are all fix tasks, or none of them (a hand-written `Fixes:`), is blamed whole. One event per (fix,
     commit escaped from): {kind: "fix", fix, subject, fixes, fixTask, escapedFrom, task, how, lens (None:
     a commit's review names no lens), lines, at, afterDays}."""

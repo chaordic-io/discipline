@@ -316,8 +316,8 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   and its spaces collapsed, a commit name (4 to 64 hexadecimal characters) lower case and a task id in
   its one spelling, duplicates dropped, several lines read as one. A value is a commit when it resolves
   to a commit of the repository (abbreviated or full), a task id when it has the form
-  `<proposal>/<NN>`, whether or not the task file is still there
-  (assumed 2026-12-29, not confirmed; docs/assumptions/harness-independence.md#a17), and anything else is kept and
+  `<proposal>/<NN>`, whether or not the task file is still there (decision
+  docs/decisions/2026-12-30-a-fixes-value-of-the-form-proposal-nn-is-a-task-id-whether-o.md), and anything else is kept and
   flagged as unresolved; `discipline trace` shows each commit's values, an unresolved one marked
   "(unresolved)". `discipline build commit` writes it, after the `Proposal:` trailers and before
   `Approved-by:` and `Verified:`, one line per fix task of the commit. A fix task names what it fixes in
@@ -325,8 +325,8 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   ...`), or builds an answered assumption or review question (`from:`) whose settled line says it was
   "changed from what was built": it then fixes the task that built the guess, as the checklist names it
   (no `Fixes:` line when it names none). A task building an answer where nothing was built (a blocking
-  question), and one whose answer kept the guess, fix nothing
-  (assumed 2026-12-29, not confirmed; docs/assumptions/harness-independence.md#a14). The working skill
+  question), and one whose answer kept the guess, fix nothing (decision
+  docs/decisions/2026-12-30-a-fix-task-has-fixes-in-its-front-matter-or-builds-an-answer.md). The working skill
   and the `.agents/WORKING.md` template tell people and agents to add it to a fix they commit by hand.
 - **The smoke command** (docs/proposals/gate-speed.md §3.8, build step 12; decision
   docs/decisions/2026-12-14-the-smoke-command-runs-in-its-own-process-group-is-never-reu.md): `smoke` in
@@ -420,18 +420,19 @@ One signal reads the commits' `Verified:` lines (docs/proposals/gate-speed.md §
 One signal counts the defects that got past review (docs/proposals/harness-independence.md §3.12,
 build step 4):
 - **`escaped`, escaped defects:** two kinds of event, each naming the fix, what it escaped from, the
-  lens where known and the days between, within the rework window, `retro.reworkDays`, 14 days by
-  default (assumed 2026-12-29, not confirmed; docs/assumptions/harness-independence.md#a15).
+  lens where known and the days between, within the escaped-defect window, `retro.escapedDays`, 90 days
+  by default (decision docs/decisions/2026-12-30-escaped-defects-have-their-own-window-retro-escapeddays-90-d.md;
+  until task harness-independence/06 builds it, the code still uses the rework window, `retro.reworkDays`).
   (a) A fix of reviewed lines: a commit (merges aside) carrying `Fixes:`, or whose `Task:` trailer names
   a fix task (in a commit that also names tasks that are not fix tasks, only the files the fix tasks
   own are blamed; a commit whose tasks are all fix tasks, or that has only a hand-written `Fixes:`, is
-  blamed whole (assumed 2026-12-29, not confirmed; docs/assumptions/harness-independence.md#a19)),
+  blamed whole (decision docs/decisions/2026-12-30-only-the-files-a-batch-commit-s-fix-tasks-own-count-as-its-f.md)),
   whose changed or deleted lines (records aside, as for rework) blame to a commit the
   records show reviewed before the fix: its `Verified:` line names `review`, or a task its `Task:`
   trailer names had every lens of its units reviewed after it was built (the ledger, as `discipline
   tasks` judges it). One event per (fix, commit escaped from), with the lines, and the fix counted once
   however many commits it escaped from; its lens is unknown (a commit's review names none). Only the lines a fix changes count: a fix that only adds lines blames
-  nothing (assumed 2026-12-29, not confirmed; docs/assumptions/harness-independence.md#a18).
+  nothing (decision docs/decisions/2026-12-30-a-fix-that-only-adds-lines-blames-nothing.md).
   (b) A finding in code the same lens passed before: a confirmed defect (fixed, or rejected by the
   fixer; questions aside) whose first row records its file, its line and the tree it was raised on
   (`run`; `discipline review record` pins it, as it does the bases, so `git gc` keeps it), within the
@@ -441,7 +442,7 @@ build step 4):
   line (it is not among the lines changed from the passed tree to the raised one). The
   event names the commit whose tree it is (none when the lens passed an uncommitted state) and the
   tree. The line is judged by position, so a finding about new code that points at an unchanged line
-  counts (assumed 2026-12-29, not confirmed; docs/assumptions/harness-independence.md#a16). Where the
+  counts (decision docs/decisions/2026-12-30-a-finding-is-placed-in-code-a-lens-passed-by-its-line-positi.md). Where the
   records can't tell, the finding is counted apart (`untold`, by why: no file and line, no raised tree
   or it is gone, no tree known for any earlier pass) and never guessed. The pinned trees are local to
   the clone (`refs/review/trees/` is never pushed), so another clone counts those findings apart too.

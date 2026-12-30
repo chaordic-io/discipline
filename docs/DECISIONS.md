@@ -8,6 +8,17 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
+| 2026-12-30 | [The harness-independence subsection is appended as SPEC section 6.8](decisions/2026-12-30-the-harness-independence-subsection-is-appended-as-spec-sect.md) | product | people (maintainer) | method |  |
+| 2026-12-30 | [The CHANGELOG says in one line that overrides.rules may be replaced before 0.9.0](decisions/2026-12-30-the-changelog-says-in-one-line-that-overrides-rules-may-be-r.md) | product | people (maintainer) | method |  |
+| 2026-12-30 | [STATUS marks a phase done in the change that completes it](decisions/2026-12-30-status-marks-a-phase-done-in-the-change-that-completes-it.md) | product | people (maintainer) | method |  |
+| 2026-12-30 | [SPEC section 0's users line stays as it is until after harness-independence phase 2](decisions/2026-12-30-spec-section-0-s-users-line-stays-as-it-is-until-after-harne.md) | product | people (maintainer) | method |  |
+| 2026-12-30 | [Only the files a batch commit's fix tasks own count as its fix](decisions/2026-12-30-only-the-files-a-batch-commit-s-fix-tasks-own-count-as-its-f.md) | product | people (maintainer) | method |  |
+| 2026-12-30 | [Escaped defects have their own window, retro.escapedDays, 90 days by default](decisions/2026-12-30-escaped-defects-have-their-own-window-retro-escapeddays-90-d.md) | product | people (maintainer) | method |  |
+| 2026-12-30 | [A project's own copy of a workflow keeps working in 0.9.0](decisions/2026-12-30-a-project-s-own-copy-of-a-workflow-keeps-working-in-0-9-0.md) | product | people (maintainer) | method |  |
+| 2026-12-30 | [A Fixes: value of the form proposal/NN is a task id, whether or not the task file exists](decisions/2026-12-30-a-fixes-value-of-the-form-proposal-nn-is-a-task-id-whether-o.md) | product | people (maintainer) | method |  |
+| 2026-12-30 | [A fix that only adds lines blames nothing](decisions/2026-12-30-a-fix-that-only-adds-lines-blames-nothing.md) | product | people (maintainer) | method |  |
+| 2026-12-30 | [A fix task has fixes: in its front matter, or builds an answer that changed what was built](decisions/2026-12-30-a-fix-task-has-fixes-in-its-front-matter-or-builds-an-answer.md) | product | people (maintainer) | method |  |
+| 2026-12-30 | [A finding is placed in code a lens passed by its line position](decisions/2026-12-30-a-finding-is-placed-in-code-a-lens-passed-by-its-line-positi.md) | product | people (maintainer) | method |  |
 | 2026-12-29 | [The next release is 0.9.0, with no intermediate releases](decisions/2026-12-29-the-next-release-is-0-9-0-with-no-intermediate-releases.md) | product | people (maintainer) | method |  |
 | 2026-12-29 | [The maintainer confirms the accept-to-build assumptions as built](decisions/2026-12-29-the-maintainer-confirms-the-accept-to-build-assumptions-as-b.md) | product | people (Wille Faler) | method |  |
 | 2026-12-29 | [Escaped defects are read from blame and the review trees, never stored](decisions/2026-12-29-escaped-defects-are-read-from-blame-and-the-review-trees-nev.md) | technical | agent | method |  |

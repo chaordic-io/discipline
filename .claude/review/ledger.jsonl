@@ -935,3 +935,17 @@
 {"at": 1798553482793, "hash": "5092b5de76b092ec", "lens": "duplication", "unit": "method"}
 {"at": 1798553482793, "hash": "5092b5de76b092ec", "lens": "simplicity", "unit": "method"}
 {"at": 1798553482793, "hash": "5092b5de76b092ec", "lens": "security", "unit": "method"}
+{"at": 1798641959110, "hash": "7e3d5658c1d16b60", "lens": "security", "unit": "cli"}
+{"at": 1798641959110, "hash": "7e3d5658c1d16b60", "lens": "behaviour", "unit": "cli"}
+{"at": 1798641959110, "hash": "7e3d5658c1d16b60", "lens": "tests", "unit": "cli"}
+{"at": 1798641959110, "hash": "7e3d5658c1d16b60", "lens": "architecture", "unit": "cli"}
+{"at": 1798641959110, "hash": "7e3d5658c1d16b60", "lens": "duplication", "unit": "cli"}
+{"at": 1798641959110, "hash": "7e3d5658c1d16b60", "lens": "simplicity", "unit": "cli"}
+{"at": 1798641959110, "hash": "1d22a6a1074673e2", "lens": "contracts", "unit": "cli"}
+{"at": 1798641959110, "hash": "55a7bd8c22faa3dd", "lens": "security", "unit": "feedback"}
+{"at": 1798641959110, "hash": "55a7bd8c22faa3dd", "lens": "behaviour", "unit": "feedback"}
+{"at": 1798641959110, "hash": "55a7bd8c22faa3dd", "lens": "tests", "unit": "feedback"}
+{"at": 1798641959110, "hash": "55a7bd8c22faa3dd", "lens": "architecture", "unit": "feedback"}
+{"at": 1798641959110, "hash": "55a7bd8c22faa3dd", "lens": "duplication", "unit": "feedback"}
+{"at": 1798641959110, "hash": "55a7bd8c22faa3dd", "lens": "simplicity", "unit": "feedback"}
+{"at": 1798641959110, "hash": "8c7e82feffb3f52a", "lens": "contracts", "unit": "feedback"}
