@@ -1242,6 +1242,50 @@ makes it whole. Built so far:
   meet.
 - **The answers role:** `discipline prompt answers` (§6.6).
 
+#### Pipeline files (task dag-runner/05, `pipelines.py`)
+
+- **The files:** `.discipline/pipelines/build.yaml` and `review.yaml` in the project, else the plugin's
+  defaults, `src/discipline/pipelines/build.yaml` and `review.yaml` (package data: the wheel takes the
+  whole `src/discipline/` folder, as it does `lenses.yaml`), read with the YAML subset of §5. A missing
+  file means the default, and the command says so. Each has `version: 1`, then `stages`, a list of
+  mappings in the loops' order (dag-runner §3.4), every stage with a comment saying what it does:
+  - build: `answers, slice, pending, plan, build, verify, repair, review, commit, batch-repair, deliver,
+    push, record`; review: `plan, review, verify, second-verify, touched, fix, delta, record`;
+  - every stage has `kind`, `concurrency` (steps at once) and `idle` (minutes); the stages an agent does
+    have `role` and `readOnly` (build: `answers` answers, `slice` slicer, `build` builder, `repair`
+    repairer, `batch-repair` batch-repairer; review: `review` reviewer, `verify` skeptic, `second-verify`
+    second-verifier, `fix` fixer, `delta` delta-reviewer); the bounds are `repairs: 1` (repair,
+    batch-repair) and `maxDelta: 2` (delta); the build `plan` has `maxTasks`, `batch {tasks, lines?}` and
+    `proposals: accepted` (as `slice` has), the review `plan` `maxUnits: 8`; the reviewers, skeptics and
+    second verifiers run 8 at once, as the review loop runs one per unit.
+- **The hash** of a pipeline is the SHA-256 of its canonical JSON (keys sorted, no spaces), for the run's
+  evidence line.
+- **The fixed rules,** checked by `discipline check` and when a run starts, each broken one refused in a
+  line naming the file and the line: an unknown `version` or stage `kind`; a stage twice; a stage missing
+  that isn't optional (only `answers` and `push`, which runs only when `commits.push` is `agent`, may be
+  dropped), a missing `verify` saying "the full gate must run before a commit"; a stage before one it
+  depends on (`commit` before `verify` or `review` among them; stages that don't depend on each other,
+  such as `slice` and `pending`, may be reordered); a value of the wrong type (`concurrency` and the
+  build `plan`'s numbers whole numbers of at least 1, the bounds of at least 0, `idle` a positive
+  number); a stage's `role` other than its kind's, or a role on a stage the CLI does; a writing role
+  (builder, repairer, batch-repairer, fixer, slicer, answers) marked read-only, or a read-only one given
+  write; `proposals` other than `accepted`; and a role its runner can't do (task 04's resolution,
+  "Roles to runners"). A key the pipeline doesn't read is a warning, and one starting with `_` a comment.
+  (Requiring every non-optional stage, the stage-to-role pairs, and `proposals: accepted` as how a file
+  could build an unaccepted proposal: assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md.)
+- **`discipline pipelines show [build|review]`** prints each pipeline in effect (both without a name),
+  where it came from and its hash, then the file and any broken rule; exit 1 when a rule is broken.
+- **`discipline pipelines init`** writes the defaults into `.discipline/pipelines/`, comments kept,
+  filled from the project settings: `build.maxTasks` and `build.batch` into the build `plan`,
+  `build.concurrency` into `build`, `verify` and `repair`; a malformed setting leaves the default. The
+  review pipeline's limits are the review loop's defaults, as the settings have none yet (assumed
+  2026-12-31, not confirmed; docs/assumptions/dag-runner.md). A file that exists is kept, and init says
+  so.
+- **`discipline pipelines diff --default [build|review]`** prints a unified diff of the project's copy
+  against the current default filled from the project settings, so a copy `init` wrote shows no
+  difference until someone tunes it (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md);
+  with no copy it says the default is in effect. Exit 0.
+
 ## 7. Phases
 
 <!-- What is built, what is next, what is deliberately out of scope. -->

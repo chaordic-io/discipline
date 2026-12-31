@@ -1,0 +1,90 @@
+# The build pipeline: what `discipline run build` does, stage by stage (docs/SPEC.md §6.9 "Pipeline files";
+# docs/proposals/dag-runner.md §3.4, §3.7). It builds the tasks of accepted proposals, as the build loop
+# (`/discipline:build-loop`) does.
+#
+# `discipline pipelines init` writes this file into `.discipline/pipelines/build.yaml`, filled from the
+# project's settings (`build.maxTasks`, `build.batch`, `build.concurrency`); `discipline pipelines diff
+# --default` shows how a project's copy differs from the plugin's current default.
+#
+# What a copy may change: drop an optional stage (`answers`; `push`), reorder stages that don't depend on
+# each other (`slice` and `pending`), and tune the numbers. What it may not (the fixed rules, checked by
+# `discipline check` and when a run starts): an unknown `version` or stage `kind`; `commit` before `verify`
+# or `review`; no `verify` (the full gate) before the commit; a writing role marked read-only; building
+# a proposal that isn't accepted; a role with no runner that can do it (`runners:` in the settings).
+#
+# Each stage: `kind` (what it does); `role` and `readOnly` where an agent does it (its prompt is
+# `discipline prompt <role>`); `concurrency` (how many of its steps run at once); `idle` (minutes of no
+# output and no CPU time before a step counts as stalled); and its bounds.
+version: 1
+stages:
+  # Optional. Process the assumptions people answered (`/discipline:answers`) before anything is built.
+  - kind: answers
+    role: answers
+    readOnly: false
+    concurrency: 1
+    idle: 10
+  # Write the tasks of accepted proposals that have none yet (`discipline build sliced`).
+  - kind: slice
+    role: slicer
+    readOnly: false
+    proposals: accepted
+    concurrency: 1
+    idle: 10
+  # Review and commit the tasks built earlier and not committed yet.
+  - kind: pending
+    concurrency: 1
+    idle: 10
+  # What can start (`discipline build plan`): at most `maxTasks` tasks this run, `batch` of them (and, with
+  # `lines`, at most that many changed lines) before one review, one full gate and one commit.
+  - kind: plan
+    proposals: accepted
+    maxTasks: 8
+    batch:
+      tasks: 1
+    concurrency: 1
+    idle: 10
+  # One builder per task, inside the task's paths (`discipline build prepare`, then `build integrate`);
+  # more than 1 at once builds in parallel worktrees.
+  - kind: build
+    role: builder
+    readOnly: false
+    concurrency: 1
+    idle: 10
+  # The task's checks: `discipline tasks built --strict` runs the gate (the affected checks in a batch).
+  - kind: verify
+    concurrency: 1
+    idle: 10
+  # A task whose checks fail gets one repairer, then is verified again.
+  - kind: repair
+    role: repairer
+    readOnly: false
+    repairs: 1
+    concurrency: 1
+    idle: 10
+  # When the batch closes: the review pipeline (review.yaml) over the units it changed.
+  - kind: review
+    concurrency: 1
+    idle: 10
+  # `discipline build commit --reviewed`: the full gate on exactly what is committed, then the commit.
+  - kind: commit
+    concurrency: 1
+    idle: 10
+  # A batch whose commit gate fails gets one batch repairer, then the commit is tried again.
+  - kind: batch-repair
+    role: batch-repairer
+    readOnly: false
+    repairs: 1
+    concurrency: 1
+    idle: 10
+  # The run branch's commit delivered to the target by merge, one delivery at a time.
+  - kind: deliver
+    concurrency: 1
+    idle: 10
+  # Optional. `discipline build push`, only when the settings let agents push (`commits.push: agent`).
+  - kind: push
+    concurrency: 1
+    idle: 10
+  # `discipline build record`: the run's outcome in the records.
+  - kind: record
+    concurrency: 1
+    idle: 10

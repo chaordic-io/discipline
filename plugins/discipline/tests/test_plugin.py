@@ -1204,6 +1204,17 @@ class CliTest(unittest.TestCase):
         self.assertTrue(named)
         self.assertEqual(sorted(named - set(cli.COMMANDS)), [])
 
+    def test_every_help_names_only_commands_that_exist(self):
+        # Regression (review cli#2, run 1798687951658, E10): the usage and `pipelines --help` named
+        # `discipline run`, which isn't built yet.
+        from discipline import cli  # noqa: PLC0415
+        texts = {"cli.__doc__": cli.__doc__ or ""}
+        for name in cli.COMMANDS:
+            texts[name] = subprocess.run([DISCIPLINE, name, "--help"], capture_output=True, text=True).stdout
+        for where, out in texts.items():
+            named = set(re.findall(r"`discipline ([a-z][\w-]*)", out))
+            self.assertEqual(sorted(named - set(cli.COMMANDS)), [], where)
+
     def test_the_help_names_every_subcommand(self):
         from discipline import cli  # noqa: PLC0415
         for name in cli.COMMANDS:

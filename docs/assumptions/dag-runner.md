@@ -202,4 +202,58 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] It should have been a task of its own
   - [ ] Other:
 
+- [ ] **A32. Which stages may a pipeline file drop?** — built (task dag-runner/05 · plugins/discipline/src/discipline/pipelines.py rules (OPTIONAL); docs/SPEC.md §6.9 'Pipeline files')
+  The brief says a file 'may drop the optional stages', which implies the rest are required; dropping `touched` or `record` would silently lose a check or the records.
+  - [x] Only the optional ones (`answers`, `push`); every other stage is required, once _(recommended, built)_
+  - [ ] Only those the proposal names explicitly (`verify`, `review` before `commit`); any other stage may be dropped
+  - [ ] Other:
+
+- [ ] **A33. Can a file give a stage a different role?** — built (task dag-runner/05 · plugins/discipline/src/discipline/pipelines.py ROLE_OF)
+  A builder's prompt on a review stage is never meaningful, and a free role would let a file turn a read-only step into a writing one.
+  - [x] No: each stage kind has one fixed role (or none for the CLI's stages); another role is refused _(recommended, built)_
+  - [ ] Yes: any known role, checked only for read-only agreement and a runner
+  - [ ] Other:
+
+- [ ] **A34. How could a pipeline file 'build an unaccepted proposal', and how is that refused?** — built (task dag-runner/05 · plugins/discipline/src/discipline/pipelines/build.yaml (slice, plan); pipelines.py ACCEPTED)
+  The brief lists the rule but no field it applies to; an explicit `proposals: accepted` makes the rule visible and checkable.
+  - [x] Through a `proposals` key on the `slice` and build `plan` stages, which must be `accepted` _(recommended, built)_
+  - [ ] No key at all: the rule is left to the engine (task 07)
+  - [ ] Other:
+
+- [ ] **A35. Where do the review pipeline's limits come from when `init` fills the defaults?** — built (task dag-runner/05 · plugins/discipline/src/discipline/pipelines.py _fills; docs/SPEC.md §6.9)
+  The brief says to fill from 'the review limits', but no such setting exists; maxUnits and maxDelta are only workflow arguments today.
+  - [x] The review loop's defaults (maxUnits 8, maxDelta 2): the project settings have no review limits yet _(recommended, built)_
+  - [ ] A new `review:` key in the project settings (config.py, not this task's path)
+  - [ ] Other:
+
+- [ ] **A36. What does `pipelines diff --default` compare the project's copy against?** — built (task dag-runner/05 · plugins/discipline/src/discipline/pipelines.py diff)
+  Comparing against the filled default shows only what someone tuned by hand.
+  - [x] The current default filled from the project's settings, so a fresh `init` copy shows no difference _(recommended, built)_
+  - [ ] The plugin's raw default, so the settings' numbers show as differences
+  - [ ] Other:
+
+- [ ] **A37. What is the reviewers', skeptics' and second verifiers' default concurrency?** — built (task dag-runner/05 · plugins/discipline/src/discipline/pipelines/review.yaml)
+  The workflow spawns them per unit at once; the default should match that.
+  - [x] 8 (the default maxUnits), as the review loop runs one per unit in parallel _(recommended, built)_
+  - [ ] 1
+  - [ ] Other:
+
+- [ ] **A38. What exit code does `pipelines diff --default` use?** — built (task dag-runner/05 · plugins/discipline/src/discipline/pipelines.py main)
+  It is a query command; exit 0 keeps it out of the way of scripts that run it to look.
+  - [x] 0 always (it prints the diff, or says the copy is the default) _(recommended, built)_
+  - [ ] 1 when the copy differs, as diff(1) does
+  - [ ] Other:
+
+- [ ] **A39. Is a key a pipeline doesn't read a problem or a warning?** — built (task dag-runner/05 · plugins/discipline/src/discipline/pipelines.py rules)
+  The brief's tricky inputs include an unknown key without saying how it is treated.
+  - [x] A warning, as unknown keys are for the configs (SPEC §5); a key starting with `_` is a comment _(recommended, built)_
+  - [ ] A problem that refuses the pipeline
+  - [ ] Other:
+
+- [ ] **A40. Task dag-runner/05 could not be finished inside its paths: the build loop widened them by README.md, plugins/discipline/README.md. Does the widening stand?** — built (task dag-runner/05 · README.md, plugins/discipline/README.md)
+  Why: README.md: The README's command table must have a `discipline pipelines` row naming show, init and diff (tests/test_plugin.py test_the_command_table_names_every_command_and_subcommand), now that cli.py registers the command as the brief asks.; plugins/discipline/README.md: Its command list after '`discipline help` lists the commands:' must name exactly cli.COMMANDS (tests/test_plugin.py test_the_plugin_readme_lists_exactly_the_cli_s_commands), and `pipelines` is now one of them. Ordered after it: dag-runner/12 (their `depends-on`).
+  - [x] Confirmed: the task needed these paths, and the widening stands _(recommended, built)_
+  - [ ] It should have been a task of its own
+  - [ ] Other:
+
 ## Settled

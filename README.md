@@ -1077,6 +1077,7 @@ trailers or without a `Verified:` line, over-budget handover files.
 | `discipline overlays [--json]` | The project's overlays and what each adds to. |
 | `discipline lenses show · apply · check` | The lenses the profile selects, and why, from the plugin's lens registry and the profile's own rules (`customLenses` with `when`, `overrides.rules`). |
 | `discipline lenses new NAME --why R` | Add a lens of the project's own: its checklist, profile entry and review-context section. |
+| `discipline pipelines show · init · diff` | The pipeline files the DAG runner is to execute (phase 2, in progress; the workflows stay the default): `show [build\|review]` prints the pipeline in effect and where it came from (`.discipline/pipelines/<name>.yaml`, else the plugin's default); `init` writes the defaults into `.discipline/pipelines/`, filled from the project's settings, never overwriting a file; `diff --default` prints the project's copy against the current default. `discipline check` runs the fixed rules on the project's copies. |
 | `discipline work [--list]` | This branch's work file, created if missing; or every branch in flight, from git. |
 | `discipline spec-rules` · `ai-evals` · `handover` | The individual checks, with details. |
 | `discipline doc engineering · working · stack · bootstrap · upgrade · answers · retro · tasks` | The guides, as text (for subagents and outside Claude Code). |

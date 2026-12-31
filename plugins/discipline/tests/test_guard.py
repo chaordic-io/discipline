@@ -63,6 +63,17 @@ class GuardTest(unittest.TestCase):
         for cmd in ("discipline config migrate --dry-run", "discipline config --help"):
             self.assertFalse(self.denied(bash(cmd)), cmd)
 
+    def test_pipelines_init_is_denied_to_the_reader_but_show_and_diff_are_not(self):
+        """Review finding cli#1 (run 1798687951658): `discipline pipelines init` writes
+        .discipline/pipelines/*.yaml; `show` and `diff` only read."""
+        for cmd in ("discipline pipelines init", "plugins/discipline/bin/discipline pipelines init",
+                    "discipline pipelines show; discipline pipelines init"):
+            self.assertTrue(self.denied(bash(cmd)), cmd)
+        for cmd in ("discipline pipelines show", "discipline pipelines show build",
+                    "discipline pipelines diff --default", "discipline pipelines diff --default review",
+                    "discipline pipelines --help"):
+            self.assertFalse(self.denied(bash(cmd)), cmd)
+
     def test_review_cover_is_denied_to_the_reader_but_its_dry_run_is_not(self):
         """Review finding review-loop#2: `discipline review cover` adds paths to the units file, the config
         that decides what a reviewer's own unit holds; `--dry-run` only prints what it would add."""
@@ -202,6 +213,17 @@ class BuilderGuardTest(unittest.TestCase):
         self.slicing()
         self.assertTrue(self.slicer("discipline config migrate"))
         self.assertFalse(self.slicer("discipline config migrate --dry-run"))
+
+    def test_pipelines_init_is_denied_to_a_builder_and_a_slicing_but_show_and_diff_are_not(self):
+        """Review finding cli#1 (run 1798687951658): it writes pipeline files outside a task's paths."""
+        allowed = ("discipline pipelines show", "discipline pipelines diff --default build")
+        self.assertTrue(self.denied("discipline pipelines init"))
+        for command in allowed:
+            self.assertFalse(self.denied(command), command)
+        self.slicing()
+        self.assertTrue(self.slicer("discipline pipelines init"))
+        for command in allowed:
+            self.assertFalse(self.slicer(command), command)
 
     def test_review_cover_is_allowed_to_a_builder_and_a_repairer_but_not_to_a_slicing(self):
         """docs/proposals/tasks-cover-their-files.md §3.5: `tasks built` names `discipline review cover <file>

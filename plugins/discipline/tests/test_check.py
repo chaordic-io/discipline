@@ -230,6 +230,52 @@ class CheckTest(unittest.TestCase):
                 self.assertEqual(len(out["problems"]), 1, out["problems"])
                 self.assertIn(words, out["problems"][0])
 
+    def test_the_pipeline_files_pass_as_the_defaults_and_fail_on_a_broken_fixed_rule(self):
+        """docs/proposals/dag-runner.md §3.7 (task dag-runner/05): no pipeline files (the defaults are in
+        effect) and the defaults written by `discipline pipelines init` pass; a copy that drops `verify`, or
+        maps a role to a runner that can't do it, is a problem naming the file; an unknown key a warning."""
+        self.configured()
+        env = {k: v for k, v in os.environ.items() if k != "DISCIPLINE_FAKE_RUNNER"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(self.repo.check()["problems"], [])
+            r = self.repo.run("pipelines", "init")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = self.repo.check()
+            self.assertEqual((out["rc"], out["problems"]), (0, []))
+            self.assertFalse([w for w in out["warnings"] if w.startswith("pipelines:")])
+            path = self.repo.root / ".discipline/pipelines/build.yaml"
+            default = path.read_text(encoding="utf-8")
+            start = default.index("  - kind: verify\n")
+            path.write_text(default[:start] + default[default.index("  # A task whose checks fail"):], encoding="utf-8")
+            out = self.repo.check()
+            self.assertEqual(out["rc"], 1)
+            self.assertEqual(len(out["problems"]), 1, out["problems"])
+            self.assertRegex(out["problems"][0], r"^pipelines: \.discipline/pipelines/build\.yaml:\d+: no `verify` "
+                                                 r"stage: the full gate must run before a commit$")
+            path.write_text(default.replace("  - kind: plan\n", "  - kind: plan\n    colour: blue\n"), encoding="utf-8")
+            out = self.repo.check()
+            self.assertEqual(out["problems"], [])
+            self.assertTrue(any(w.startswith("pipelines: .discipline/pipelines/build.yaml:") and "colour" in w
+                                for w in out["warnings"]), out["warnings"])
+            path.write_text(default, encoding="utf-8")
+            self.repo.write(".claude/review/project.json", json.dumps({"runners": {"roles": {"fixer": {"runner": "fake"}}}}))
+            problems = self.repo.check()["problems"]
+            self.assertRegex(problems[-1], r"^pipelines: \.discipline/pipelines/review\.yaml:\d+: the role fixer can't "
+                                           "run on the runner fake")
+
+    def test_a_pipeline_file_that_isnt_utf8_is_one_problem_not_a_traceback(self):
+        """Review finding gate#1 (run 1798687951658): `discipline check` reported nothing and died with a
+        UnicodeDecodeError from the pipelines section."""
+        self.configured()
+        path = self.repo.root / ".discipline/pipelines/build.yaml"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"version: 1\n# caf\xe9\n")
+        out = self.repo.check()
+        self.assertEqual(out["rc"], 1)
+        mine = [pr for pr in out["problems"] if pr.startswith("pipelines:")]
+        self.assertEqual(len(mine), 1, out["problems"])
+        self.assertIn(".discipline/pipelines/build.yaml: unreadable:", mine[0])
+
     def test_handover_over_budget_warns_but_passes(self):
         self.configured()
         self.repo.write(".agents/STATUS.md", "x\n" * 151)
@@ -304,7 +350,7 @@ class CliTest(unittest.TestCase):
         self.assertIn("unknown command", r.stderr)
 
     def test_every_command_has_help(self):
-        for cmd in ("check", "review", "lenses"):
+        for cmd in ("check", "review", "lenses", "pipelines"):
             r = subprocess.run([str(PLUGIN / "bin" / "discipline"), cmd, "--help"], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, (cmd, r.stderr))
 

@@ -1,13 +1,20 @@
 ---
 title: 'Pipeline files: the default build.yaml and review.yaml, loading, the fixed rules, discipline pipelines show, init and diff, discipline check on them'
 proposal: docs/proposals/dag-runner.md
-status: ready                # draft | ready | building | built | blocked | dropped
-owns: [plugins/discipline/src/discipline/pipelines.py, plugins/discipline/src/discipline/pipelines/, plugins/discipline/tests/test_pipelines.py, plugins/discipline/src/discipline/check.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/tests/test_check.py] # the paths this task changes; nobody else edits them meanwhile
+status: built                # draft | ready | building | built | blocked | dropped
+owns: [plugins/discipline/src/discipline/pipelines.py, plugins/discipline/src/discipline/pipelines/, plugins/discipline/tests/test_pipelines.py, plugins/discipline/src/discipline/check.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/tests/test_check.py, README.md, plugins/discipline/README.md] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [dag-runner/01, dag-runner/04] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [5, 6.8]               # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_pipelines.py, plugins/discipline/tests/test_check.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-31T03:04:06.088Z'
+base: c1a2ac0b134de4f336aaaebae761462e24456ebe
+built: '2026-12-31T03:31:43.881Z'
+built-tree: 146413ebe4c4a899393ed20129adb2d10a6c91e8
+units: [cli, gate, method, records]
+blocked-by:
+widened: [README.md, plugins/discipline/README.md] # the paths the build loop added to `owns` (`discipline build widen`): once per task
 ---
 
 ## Brief
@@ -62,3 +69,10 @@ Done: the tests below pass and the fast gate is green.
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- Paths widened by the build loop: README.md, plugins/discipline/README.md (README.md: The README's command table must have a `discipline pipelines` row naming show, init and diff (tests/test_plugin.py test_the_command_table_names_every_command_and_subcommand), now that cli.py registers the command as the brief asks.; plugins/discipline/README.md: Its command list after '`discipline help` lists the commands:' must name exactly cli.COMMANDS (tests/test_plugin.py test_the_plugin_readme_lists_exactly_the_cli_s_commands), and `pipelines` is now one of them.); listed as docs/assumptions/dag-runner.md#a40; dag-runner/12 ordered after it.
+
+- `plugins/discipline/src/discipline/pipelines.py` added to review unit records as `plugins/discipline/src/discipline/pipelines.py` (15 of 32 covered files in plugins/discipline/src/discipline/ are in records; by `discipline tasks built`)
+- `plugins/discipline/src/discipline/pipelines/build.yaml` added to review unit records as `plugins/discipline/src/discipline/pipelines/**` (15 of 32 covered files in plugins/discipline/src/discipline/ are in records; by `discipline tasks built`)
+- `plugins/discipline/src/discipline/pipelines/review.yaml` added to review unit records as `plugins/discipline/src/discipline/pipelines/**` (15 of 32 covered files in plugins/discipline/src/discipline/ are in records; by `discipline tasks built`)
+- `plugins/discipline/tests/test_pipelines.py` added to review unit records as `plugins/discipline/tests/test_pipelines.py` (14 of 28 covered files in plugins/discipline/tests/ are in records; by `discipline tasks built`)

@@ -56,6 +56,12 @@
     discipline report [--since D] [--out PATH]
                                       the same signals as one self-contained HTML file with charts
                                       (default .claude/report.html); no scripts, nothing fetched
+    discipline pipelines show [build|review] | init | diff --default [build|review]
+                                      the pipeline files the DAG runner is to execute (phase 2, in
+                                      progress; .discipline/pipelines/, else the plugin's defaults):
+                                      show the one in effect and where it came from, write the defaults
+                                      filled from the settings (never overwriting), diff the project's
+                                      copy against the default
     discipline config migrate [--dry-run]
                                       the older JSON configs (profile, project, units) as YAML, the
                                       same value checked before the JSON file is deleted
@@ -91,6 +97,7 @@ COMMANDS = {
     "retro": ("signals", "main"),
     "report": ("report", "main"),
     "config": ("config", "main"),
+    "pipelines": ("pipelines", "main"),
 }
 
 
