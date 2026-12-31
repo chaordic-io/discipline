@@ -24,7 +24,7 @@ The phase's live run (dag-runner §5) done: run 20261231-112227-05da built, revi
 delivered dag-runner/15 (022a0a8) in 17 min for $2.06; two earlier attempts ($0.26) found fixes a366c4b
 (a run's target branch's work file held back its tasks) and 870ff41 (a denial the agent worked around
 failed its node; assumption dag-runner#a93, departs from the proposal's wording). New follow-ups in
-STATUS. Nothing pushed. Phase 3 proposal written: docs/proposals/runner-benchmark.md (darkbench for the build half, seeded review defects here, TOST equivalence); its §Q being asked. Next: record the answers; ~150 open assumptions to ask as multiple choice
+STATUS. Nothing pushed. Phase 3: docs/proposals/runner-benchmark.md accepted 2026-12-31 (0.8.1's workflows against the runner at main; darkbench for the build half, 60 seeded review cases here; no margin, the maintainer judges; on the subscription, costs at API list price). Tasks 01-05 being built by the build loop; 06-08 drafts (the pilot, the full run, deprecation) wait for the maintainer. darkbench cloned to /workspace/darkbench (git-ignored here; the maintainer pushes from the host); its proposal (D1-D4) not written yet. Next: ~150 open assumptions to ask as multiple choice
 when they want (dag-runner#a93 first); then phase 3 (a proposal of its own, harness-independence §7).
 
 ## In progress
