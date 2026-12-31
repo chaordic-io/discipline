@@ -38,13 +38,17 @@ configurations as dark factories) could be used to prove equivalence.
   defects harvested from this repository's review history (findings fixed, with the code as it was
   before the fix), each reviewed by both loops; recall, false findings, cost and time. The harvest is the
   one `docs/proposals/evals.md` plans, built once for both.
-- **Equivalence, not "no difference found".** A paired comparison that finds no significant difference
-  on 17 tasks proves nothing: it may only be too small to see one. Equivalence is shown the standard way
-  (two one-sided tests): the 90% interval of each paired difference lies inside a margin fixed before the
-  full run. Otherwise the verdict is "inconclusive", never "the same".
+- **The maintainer judges "roughly the same"** (§Q-a 1): the report gives, for each measure, the
+  paired difference `runner − workflow` with its 90% bootstrap interval and its width, beside the
+  spread between attempts of one configuration. No margin is pre-registered. The report never says
+  "the same" on its own: a wide interval is shown as wide, since no difference found on 17 tasks may
+  only mean too few tasks to see one.
+- **On the subscription, costed at API list price:** every run uses the maintainer's Claude
+  subscription through Claude Code's own client, never an API key (darkbench §0); every dollar figure
+  here is the API list-price equivalent Claude Code reports, a measure of size, not money spent.
 - **Pilot, then the full run, each started by a person** (they spend subscription quota). The pilot
-  measures run-to-run spread and cost per run, which set the margins and the number of attempts that
-  are pre-registered for the full run.
+  measures run-to-run spread and cost per run, which set the number of attempts pre-registered for the
+  full run, and the full run is asked for again with the pilot's measured cost (§Q-a 6).
 - **Then the verdict.** Equivalent: the workflows are marked deprecated (README, CHANGELOG, the skills)
   and the session default moves to the runner. Worse or inconclusive: each difference becomes a task
   of this proposal or a new proposal, and the benchmark is run again after it.
@@ -101,10 +105,10 @@ builds no harness, and darkbench stays a separate product that privileges no har
 
 ## 2. Requirements and sources
 
-- **Equivalence testing:** two one-sided tests (TOST), Schuirmann 1987, *J. Pharmacokinet. Biopharm.*
-  15(6):657-680: equivalence at level α holds when the (1 − 2α) confidence interval of the difference
-  lies inside (−δ, +δ); with α = 0.05 that is the 90% interval. The margin δ is fixed before the data
-  is seen. **(verify)** the citation before the step that implements it.
+- **Reading intervals:** a difference whose interval includes 0 is not shown to be absent; "the same"
+  needs an interval narrow enough to rule out a difference that matters (the reasoning of equivalence
+  testing, Schuirmann 1987, *J. Pharmacokinet. Biopharm.* 15(6):657-680, **(verify)**). The report shows
+  the width so the maintainer can read it that way.
 - **darkbench's own rules** (its `docs/SPEC.md`, read 2026-12-31): the paired bootstrap over tasks
   (R-3.4.26), pairing by attempt (R-3.10.9), the pre-registration hash (R-3.4.11), the adapters' rules
   (R-3.6.1 to R-3.6.19), the frozen onboarding (R-3.5.4), subscriptions through the vendors' own clients
@@ -174,6 +178,13 @@ immutable as a tag; what it loses is the release's changelog, which the benchmar
   attempts = 24 build runs, plus 20 review cases × 2 loops. It measures the spread between attempts of
   one configuration, the cost and time per run, and any failure to run at all (a crash in the
   container is a bug here, fixed with a regression test before the full run).
+- **Subscription, list-price figures:** the runs use the maintainer's subscription (Claude Code's
+  login, `claude setup-token` in darkbench's container), never an API key. Claude Code's
+  `total_cost_usd` is the API list-price equivalent whatever the billing, so every figure below, the
+  runner's `--budget usd=…` and darkbench's `list_price_usd` measure that equivalent; what is actually
+  spent is subscription quota (the 5-hour and weekly limits), which the usage guard watches
+  (`--stop-at`, `--stop-at-5h`) *(convention)*. Step 1 also makes the runner record the billing as
+  `subscription` when Claude Code runs on a login, where it records `unknown` today.
 - **The estimate:** last night's live run (a one-line fix, with review) cost $2.06; darkbench's
   instances are larger. A guess of $3-10 list price per build run puts the pilot at $70-250 and a full
   run (17 instances × 2 × 3 attempts = 102 runs) at $300-1,000 list price, plus the review half
@@ -184,20 +195,20 @@ immutable as a tag; what it loses is the release's changelog, which the benchmar
   command, its budget (`--budget usd=…` for the runner; darkbench's own limits for the workflow) and its
   pre-registration hash are printed for the person to start.
 
-### 3.6 The verdict
+### 3.6 The report and the verdict
 
-- **Pre-registered before the full run** *(convention)*: the margins (§Q 1), the attempts, the
-  instances and cases, the seed, the discipline commit; committed in darkbench's pre-registration file
-  and in `bench/preregistration.toml` here; the verdict refuses data from a run whose pre-registration
-  hash differs.
-- **Equivalent** when, for each pre-registered measure, the 90% paired bootstrap interval of
-  `runner − workflow` lies inside its margin; for cost and time, only the upper bound counts (the
-  runner may be cheaper or faster by any amount: a one-sided test) *(convention)*.
-- **Worse** when an interval lies wholly outside its margin on the bad side; **inconclusive** otherwise.
-  Inconclusive with budget left: more attempts (not new instances, which would change what was
-  pre-registered), up to the budget; still inconclusive: reported as such, with the person deciding.
-- **The verdict** is a decision (`--kind product --by together`), with the figures, in
-  `docs/decisions/`, and SPEC §6.9 cites it.
+- **Pre-registered before the full run** *(convention)*: the measures, the attempts, the instances and
+  cases, the seed, the discipline commit; committed in darkbench's pre-registration file and in
+  `bench/preregistration.toml` here; the report refuses data from a run whose pre-registration hash
+  differs. No margin (§Q-a 1).
+- **The report**, per measure (the headline and each component on darkbench; recall, known non-issues
+  raised, cost and time in the review half): each configuration's figure with its interval, the paired
+  difference `runner − workflow` with its 90% paired bootstrap interval and its width, and the spread
+  between attempts of one configuration. A difference whose interval excludes 0 is flagged, on which
+  side; an interval wider than the attempts' spread is flagged as too wide to read *(convention)*.
+- **The verdict is the maintainer's** (§Q-a 1): equivalent, worse (each difference becomes a task or a
+  proposal, and the benchmark runs again after it), or more attempts first. It is recorded as a decision
+  (`--kind product --by people`), with the figures, in `docs/decisions/`, and SPEC §6.9 cites it.
 
 ### 3.7 Deprecation, when equivalent
 
@@ -217,8 +228,10 @@ immutable as a tag; what it loses is the release's changelog, which the benchmar
   (fixed and refuted findings) were set by an independent verifier. Turned down for the build half.
 - **darkbench for the review half too:** a new category of "review" instances there would serve
   discipline's question, not darkbench's purpose (delivered software). Turned down.
-- **A difference test (darkbench's drift, R-3.4.30) instead of equivalence:** reads "no interval
-  excludes 0" as "the same", which more noise makes easier to reach. Turned down.
+- **A pre-registered equivalence margin (two one-sided tests):** the standard way to show "the same"
+  without a person's judgement; turned down by the maintainer (§Q-a 1), who judges from the intervals.
+- **darkbench's drift test alone (R-3.4.30):** reads "no interval excludes 0" as "the same", which more
+  noise makes easier to reach; kept only as the flag in the report, beside each interval's width.
 - **Several models:** a model × orchestration grid answers a different question and multiplies the
   cost; the mixed model (darkbench R-3.4.29) can take it later. One model *(recommended)*, §Q-free.
 - **Waiting for darkbench's 1.0 freeze:** cleaner, but ties phase 3 to darkbench's vetting and terms
@@ -227,8 +240,8 @@ immutable as a tag; what it loses is the release's changelog, which the benchmar
 ## 5. Tests and verification
 
 - **Here:** the harvest and the matcher against real git repositories with seeded review histories
-  (`tests/test_team.py` `Repo`), never this repository's; the statistics (paired bootstrap, the TOST
-  verdict) with property tests over random paired samples, and golden cases worked by hand; the runner
+  (`tests/test_team.py` `Repo`), never this repository's; the statistics (the paired bootstrap and
+  the report's flags) with property tests over random paired samples, and golden cases worked by hand; the runner
   headless in a container-like environment (no TTY, a token in the environment, `HOME` elsewhere).
 - **darkbench:** its own method and gate (its CLAUDE.md), with a fake runner for the `discipline-run`
   adapter, the control agents, and one live smoke run on `tasks/example/hello` for each configuration.
@@ -241,13 +254,13 @@ In this repository:
 
 | # | Step | Estimate |
 |---|---|---|
-| 1 | The runner headless in a container: the token reaches every agent node, no TTY, `HOME` outside the work; `run build --foreground --json` ends with one result and exit code; a smoke on darkbench's `tasks/example/hello` with each loop | 2 h |
+| 1 | The runner headless in a container: the token reaches every agent node, no TTY, `HOME` outside the work; billing recorded as `subscription` on a login; `run build --foreground --json` ends with one result and exit code; a smoke on darkbench's `tasks/example/hello` with each loop | 2 h |
 | 2 | `bench/` and `discipline bench harvest` (here, not in the plugin): review cases from `history.jsonl` and `refs/review/trees/`, known non-issues, the stratified seeded sample | 3 h |
 | 3 | The review-half driver: each case in a clean worktree at its tree, both loops, findings collected with cost and time | 3 h |
-| 4 | The matcher and the statistics: matching by file, line and kind; the paired bootstrap; the TOST verdict, for the review half (and as a reference implementation for darkbench's step D3) | 2.5 h |
-| 5 | `bench/preregistration.toml`, its hash, and the verdict refusing data from a different one | 1 h |
+| 4 | The matcher and the statistics: matching by file, line and kind; the paired bootstrap and the report of §3.6 for the review half | 2 h |
+| 5 | `bench/preregistration.toml`, its hash, and the report refusing data from a different one | 1 h |
 | 6 | The pilot (a person starts it, §3.5): runs, the spread and cost reported, fixes for what broke | 1 h of work, plus the runs |
-| 7 | The full run (a person starts it) and the verdict as a decision | 1 h of work, plus the runs |
+| 7 | The full run (a person starts it, after a second go-ahead with the pilot's cost), the report, and the maintainer's verdict as a decision | 1 h of work, plus the runs |
 | 8 | Deprecation when equivalent (§3.7): README, CHANGELOG, the skills, the pinning tests; or, when not, the tasks for each difference | 1.5 h |
 
 In darkbench (its own proposal, built and committed there, §Q 2):
@@ -256,7 +269,7 @@ In darkbench (its own proposal, built and committed there, §Q 2):
 |---|---|---|
 | D1 | The `discipline-run` adapter, with the `discipline` adapter, both pinning a commit (§3.4) | 3 h |
 | D2 | The run image with Claude Code and Python 3.10+ (its A128) | 3 h |
-| D3 | `report --equivalence A B --margin …`: TOST over the paired bootstrap | 2.5 h |
+| D3 | `report --compare A B`: the paired differences with their intervals and widths beside the attempts' spread (§3.6), over the existing paired bootstrap | 2 h |
 | D4 | The pre-registration of this comparison, and the smoke runs | 1.5 h |
 
 ## Q. Questions for the user
@@ -292,5 +305,21 @@ In darkbench (its own proposal, built and committed there, §Q 2):
    only print a notice; (c) both stay as they are until removal.
 
 ## Q-a. Answers
+
+The maintainer, 2026-12-31, in the conversation this proposal came from (darkbench is theirs: "we can
+also adjust it if necessary and commit changes back"; and the runs stay within the subscription, their
+costs measured as API equivalents):
+
+1. **Margins:** none. The report gives the intervals and figures, and the maintainer judges whether they
+   are roughly the same (§3.6).
+2. **darkbench's part:** built by this session, in a darkbench checkout outside this repository, as a
+   proposal there with its gate, committed there, never pushed.
+3. **Pinning:** a commit SHA of `main` (§3.4), as recommended.
+4. **Graders:** the pilot split as it is, unvetted graders included, as recommended.
+5. **The review half:** 60 cases, stratified by lens, as recommended.
+6. **Budget:** the pilot now; the full run asked for again with the pilot's measured cost, as
+   recommended. Within the subscription; costs are API list-price equivalents (§3.5).
+7. **Deprecation:** the `build-loop` and `review-loop` skills start the runner and say the workflow is
+   deprecated; the workflows stay callable by name until phase 8, as recommended.
 
 ## Built
