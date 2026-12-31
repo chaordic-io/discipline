@@ -10,9 +10,9 @@ release adds without breaking and only a major one needs migration steps.
 Harness independence, phase 1 (docs/proposals/harness-independence.md, tasks harness-independence/01
 to 05): the groundwork for running the loops with other agent harnesses, built into the CLI and its
 records. discipline orchestrates and verifies, and the harness acts: it calls no model API and runs no
-agent's tool loop (docs/SPEC.md §0 and §6.8). The loops still run on Claude Code's workflow runtime, the
-only harness they run on in this release; the DAG runner in the CLI and the Codex, Copilot and Pi
-adapters are later phases, each a proposal of its own.
+agent's tool loop (docs/SPEC.md §0 and §6.8). In a Claude Code session the loops still run on its
+workflow runtime; phase 2, below, adds the DAG runner in the CLI, with Claude Code as its one harness.
+The Codex, Copilot and Pi adapters are later phases, each a proposal of its own.
 
 - **`discipline prompt <role>`.** Every role's agent prompt in both loops is built by the CLI: `builder`,
   `repairer`, `batch-repairer`, `slicer` (build loop); `reviewer`, `skeptic`, `second-verifier`, `fixer`,
@@ -97,6 +97,48 @@ adapters are later phases, each a proposal of its own.
   - **A new `discipline check` problem:** two unfinished tasks of one proposal that own the same path
     (or one a folder of the other's path) with no `depends-on` between them, directly or through other
     tasks. The build loop refuses a slicing that leaves such a pair.
+- **The DAG runner** (harness independence, phase 2: docs/proposals/dag-runner.md, tasks dag-runner/01 to
+  11 and 13; docs/SPEC.md §6.9; decision
+  docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs.md). The build
+  and review loops can run as a graph in the CLI, outside a Claude Code session or several at once. The
+  workflows stay the default in a session (`/discipline:build-loop`, `/discipline:review-loop`) until
+  phase 3's benchmark.
+  - **`discipline run build [--proposal P ...] [--max N]` and `discipline run review [--units U ...] [--lenses L ...]
+    [--max-units N]`** start a run, detached unless `--foreground` (`--json` for its result), with
+    `--budget steps=N,minutes=M,usd=X`, `--target BRANCH` and the usage guard (`--stop-at`,
+    `--stop-at-5h`, Claude Code only). `discipline run status [RUN] [--watch] [--json]` lists the runs,
+    or one run's nodes, with progress, cost, tokens, stalls and an ETA range from earlier runs;
+    `discipline run stop` ends a run's agents and leaves it resumable; `discipline run resume` continues
+    a stopped or crashed run from its events; `discipline run deliver` retries a delivery that waited;
+    `discipline run doctor [--runner R]` probes each mapped runner headless. `discipline report` gains a
+    section of the runs.
+  - **Build runs scoped to proposals** (task dag-runner/13): `discipline run build --proposal P ...` builds
+    and slices only those proposals' tasks; a name that is no proposal on the target branch is refused at
+    start, and the scope goes into `run.json` and `run status`. `discipline build plan --proposal P ...`
+    does the same for the plan: it picks, lists (waiting, blocked, pending review, approval) and slices
+    only their tasks and names the scope in a new `proposals` key (`[]` without one). Other proposals'
+    tasks still claim their paths and hold back the scope's tasks that depend on them; their ready tasks
+    are never picked and their built ones are left to an unscoped run (decision
+    docs/decisions/2026-12-31-a-scoped-build-plan-holds-other-proposals-ready-tasks-back-k.md). Without
+    `--proposal` nothing changes.
+  - **A worktree and branch per run:** `.discipline/worktrees/<run>/` on `discipline/run/<run>`, with an
+    optional `worktreeSetup` command in the project settings; runs claim their tasks, units and paths in
+    git's common directory, so plans leave out what another run holds, and deliver each gated commit to
+    the target by merge (a fast-forward, or a merge commit gated on its own tree), one delivery at a
+    time, never pushing unless `commits.push` is `agent`, never forcing. Run state is in
+    `.discipline/runs/<run>/` (`run.json`, `events.jsonl`, the prompts, `output.log`).
+  - **Runners:** the Claude Code adapter (`claude -p --output-format json --json-schema ...`), which
+    reports each step's time, tokens, cost and billing into its `kind: step` line; `runners:` (roles to
+    runners and models) and `run:` (the idle and ceiling limits) in `.claude/review/project.yaml`, both
+    checked by `discipline check`; `discipline prompt answers` for the answers role.
+  - **Permissions:** agents run with their harness's full permissions (Claude Code's permission prompts
+    skipped). discipline doesn't detect or require a sandbox: on a machine with no sandbox, an agent can
+    do whatever the user running it can. The read-only roles keep their tool limits and the checks after.
+  - **Pipeline files:** `.discipline/pipelines/build.yaml` and `review.yaml`, a full copy of what a run
+    executes, with fixed rules `discipline check` and every run enforce; `discipline pipelines show
+    [build|review]`, `discipline pipelines init` and `discipline pipelines diff --default`.
+  - **The gate cache moved** from `.claude/review/gate.jsonl` to `discipline/gate.jsonl` in git's common
+    directory, so a pass counts in every worktree.
 
 ### Migration
 
@@ -139,8 +181,20 @@ adapters are later phases, each a proposal of its own.
   the line to add (`depends-on: [<id>]` in the later task's file). Order them in the order they should
   be built. Done and dropped tasks, and tasks of different proposals, are not compared. Nothing else
   to do: `review cover`, the covering in `tasks built` and the widening need no setting.
-- `/discipline:upgrade` applies the template merges above (step 3) and the configs' migration (step 4),
-  and changes nothing else for this release.
+- **The DAG runner's files.** Run `discipline init` once (it never overwrites): it writes
+  `.discipline/pipelines/build.yaml` and `review.yaml`, filled from the project's settings (commit
+  them), and adds `.discipline/runs/` and `.discipline/worktrees/` to `.gitignore` under a heading of
+  their own, keeping every line already there. Without `init`: `discipline pipelines init` writes the
+  same files, keeping one that exists (`discipline pipelines diff --default` shows how it differs), and
+  the two lines go into `.gitignore` by hand. Nothing else changes until you start a run: the workflows
+  are still what `/discipline:build-loop` and `/discipline:review-loop` run.
+- **The gate cache's new place.** Nothing to do. For this release the old `.claude/review/gate.jsonl` is
+  still read while `discipline/gate.jsonl` in git's common directory (`git rev-parse --git-common-dir`)
+  is missing, unless git tracks it (a committed cache is never read, so the first gate runs in full);
+  once the new one exists the old one may be deleted, as it only saves time. A tracked old file is
+  removed with `git rm .claude/review/gate.jsonl`, and the removal committed.
+- `/discipline:upgrade` applies the template merges above (step 3), the DAG runner's files (step 3) and
+  the configs' migration (step 4), and changes nothing else for this release.
 
 ## 0.8.1 (2026-12-17)
 

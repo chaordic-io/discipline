@@ -435,6 +435,26 @@ class TemplateTest(unittest.TestCase):
                 self.assertNotIn("Recommendations accepted, <date>", qa)
 
 
+class StemTest(unittest.TestCase):
+    """`stem_of`: a proposal's name from what a person types, the rule `resolve` and a build run's `--proposal`
+    share (run.py checks the stem on the target branch)."""
+
+    def test_names_paths_and_the_md_suffix(self):
+        for given, stem in (("invoicing", "invoicing"), ("invoicing.md", "invoicing"),
+                            ("docs/proposals/invoicing.md", "invoicing"), ("./a/b/x.md", "x"),
+                            ("notes.md.md", "notes.md"), ("v1.2", "v1.2")):
+            with self.subTest(given=given):
+                self.assertEqual(proposals.stem_of(given), stem)
+
+    def test_refuses_an_empty_name_and_the_template(self):
+        for given, words in (("", "name a proposal"), (".md", "name a proposal"), ("docs/proposals/.md", "name a proposal"),
+                             ("TEMPLATE", "the template"), ("docs/proposals/TEMPLATE.md", "the template")):
+            with self.subTest(given=given):
+                with self.assertRaises(proposals.ProposalError) as e:
+                    proposals.stem_of(given)
+                self.assertIn(words, str(e.exception))
+
+
 class LineEndingsTest(unittest.TestCase):
     def test_lf_text_is_returned_as_is(self):
         self.assertEqual(proposals.keep_line_endings("a\nb\n", "a\nc\n"), "a\nc\n")

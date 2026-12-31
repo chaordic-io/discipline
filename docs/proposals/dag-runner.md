@@ -5,7 +5,7 @@ date: 2026-12-30
 accepted-by: [maintainer]    # who accepted it (names or roles); set by `discipline proposals accept`
 accepted: 2026-12-31         # the date it was accepted
 area: [build, review]
-decisions: []                # the docs/decisions/ files this proposal led to
+decisions: [docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs.md, docs/decisions/2026-12-31-the-run-graph-bounds-growth-along-the-chain-of-expansions-an.md, docs/decisions/2026-12-31-runner-liveness-reads-process-tree-cpu-time-from-ps-not-stre.md, docs/decisions/2026-12-31-the-claude-code-adapter-reads-the-one-json-result-of-claude-.md, docs/decisions/2026-12-31-the-role-mapping-s-names-and-capabilities-are-checked-by-run.md, docs/decisions/2026-12-31-pipeline-files-have-fixed-stage-kinds-and-roles-checked-by-t.md, docs/decisions/2026-12-31-claims-and-locks-are-o-excl-files-under-a-flock-in-git-s-com.md, docs/decisions/2026-12-31-a-delivery-merges-in-a-temporary-worktree-and-gates-it-throu.md, docs/decisions/2026-12-31-the-build-pipeline-is-a-program-of-steps-replayed-from-the-r.md, docs/decisions/2026-12-31-the-runner-s-command-nodes-run-the-cli-in-the-run-s-worktree.md, docs/decisions/2026-12-31-the-build-s-review-stage-runs-the-review-pipeline-inside-the.md, docs/decisions/2026-12-31-run-stop-signals-the-run-s-process-which-ends-its-children-s.md, docs/decisions/2026-12-31-run-status-reads-a-run-from-outside-it-stalls-by-two-cpu-sam.md] # the docs/decisions/ files this proposal led to
 ---
 
 > Points marked *(convention)* are settled here without asking. The

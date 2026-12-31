@@ -538,4 +538,46 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Other:
   <!-- review: {"file": "plugins/discipline/src/discipline/init.py", "lens": "behaviour", "title": "init now freezes the template's build settings into pipeline copies, so later edits to project.yaml's build block no longer reach `discipline run`", "unit": "cli"} -->
 
+- [ ] **A86. Should the proposal's `decisions:` list every decision its tasks recorded, or only the one the brief named?** — built (task dag-runner/12 · docs/proposals/dag-runner.md front matter, `decisions:`)
+  The field is 'the docs/decisions/ files this proposal led to'; the brief named one; the others were recorded by its tasks.
+  - [x] All 13 decisions of tasks 01-11 (from: dag-runner/... or the proposal) _(recommended, built)_
+  - [ ] Only 2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs.md
+  - [ ] Other:
+
+- [ ] **A87. How far should the README's plain-words permissions paragraph go beyond the required sentence?** — built (task dag-runner/12 · README.md 'Permissions, in plain words.'; plugins/discipline/README.md 'Permissions.')
+  Proposal §3.3 asks for the sentence in plain words; the advice is user-facing copy, not a behaviour.
+  - [x] State the sentence, give examples (any file the user can, any command, the network) and suggest a sandbox, container, VM or limited user if that is too much _(recommended, built)_
+  - [ ] State only the required sentence
+  - [ ] Other:
+
+- [ ] **A88. Should the working skill tell agents to start `discipline run` only where full permissions are acceptable?** — built (task dag-runner/12 · plugins/discipline/skills/working/SKILL.md, bullet 'The loops outside Claude Code, or several at once')
+  The brief asks for the commands and to claim nothing not built; the caution is guidance to agents, a prompt change (E10).
+  - [x] Yes, one clause in the new bullet _(recommended, built)_
+  - [ ] No, only describe the commands
+  - [ ] Other:
+
+- [ ] **A89. Task dag-runner/12 could not be finished inside its paths: the build loop widened them by plugins/discipline/src/discipline/cli.py, plugins/discipline/src/discipline/pipelines.py. Does the widening stand?** — built (task dag-runner/12 · plugins/discipline/src/discipline/cli.py, plugins/discipline/src/discipline/pipelines.py)
+  Why: plugins/discipline/src/discipline/cli.py: Its docstring (the text `discipline --help` prints) leaves out `discipline run status` and calls the runner and the pipeline files "phase 2, in progress". CliTest.test_the_help_names_every_subcommand and DagRunnerDocsTest.test_the_help_texts_no_longer_call_phase_2_in_progress fail until the help names `run status [RUN] [--watch] [--json]` and drops "in progress".; plugins/discipline/src/discipline/pipelines.py: Its module docstring, printed by `discipline pipelines --help`, says "what the DAG runner is to execute (phase 2, in progress)". Phase 2 is built (SPEC §6.8), and DagRunnerDocsTest.test_the_help_texts_no_longer_call_phase_2_in_progress fails until it is reworded.
+  - [x] Confirmed: the task needed these paths, and the widening stands _(recommended, built)_
+  - [ ] It should have been a task of its own
+  - [ ] Other:
+
+- [ ] **A90. Does a run scoped to some proposals also review and commit other proposals' built tasks that are waiting for review or approval?** — built (task dag-runner/13 · plugins/discipline/src/discipline/build.py plan (in_scope over reviewPending and approval); docs/SPEC.md §6.9 'The run commands', item 'Scoped to proposals')
+  The brief says the plan covers only those proposals' tasks but doesn't say whether finishing other proposals' earlier work counts as building them.
+  - [x] No: the scoped plan lists only its own proposals' pending-review and approval tasks, so it leaves the others to an unscoped run _(recommended, built)_
+  - [ ] Yes: review and commit every pending built task, whatever the scope
+  - [ ] Other:
+
+- [ ] **A91. Which `--proposal` names does a start refuse?** — built (task dag-runner/13 · plugins/discipline/src/discipline/run.py proposals_on; build.py scope_of)
+  The spec doesn't say. Checking only that the file exists keeps one rule for both the start and `build plan`, and the plan already explains why the tasks wait.
+  - [x] Only a name that is no proposal file on the target branch; an unaccepted proposal is allowed and its tasks just wait 'not accepted' _(recommended, built)_
+  - [ ] Also refuse a proposal that isn't accepted (or building)
+  - [ ] Other:
+
+- [ ] **A92. How does a scoped task that depends on another proposal's ready task show in the plan?** — built (task dag-runner/13 · plugins/discipline/src/discipline/build.py OUTSIDE_SCOPE)
+  The run never builds outside its scope, so the dependent task can't start in that run.
+  - [x] It waits, with the reason 'depends on X (ready, outside the plan's proposals)' _(recommended, built)_
+  - [ ] Its dependency is treated as missing, or the other proposal's task is pulled into the run
+  - [ ] Other:
+
 ## Settled

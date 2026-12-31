@@ -112,9 +112,33 @@ only harness they run on. What the loops keep is already harness-neutral and liv
 role's prompt (builder, reviewer, fixer and the rest; the build loop's answers step still follows
 `discipline doc answers`, and `discipline prompt answers` is for the DAG runner) comes from `discipline prompt`, every agent step is
 logged, a role's with the hash of the prompt it got, the lenses' rules are data, and fixes are traced
-back to the review they got past. Running the loops from the CLI, and with Codex, Copilot or Pi as the
-harness, are later phases of [harness independence](docs/proposals/harness-independence.md), each a
-proposal of its own; they are not built yet.
+back to the review they got past. Codex, Copilot or Pi as the harness are later phases of
+[harness independence](docs/proposals/harness-independence.md), each a proposal of its own; they are
+not built yet. The CLI can already run the loops itself, with Claude Code as the agents' harness
+(below).
+
+**Running the loops from the CLI.** `discipline run build` and `discipline run review` run the build
+and review loops as a graph in the CLI (the [DAG runner](docs/proposals/dag-runner.md)), outside a
+Claude Code session or several at once: each run works in a worktree and branch of its own
+(`.discipline/worktrees/<run>/`), claims the tasks and units it takes so runs don't collide, and
+delivers each gated commit to its target branch by merge. A run is detached unless `--foreground`, and
+takes an optional budget (`--budget steps=N,minutes=M,usd=X`). Follow runs with `discipline run status`
+(`--watch` to keep it on screen: progress, cost so far, stalls and an ETA from earlier runs), stop one
+with `discipline run stop` and continue it with `discipline run resume`; `discipline run deliver` retries
+a delivery that waited, and `discipline run doctor` checks that each runner works headless. What a run
+does is in the pipeline files, `.discipline/pipelines/build.yaml` and `review.yaml` (`discipline
+pipelines show`, `discipline pipelines init`, `discipline pipelines diff --default`), with fixed rules
+no copy can drop; `discipline init` writes them, to be committed, and keeps `.discipline/runs/` and
+`.discipline/worktrees/` out of git. Inside a Claude Code session, `/discipline:build-loop` and `/discipline:review-loop`
+stay on the workflows until the runner has been measured against them.
+
+**Permissions, in plain words.** Agents run with their harness's full permissions: the runner starts
+Claude Code with its permission prompts skipped, since no one is there to answer them. discipline
+doesn't detect or require a sandbox. On a machine with no sandbox, an agent can do whatever the user
+running it can: read and change any file that user can, run any command, reach the network. If that
+is more than you want, run discipline inside a sandbox, a container or a virtual machine, or as a user
+with only the access the work needs. The read-only reviewers still get their harness's tool limits and
+the checks afterwards, and runs never push unless `commits.push` says agents push, and never force.
 
 ## What it costs
 
@@ -128,7 +152,8 @@ discipline trades some speed for trust:
   changed unit took 7 calls and under three minutes. `discipline report` shows the agents and minutes
   per run, per fixed finding and per built task, and the agent steps per role. (Claude Code's workflow
   runtime reports no tokens or cost per agent and gives the workflow script no clock, so a step's time,
-  tokens and cost show as unknown, never estimated.)
+  tokens and cost show as unknown, never estimated. A run of `discipline run` times its own steps and
+  records the tokens and cost Claude Code reports for each.)
 - **Tokens go into verified work, not volume.** Code is never reviewed twice unchanged, one reviewer
   applies every lens to a unit, reviewers see one unit rather than the repository, and handover files
   have line budgets. Much of an unattended run is tests and the gate, which cost no tokens.
@@ -163,7 +188,8 @@ user's by default). The build and review loops are Claude Code
 [dynamic workflows](https://code.claude.com/docs/en/workflows.md). These are available on every paid
 plan, with API access, and on Bedrock, Google Cloud and Foundry. On Pro, turn them on first: the
 Dynamic workflows row in `/config`. An admin can turn them off for an organisation (`disableWorkflows`),
-and then the loops can't run.
+and then the loops can't run in a session. `discipline run` doesn't use workflows: it needs the `claude`
+command line, which it starts headless for each agent.
 
 ---
 
@@ -1061,7 +1087,7 @@ trailers or without a `Verified:` line, over-budget handover files.
 | `discipline gate [--affected [--since REV]] [--no-cache] [--json]` | Run the project's gate, or with `--affected` only the checks the changed files affect (`affectedGate`); timed, logged and cached by scope. |
 | `discipline tasks new · list · plan · start · built · set` | Tasks from accepted proposals: create one; every task with its state (`--json` for a tracker); what can start next; mark one building, then built after its checks (records the units the review loop reviews next); block, drop or re-ready one. |
 | `discipline proposals list · accept · return` | The proposals with their status, who accepted each and when, whether and why one was returned, their task count and whether their structure is complete (`--json` too); record a person's acceptance (`accept <name> --by <person>`), refused unless it is a `proposal` whose Request, Purpose fit, Design and Build steps are filled; send an accepted proposal without tasks back to its author (`return <name> --reason <text> --question <text>`, each repeatable): `status: proposal`, `returned` and a "Returned" section with the reasons and the questions. Both print the commit to make and never commit. |
-| `discipline build plan · prepare · integrate · commit · approve · stamp · push · repair · reopen · widen · cleanup · record` | The build loop's bookkeeping: what to build with the settings, each builder's brief (with the `builder` overlay) and when a batch closes (`--batch`); a builder's place (in place or a worktree) and guard; bringing a worktree's work back; committing through the gate with trailers and a `Verified:` line saying what ran; a person's approval of a task that changed a unit marked `human: true` (`approve [--by <name>]`), which `commit` needs before it commits it with an `Approved-by:` trailer; printing that line for a person's own commit (`stamp`, running nothing); pushing the branch to its upstream when agents push (`commits.push`; never forced, never the default branch unless `commits.pushDefault`); confining one repair to a batch whose gate fails, and putting it back to building when it still fails; widening a building task's paths by what its builder could not finish inside them (`widen <id> --why <text> -- <path>...`: checked against the other tasks' paths, added to its `owns` and listed as an assumption for a person to confirm); clearing what a dead run left; logging the run to `.claude/review/runs.jsonl`. |
+| `discipline build plan · prepare · integrate · commit · approve · stamp · push · repair · reopen · widen · cleanup · record` | The build loop's bookkeeping: what to build with the settings, each builder's brief (with the `builder` overlay) and when a batch closes (`--batch`), only some proposals' tasks with `--proposal P ...`; a builder's place (in place or a worktree) and guard; bringing a worktree's work back; committing through the gate with trailers and a `Verified:` line saying what ran; a person's approval of a task that changed a unit marked `human: true` (`approve [--by <name>]`), which `commit` needs before it commits it with an `Approved-by:` trailer; printing that line for a person's own commit (`stamp`, running nothing); pushing the branch to its upstream when agents push (`commits.push`; never forced, never the default branch unless `commits.pushDefault`); confining one repair to a batch whose gate fails, and putting it back to building when it still fails; widening a building task's paths by what its builder could not finish inside them (`widen <id> --why <text> -- <path>...`: checked against the other tasks' paths, added to its `owns` and listed as an assumption for a person to confirm); clearing what a dead run left; logging the run to `.claude/review/runs.jsonl`. |
 | `discipline prompt builder · repairer · batch-repairer · slicer · reviewer · skeptic · second-verifier · fixer · delta-reviewer · answers` | The prompt each of the loops' agents gets, built by the CLI: from the repository (the task's brief with the `builder` overlay, the project's settings, the review run's plan with each unit's review context and its checks from before the change) and, for what only the loop has (a failed check's output, the findings to verify or fix), a JSON file (`--input FILE`). The workflows' agents (all but `answers`, which is for the DAG runner and takes no `--input`; the build loop's answers step still follows `discipline doc answers`) run it first and follow what it prints, so whatever runs an agent gives it the same text; `--json` adds the text's SHA-256. |
 | `discipline assumptions [list] · add · settle` | The checklists in `docs/assumptions/`: what is open, answered, to discuss or unclear; add questions (built on, or `--blocking`; `--json` for several); settle an answer into its decision and, when it asks for a change, a task (`--owns`), or a proposal that builds it once accepted (`--via-proposal`). |
 | `discipline trace <proposal \| task \| assumption \| file>` | How and why something was built: the request, decisions, tasks, commits, review outcomes and answers (`--json` too). |
@@ -1077,8 +1103,8 @@ trailers or without a `Verified:` line, over-budget handover files.
 | `discipline overlays [--json]` | The project's overlays and what each adds to. |
 | `discipline lenses show · apply · check` | The lenses the profile selects, and why, from the plugin's lens registry and the profile's own rules (`customLenses` with `when`, `overrides.rules`). |
 | `discipline lenses new NAME --why R` | Add a lens of the project's own: its checklist, profile entry and review-context section. |
-| `discipline pipelines show · init · diff` | The pipeline files the DAG runner is to execute (phase 2, in progress; the workflows stay the default): `show [build\|review]` prints the pipeline in effect and where it came from (`.discipline/pipelines/<name>.yaml`, else the plugin's default); `init` writes the defaults into `.discipline/pipelines/`, filled from the project's settings, never overwriting a file; `diff --default` prints the project's copy against the current default. `discipline check` runs the fixed rules on the project's copies. |
-| `discipline run build · review · stop · resume · deliver · doctor` | The build and review loops run as a graph in the CLI (the DAG runner, phase 2, in progress; the workflows stay the default): `build` and `review` start a run in a worktree and branch of its own, detached unless `--foreground`, with an optional `--budget steps=N,minutes=M,usd=X` and the usage guard (`--stop-at`, `--stop-at-5h`, on Claude Code only); `stop` ends a run's agents and leaves it resumable; `resume` continues a stopped or crashed run from its events; `deliver` retries a delivery that waited; `doctor` probes each mapped runner headless in a throwaway worktree. |
+| `discipline pipelines show · init · diff` | The pipeline files the DAG runner executes (the workflows stay the default in a Claude Code session): `show [build\|review]` prints the pipeline in effect and where it came from (`.discipline/pipelines/<name>.yaml`, else the plugin's default); `init` writes the defaults into `.discipline/pipelines/`, filled from the project's settings, never overwriting a file; `diff --default` prints the project's copy against the current default. `discipline check` runs the fixed rules on the project's copies. |
+| `discipline run build · review · status · stop · resume · deliver · doctor` | The build and review loops run as a graph in the CLI (the DAG runner; the workflows stay the default in a Claude Code session): `build [--proposal P ...]` and `review` start a run in a worktree and branch of its own (`--proposal` builds and slices only those proposals' tasks), detached unless `--foreground`, with an optional `--budget steps=N,minutes=M,usd=X` and the usage guard (`--stop-at`, `--stop-at-5h`, on Claude Code only); `status [RUN] [--watch] [--json]` lists the runs, or one run's nodes, with progress, cost, stalls and an ETA; `stop` ends a run's agents and leaves it resumable; `resume` continues a stopped or crashed run from its events; `deliver` retries a delivery that waited; `doctor` probes each mapped runner headless in a throwaway worktree. |
 | `discipline work [--list]` | This branch's work file, created if missing; or every branch in flight, from git. |
 | `discipline spec-rules` · `ai-evals` · `handover` | The individual checks, with details. |
 | `discipline doc engineering · working · stack · bootstrap · upgrade · answers · retro · tasks` | The guides, as text (for subagents and outside Claude Code). |

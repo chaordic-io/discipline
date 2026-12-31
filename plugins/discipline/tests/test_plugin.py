@@ -649,12 +649,19 @@ class AnswersSkillTest(unittest.TestCase):
 
 
 def cli_subcommands(usage_help: str) -> set[str] | None:
-    """The subcommand choices a command's usage lists (`{plan,show,...}`), or None when it has none."""
+    """The subcommand choices a command's usage lists (`{plan,show,...}`, or a metavar `build|review|...` as
+    `discipline run` gives them), or None when it has none."""
     usage = usage_help.split("\n\n", 1)[0].split()
     for before, token in zip(["", *usage], usage):
+        if before.startswith("-"):  # a required `--kind {a,b}` is a flag's choices
+            continue
         choices = re.fullmatch(r"\{([a-z][a-z,-]*)\}", token)
-        if choices and not before.startswith("-"):  # a required `--kind {a,b}` is a flag's choices
+        if choices:
             return set(choices.group(1).split(","))
+        # Regression (task dag-runner/12): `discipline run` names its subcommands as a metavar, so no
+        # subcommand or flag of `discipline run ...` was checked at all.
+        if re.fullmatch(r"[a-z][a-z-]*(?:\|[a-z][a-z-]*)+", token):
+            return set(token.split("|"))
     return None
 
 
@@ -1186,10 +1193,16 @@ class CliTest(unittest.TestCase):
 
     def help_block(self, name: str) -> str:
         from discipline import cli  # noqa: PLC0415
+        # Every block of the command, not only its first: `discipline run` has one line per group of
+        # subcommands (task dag-runner/12), so the first alone would miss `run stop|resume|deliver`.
         lines = cli.__doc__.splitlines()
-        start = next(i for i, l in enumerate(lines) if l.strip().startswith(f"discipline {name}"))
-        end = next((i for i in range(start + 1, len(lines)) if lines[i].strip().startswith("discipline ")), len(lines))
-        return "\n".join(lines[start:end])
+        starts = [i for i, l in enumerate(lines) if re.match(rf"discipline {re.escape(name)}(?:\s|$)", l.strip())]
+        self.assertTrue(starts, f"`discipline --help` has no line for `discipline {name}`")
+        blocks = []
+        for start in starts:
+            end = next((i for i in range(start + 1, len(lines)) if lines[i].strip().startswith("discipline ")), len(lines))
+            blocks.append("\n".join(lines[start:end]))
+        return "\n".join(blocks)
 
     def test_every_command_resolves_and_is_in_the_help(self):
         import importlib  # noqa: PLC0415
@@ -1874,6 +1887,110 @@ class TasksCoverTheirFilesDocsTest(unittest.TestCase):
         for claim in ("decided-by: people", "people: [maintainer]", "Q1 (a)", "Q2 (b)", "## Alternatives turned down"):
             self.assertIn(claim, decision, claim)
         proposal = (REPO / "docs/proposals/tasks-cover-their-files.md").read_text().split("\n---\n", 1)[0]
+        self.assertIn(self.DECISION, proposal)
+
+
+class DagRunnerDocsTest(unittest.TestCase):
+    """docs/proposals/dag-runner.md build step 12 (task dag-runner/12; §3.3 "Permissions", §3.5 "Interactive
+    sessions"; E10, "claims match the code"): every `discipline run ...` and `discipline pipelines ...` the
+    README, the plugin README, the working skill and the release notes name exists in the CLI; the READMEs
+    state the permissions in plain words, as the Claude Code adapter has them; the release notes migrate the
+    runner's files as `discipline init` and the gate do; the spec's §6.8 and §6.9 link the decision."""
+
+    README = (REPO / "README.md").read_text()
+    PLUGIN_README = (PLUGIN / "README.md").read_text()
+    WORKING = (PLUGIN / "skills/working/SKILL.md").read_text()
+    CHANGELOG = (REPO / "CHANGELOG.md").read_text()
+    SPEC = (REPO / "docs/SPEC.md").read_text()
+    DECISION = "docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs.md"
+    RUNNER_SPAN = re.compile(r"`(discipline (?:run|pipelines)\b[^`]*)`")
+    # The permissions sentence of the proposal's §3.3 (§Q-a 3), as the READMEs state it.
+    NO_SANDBOX = "on a machine with no sandbox, an agent can do whatever the user running it can"
+
+    def notes(self) -> str:
+        return release_notes(self, self.CHANGELOG, "**The DAG runner**")
+
+    def texts(self) -> dict[str, str]:
+        return {"README.md": self.README, "plugins/discipline/README.md": self.PLUGIN_README,
+                "skills/working/SKILL.md": self.WORKING, "CHANGELOG.md (the runner's notes)": self.notes()}
+
+    def test_every_run_and_pipelines_command_the_texts_name_exists(self) -> None:
+        for source, text in self.texts().items():
+            spans = sorted(set(self.RUNNER_SPAN.findall(text)))
+            self.assertTrue(any(s.startswith("discipline run ") for s in spans), f"{source} names `discipline run`")
+            self.assertTrue(any(s.startswith("discipline pipelines ") for s in spans), source)
+            for span in spans:
+                self.assertIsNone(command_span_error(" ".join(span.split())), f"{source}: {span}")
+        # Following runs is named wherever starting them is (§3.5).
+        for source, text in self.texts().items():
+            self.assertIn("`discipline run status", " ".join(text.split()), source)
+
+    def test_the_help_texts_no_longer_call_phase_2_in_progress(self) -> None:
+        # Phase 2 is built (docs/SPEC.md §6.8 "Where things stand"); the help texts said "in progress".
+        for args in ([], ["run"], ["pipelines"]):
+            out = subprocess.run([DISCIPLINE, *args, "--help"], capture_output=True, text=True).stdout
+            self.assertNotIn("in progress", " ".join(out.split()), f"discipline {' '.join(args)} --help")
+
+    def test_the_span_check_catches_a_run_subcommand_or_flag_that_does_not_exist(self) -> None:
+        self.assertIn("discipline run watch: 'watch' is not a subcommand", command_span_error("discipline run watch"))
+        self.assertIn("unknown flags ['--follow']", command_span_error("discipline run status --follow"))
+        self.assertIsNotNone(command_span_error("discipline pipelines edit"))
+
+    def test_the_readmes_state_the_permissions_as_the_adapter_has_them(self) -> None:
+        from discipline import runner_claude  # noqa: PLC0415
+        for source, text in (("README.md", self.README), ("plugins/discipline/README.md", self.PLUGIN_README)):
+            flat = " ".join(text.split())
+            self.assertIn(self.NO_SANDBOX, flat.lower(), source)
+            self.assertIn("full permissions", flat, source)
+            self.assertIn("doesn't detect or require a sandbox", flat, source)
+            self.assertIn("permission prompts skipped", flat, source)
+        # What the READMEs say is what the adapter does: every role, writing or read-only, skips the prompts.
+        for role in ("builder", "reviewer"):
+            self.assertIn("--dangerously-skip-permissions", runner_claude.command(role, None, plugin_dir=PLUGIN))
+        self.assertIn("--disallowedTools", runner_claude.command("reviewer", None, plugin_dir=PLUGIN))
+        # The loops in a session stay on the workflows (§3.5), and the working skill says where runs are acceptable.
+        for source, text in self.texts().items():
+            if source.startswith("CHANGELOG"):
+                continue
+            flat = " ".join(text.split())
+            self.assertRegex(flat, r"`/discipline:build-loop` and `/discipline:review-loop` stay", source)
+        self.assertIn("full permissions", " ".join(self.WORKING.split()))
+
+    def test_the_release_notes_migrate_the_runner_s_files_as_the_code_has_them(self) -> None:
+        from discipline import gate  # noqa: PLC0415
+        notes = self.notes()
+        self.assertIn("docs/proposals/dag-runner.md", notes)
+        self.assertIn(self.DECISION, notes)
+        migration = notes.split("### Migration", 1)[1]
+        files = migration.split("**The DAG runner's files.**", 1)[1].split("**The gate cache's new place.**", 1)[0]
+        for claim in ("`discipline init`", "`.discipline/pipelines/build.yaml`", "`discipline pipelines init`",
+                      "`discipline pipelines diff --default`", "`.discipline/runs/`", "`.discipline/worktrees/`"):
+            self.assertIn(claim, files, claim)
+        for line in (".discipline/runs/", ".discipline/worktrees/"):  # what init really adds
+            self.assertIn(line, init.GITIGNORE_RUNS, line)
+        cache = migration.split("**The gate cache's new place.**", 1)[1].split(" - ", 1)[0]
+        self.assertIn(f"`{gate.LEGACY_GATE_CACHE_FILE}`", cache)
+        self.assertIn("`discipline/gate.jsonl`", cache)
+        self.assertIn("`/discipline:upgrade`", migration)
+        upgrade = (PLUGIN / "skills/upgrade/SKILL.md").read_text()
+        for claim in ("discipline pipelines init", ".discipline/runs/", ".discipline/worktrees/"):
+            self.assertIn(claim, upgrade, claim)
+
+    def test_the_spec_says_where_things_stand_and_links_the_decision(self) -> None:
+        section_8 = " ".join(self.SPEC.split("\n### 6.8 ", 1)[1].split("\n### 6.9 ", 1)[0].split())
+        stand = section_8.split("**Where things stand:**", 1)[1].split("**What phase 1 built**", 1)[0]
+        self.assertIn(self.DECISION, stand)
+        self.assertIn("phases 1 and 2 are built", stand)
+        self.assertIn("stay the default until phase 3's benchmark", stand)
+        self.assertTrue((REPO / self.DECISION).exists())
+        section_9 = self.SPEC.split("\n### 6.9 ", 1)[1].split("\n## ", 1)[0]
+        self.assertNotIn("in progress", section_9.split("\n", 1)[0])
+        self.assertIn(self.DECISION, " ".join(section_9.split()))
+        for heading in ("Permissions and interactive sessions", "The graph", "Runners", "The Claude Code adapter",
+                        "Roles to runners", "Pipeline files", "Run worktrees, claims and delivery", "The executor",
+                        "The run commands", "Run status and the ETA"):
+            self.assertRegex(section_9, rf"\n#### {re.escape(heading)}\b", heading)
+        proposal = (REPO / "docs/proposals/dag-runner.md").read_text().split("\n---\n", 1)[0]
         self.assertIn(self.DECISION, proposal)
 
 

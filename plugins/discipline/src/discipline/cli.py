@@ -57,16 +57,20 @@
                                       the same signals as one self-contained HTML file with charts
                                       (default .claude/report.html); no scripts, nothing fetched
     discipline pipelines show [build|review] | init | diff --default [build|review]
-                                      the pipeline files the DAG runner is to execute (phase 2, in
-                                      progress; .discipline/pipelines/, else the plugin's defaults):
+                                      the pipeline files the DAG runner executes
+                                      (.discipline/pipelines/, else the plugin's defaults):
                                       show the one in effect and where it came from, write the defaults
                                       filled from the settings (never overwriting), diff the project's
                                       copy against the default
     discipline run build [--max N] [--budget steps=N,minutes=M,usd=X] [--target BRANCH] [--foreground]
     discipline run review [--units U ...] [--lenses L ...] [--max-units N] [--budget ...] [--foreground]
-                                      the loops as a graph in the CLI (DAG runner, phase 2, in progress),
+                                      the loops as a graph in the CLI (the DAG runner),
                                       each run in its own worktree and branch, detached unless
                                       --foreground; --stop-at/--stop-at-5h: the usage guard (Claude Code)
+    discipline run status [RUN] [--watch] [--json]
+                                      every run (running, stopped, finished in the last day) with its
+                                      progress, ETA and cost, or one run's nodes, stalls and delivery;
+                                      --watch redraws as events arrive
     discipline run stop|resume|deliver RUN
                                       stop a run (its agents ended, resumable), continue it from its
                                       events, or retry a delivery that waited

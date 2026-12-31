@@ -1,6 +1,6 @@
 """The build loop's bookkeeping: `discipline build <command>`.
 
-    discipline build plan [--max N] [--stop-at P] [--stop-at-5h P] [--batch ID ...]
+    discipline build plan [--max N] [--stop-at P] [--stop-at-5h P] [--batch ID ...] [--proposal P ...]
                           what can be built now (`tasks plan`), with the settings the build workflow
                           needs and the usage quota, as JSON; each task's `brief` is its task file,
                           then the project's builder overlay (.agents/overlays/builder.md) if any;
@@ -10,7 +10,12 @@
                           `toSlice` the accepted proposals without tasks the loop writes tasks for
                           ({proposal, file, acceptedBy}) and `skipped` the other accepted proposals
                           without tasks with the first reason ({proposal, why}: "no accepted-by",
-                          "acceptance not committed", "incomplete: <sections>", "has commits: <shas>")
+                          "acceptance not committed", "incomplete: <sections>", "has commits: <shas>");
+                          with --proposal (a build run's scope, `discipline run build --proposal`), only
+                          those proposals' tasks are picked, listed and sliced: another proposal's
+                          ready task is never picked, and one of theirs that depends on it waits
+                          ("ready, outside the plan's proposals"); `proposals` names the scope ([]:
+                          all); a name that isn't a proposal is refused
     discipline build prepare ID [--worktree | --resume] [--batch ID ...]
                           start the task and write .claude/build/task.json, which the builder's guard
                           reads; its JSON carries the same `brief` as `plan`; with --worktree, in a fresh detached worktree of the repository as it
@@ -130,6 +135,7 @@ being built: a builder in a worktree wrote into the repository itself.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import re
@@ -247,11 +253,60 @@ def open_batch(ids: list[str]) -> list[tasks.Task]:
     return ts
 
 
+# Why a task of the plan's proposals waits on a ready task of another proposal (`plan(only=...)`).
+OUTSIDE_SCOPE = "ready, outside the plan's proposals"
+
+
+def proposal_of(t: tasks.Task) -> str:
+    """The name of a task's proposal: its `proposal:` file's stem, else its folder."""
+    return Path(t.proposal).stem if t.proposal else t.id.split("/", 1)[0]
+
+
+def scope_of(names: list[str] | None) -> list[str]:
+    """The proposals a plan is scoped to (`--proposal`) as their names, in the order given, once each ([]:
+    all). BuildError for a name that isn't a proposal."""
+    out: list[str] = []
+    for name in names or []:
+        try:
+            stem = proposals.resolve(name).stem
+        except proposals.ProposalError as e:
+            raise BuildError(f"--proposal {name}: {e}") from None
+        if stem not in out:
+            out.append(stem)
+    return out
+
+
+def scoped(loaded: list[tasks.Task], scope: list[str]) -> tuple[list[tasks.Task], set[str]]:
+    """The tasks as the plan of `scope` sees them, and the ids it held back: every task stays (another
+    proposal's building tasks still claim their paths, its tasks still count for dependencies), but another
+    proposal's ready tasks are seen as not ready, so none is picked."""
+    if not scope:
+        return loaded, set()
+    out, held = [], set()
+    for t in loaded:
+        if t.status == "ready" and proposal_of(t) not in scope:
+            held.add(t.id)
+            t = dataclasses.replace(t, status="draft")
+        out.append(t)
+    return out, held
+
+
+def in_scope(items: list[dict], scope: list[str], key: str = "id") -> list[dict]:
+    """The entries of a plan's list that belong to the proposals of `scope` (all of them without one): a
+    task's id starts with its proposal's name, a slicing entry names it."""
+    if not scope:
+        return items
+    return [i for i in items if str(i.get(key) or "").split("/", 1)[0] in scope]
+
+
 def plan(max_tasks: int | None = None, stop_at: float | None = None, stop_at_5h: float | None = None,
-         batch: list[str] | None = None) -> dict:
+         batch: list[str] | None = None, only: list[str] | None = None) -> dict:
     """What can be built now, with the settings, the quota and the batch: `batch` is the loop's open batch
     (verified, uncommitted tasks). While one is open, at most one task is picked, built in place (parallel
-    worktrees start from HEAD), and none once the batch must close (`batch.close` says why)."""
+    worktrees start from HEAD), and none once the batch must close (`batch.close` says why). `only` scopes
+    it to some proposals (a build run's `--proposal`; docs/proposals/dag-runner.md §3.1): only their tasks
+    are picked and listed (waiting, blocked, pending review, approval), and only they are sliced."""
+    scope = scope_of(only)
     s = settings()
     affected = gates.affected_gate_command()
     limits = batch_limits(s["build"]["batch"], bool(affected))
@@ -260,8 +315,14 @@ def plan(max_tasks: int | None = None, stop_at: float | None = None, stop_at_5h:
     alone = any(t.alone for t in held)
     full = batch_closes(len(held), lines, limits, alone)
     n = 0 if full else 1 if held else max(1, int(max_tasks or s["build"]["concurrency"] or 1))
-    loaded = tasks.all_tasks()  # once: `tasks.plan` reads them, and the review-pending entries below
+    loaded, outside = scoped(tasks.all_tasks(), scope)  # once: `tasks.plan` reads them, and the entries below
     queue = tasks.plan(n, tasks=loaded, batch=[t.id for t in held])
+    if scope:
+        for key in ("waiting", "reviewPending", "approval", "blocked"):
+            queue[key] = in_scope(queue[key], scope)
+        for w in queue["waiting"]:  # a dependency held back is ready, not a draft
+            for d in outside:
+                w["reason"] = w["reason"].replace(f"depends on {d} (draft)", f"depends on {d} ({OUTSIDE_SCOPE})")
     quota = review.quota(stop_at, stop_at_5h)
     next_alone = not queue["selected"] and any(w["reason"] == tasks.ALONE_WAIT for w in queue["waiting"])
     close = full or batch_closes(len(held), lines, limits, alone, next_alone, bool(queue["selected"]), bool(quota.get("ok")))
@@ -292,7 +353,10 @@ def plan(max_tasks: int | None = None, stop_at: float | None = None, stop_at_5h:
     # Accepted proposals without tasks: the ones the loop writes tasks for, and the others with the reason
     # (docs/proposals/accept-to-build.md §3.2).
     to_slice, skipped = proposals.slicing()
-    return {**queue, "toSlice": to_slice, "skipped": skipped, "settings": loop_settings(s, affected, project),
+    if scope:
+        to_slice, skipped = in_scope(to_slice, scope, "proposal"), in_scope(skipped, scope, "proposal")
+    return {**queue, "toSlice": to_slice, "skipped": skipped, "proposals": scope,
+            "settings": loop_settings(s, affected, project),
             "batch": {"limits": limits, "open": [t.id for t in held], "lines": lines, "close": close},
             "quota": quota,
             "now": review.now_ms()}  # the first round's is when the run started (`record`)
@@ -1240,6 +1304,8 @@ def main(argv: list[str] | None = None) -> int:
     pl.add_argument("--stop-at", type=float)
     pl.add_argument("--stop-at-5h", type=float)
     pl.add_argument("--batch", nargs="+", default=[], metavar="ID", help="the open batch: built tasks not yet committed")
+    pl.add_argument("--proposal", action="extend", nargs="+", default=[], metavar="P",
+                    help="plan and slice only these proposals' tasks (a build run's scope)")
     pr = sub.add_parser("prepare")
     pr.add_argument("id", nargs="?", default="")
     pr.add_argument("--slice", default="", metavar="PROPOSAL",
@@ -1280,7 +1346,7 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     try:
         if a.cmd == "plan":
-            print(json.dumps(plan(a.max, a.stop_at, a.stop_at_5h, a.batch)))
+            print(json.dumps(plan(a.max, a.stop_at, a.stop_at_5h, a.batch, a.proposal)))
         elif a.cmd == "prepare":
             if bool(a.id) == bool(a.slice):
                 raise BuildError("name a task, or --slice PROPOSAL alone")

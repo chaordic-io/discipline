@@ -1,4 +1,4 @@
-"""The pipeline files: what the DAG runner is to execute (phase 2, in progress), the build and the review
+"""The pipeline files: what the DAG runner executes, the build and the review
 pipelines, as files anyone can read (docs/SPEC.md §6.9 "Pipeline files"; docs/proposals/dag-runner.md §3.7, §3.4 for what the stages do).
 
     discipline pipelines show [build|review]     the pipeline in effect, and where it came from

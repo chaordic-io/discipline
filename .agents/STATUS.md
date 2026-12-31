@@ -1,4 +1,4 @@
-# Status (last updated 2026-12-29)
+# Status (last updated 2026-12-31)
 
 <!-- What everyone shares: the roadmap and the shared open questions. A snapshot of
 now, not a log: rewrite sections in place, never append history. Each branch's own continuation point
@@ -48,13 +48,18 @@ proposal and decisions, and who ordered it, with the date. -->
    `docs/proposals/harness-independence.md`, accepted 2026-12-28 (maintainer: work must also run with
    Codex and/or Copilot; Pi added later); SPEC §0 changed (decision
    2026-12-28-discipline-orchestrates-any-agent-cli-and-builds-no-harness). The loops still run only on
-   Claude Code. Next, each a proposal of its own, in this order (its §7):
-   1. phase 2: the DAG runner, pipeline files, `run status` with ETA, the Claude Code adapter, and (moved
-      from phase 5) a worktree and branch per run with claims and delivery by merge:
-      `docs/proposals/dag-runner.md`, accepted 2026-12-30, building; no sandbox awareness (decision
-      2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs);
+   Claude Code. Each phase a proposal of its own, in this order (its §7):
+   1. phase 2: built (unreleased, into 0.9.0): `discipline run` (the DAG runner, its Claude Code adapter,
+      a worktree and branch per run with claims and delivery by merge, `run status` with ETA),
+      `discipline pipelines` and the pipeline files, the docs (SPEC §6.9; tasks
+      `docs/tasks/dag-runner/01`-`12`, `13` `run build --proposal` still to build;
+      `docs/proposals/dag-runner.md`); no sandbox awareness (decision
+      2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs). The workflows stay the
+      default in a session. **Next:** the phase's live run (proposal §5, §Q-a 5): one `discipline run
+      build --budget usd=3` on this repository, or `discipline run review` of one unit when no task is
+      ready, its result, time and cost reported; then phase 3;
    2. phase 3: the benchmark of the workflows against the runner, then the workflows deprecated;
-   3. phase 4: the Codex, Copilot, Pi and Antigravity adapters, roles mapped to runners, cost and billing per step;
+   3. phase 4: the Codex, Copilot, Pi and Antigravity adapters, with their cost and billing per step;
    4. phase 5: worktrees for every node, rebase and squash delivery, PRs and merge queues, detect then ask;
    5. phase 6: `AGENTS.md` and `.discipline/`, with the migration;
    6. phase 7: the retro's triggers and self-sizing, loop-time signals, the shift-left ladder, autonomy;

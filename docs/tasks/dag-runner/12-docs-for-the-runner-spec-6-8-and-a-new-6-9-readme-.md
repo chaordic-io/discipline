@@ -1,13 +1,20 @@
 ---
 title: 'Docs for the runner: SPEC 6.8 and a new 6.9, README commands and permissions in plain words, CHANGELOG with migration, the working skill, STATUS'
 proposal: docs/proposals/dag-runner.md
-status: ready                # draft | ready | building | built | blocked | dropped
-owns: [docs/SPEC.md, README.md, CHANGELOG.md, plugins/discipline/README.md, plugins/discipline/skills/working/, .agents/STATUS.md, plugins/discipline/tests/test_plugin.py] # the paths this task changes; nobody else edits them meanwhile
+status: built                # draft | ready | building | built | blocked | dropped
+owns: [docs/SPEC.md, README.md, CHANGELOG.md, plugins/discipline/README.md, plugins/discipline/skills/working/, .agents/STATUS.md, plugins/discipline/tests/test_plugin.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/src/discipline/pipelines.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [dag-runner/10, dag-runner/11, dag-runner/04, dag-runner/05, dag-runner/09] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [6.8]                  # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_plugin.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-31T09:15:37.020Z'
+base: a4a2ac9030e53c0cbe13429c2c38fff2954c5126
+built: '2026-12-31T09:37:23.692Z'
+built-tree: 24bf0231e8f56080fbb3e6c9abb353086b939873
+units: [cli, feedback, gate, method, records, review-loop]
+blocked-by:
+widened: [plugins/discipline/src/discipline/cli.py, plugins/discipline/src/discipline/pipelines.py] # the paths the build loop added to `owns` (`discipline build widen`): once per task
 ---
 
 ## Brief
@@ -55,3 +62,11 @@ Done: the tests below pass and the full gate is green.
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- The claim tests' `cli_subcommands` now reads a metavar list (`build|review|...`), as `discipline run`
+  gives its subcommands; before, no `discipline run ...` span had its subcommand or flags checked. That
+  exposed `discipline --help` (cli.py) leaving out `run status` and calling phase 2 "in progress" (also
+  `discipline pipelines --help`, pipelines.py): both files are outside this task's paths (needsPaths).
+- The proposal's `decisions:` lists every decision tasks 01 to 11 recorded, not only the one the brief named.
+
+- Paths widened by the build loop: plugins/discipline/src/discipline/cli.py, plugins/discipline/src/discipline/pipelines.py (plugins/discipline/src/discipline/cli.py: Its docstring (the text `discipline --help` prints) leaves out `discipline run status` and calls the runner and the pipeline files "phase 2, in progress". CliTest.test_the_help_names_every_subcommand and DagRunnerDocsTest.test_the_help_texts_no_longer_call_phase_2_in_progress fail until the help names `run status [RUN] [--watch] [--json]` and drops "in progress".; plugins/discipline/src/discipline/pipelines.py: Its module docstring, printed by `discipline pipelines --help`, says "what the DAG runner is to execute (phase 2, in progress)". Phase 2 is built (SPEC §6.8), and DagRunnerDocsTest.test_the_help_texts_no_longer_call_phase_2_in_progress fails until it is reworded.); listed as docs/assumptions/dag-runner.md#a89.

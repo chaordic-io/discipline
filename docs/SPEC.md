@@ -1031,12 +1031,18 @@ of the later phases replaces the workflows. What it owns is the order of the ste
 checks that decide when a step is done, the prompts and the evidence. A change that would call a model
 or drive an agent's tools from the CLI is outside the product, whatever it saves.
 
-**Where things stand:** the loops still run on Claude Code's workflow runtime
-(`plugins/discipline/workflows/build-loop.js`, `review-loop.js`), the only harness they run on in this
-phase. The DAG runner in the CLI with its Claude Code adapter, the benchmark against the workflows, the
-adapters for Codex, Copilot and Pi, worktrees and delivery, `AGENTS.md` and `.discipline/`, the retro's
-triggers and autonomy, and starting on acceptance are later phases, each a proposal of its own, in that
-order (the proposal's §7).
+**Where things stand:** phases 1 and 2 are built. Phase 2 (docs/proposals/dag-runner.md, §6.9) is the
+DAG runner in the CLI (`discipline run build|review`), its Claude Code adapter, a worktree and branch per
+run with claims and delivery by merge, the pipeline files and `discipline run status` with an ETA
+(decision docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs.md:
+runs get their own worktrees already in this phase, and the runner needs no sandbox). The JS workflows
+(`plugins/discipline/workflows/build-loop.js`, `review-loop.js`, on Claude Code's workflow runtime) stay
+the default until phase 3's benchmark compares them with the runner (harness-independence §Q-a 3):
+`/discipline:build-loop` and `/discipline:review-loop` run them, and Claude Code is the only harness
+either runs on so far. The benchmark, the adapters for Codex, Copilot and Pi, a worktree for every node
+with rebase, squash and pull-request delivery, `AGENTS.md` and `.discipline/` as the method's home, the
+retro's triggers and autonomy, and starting on acceptance are later phases, each a proposal of its own,
+in that order (harness-independence §7).
 
 **What phase 1 built** (tasks harness-independence/01 to 04), the groundwork every later phase needs,
 in the CLI and its records, so it holds whatever runs the agents:
@@ -1060,12 +1066,49 @@ ETA its durations and the benchmark its cost per role, the prompt hash ties each
 it got from the CLI, and the escaped-defect signal shows whether a change of runner or model lets more
 through the review.
 
-### 6.9 The DAG runner (phase 2, in progress)
+### 6.9 The DAG runner (phase 2)
 
-docs/proposals/dag-runner.md, harness-independence phase 2: the loops run as a graph in the CLI, inside
-the boundary of §6.8 (no model API, no tool loop: harnesses are started through their command lines).
-The JS workflows stay the default until phase 3. This section grows with the proposal's tasks; task 12
-makes it whole. Built so far:
+docs/proposals/dag-runner.md, harness-independence phase 2 (tasks dag-runner/01 to 11): the build and
+review loops run as a graph in the CLI, inside the boundary of §6.8 (no model API, no tool loop:
+harnesses are started through their command lines). The JS workflows stay the default until phase 3's
+benchmark; decision docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs.md
+settled the two points that changed the accepted harness-independence design (a worktree per run now, no
+sandbox). In one view, each part described below:
+- **The commands** ("The run commands", "Run status and the ETA", "Pipeline files"): `discipline run
+  build|review` start a run, detached unless `--foreground`; `discipline run status [RUN] [--watch]
+  [--json]` follows runs; `run stop`, `run resume`, `run deliver` and `run doctor` stop one resumably,
+  continue it, retry its delivery and probe the runners; `discipline pipelines show|init|diff` show,
+  write and compare the pipeline files.
+- **The graph** ("The graph", "Run state"): typed nodes, edges from data and `depends-on`, growth bounded
+  per expansion kind, path locks, an event log per run and resume from it.
+- **Runners and roles** ("Runners", "The Claude Code adapter", "Roles to runners"): one adapter contract,
+  the Claude Code adapter and a fake runner for tests, roles mapped to runners in `runners:`, and a role
+  its runner can't meet refused before anything starts.
+- **Permissions** (below).
+- **Worktrees and delivery** ("Run worktrees, claims and delivery"): a worktree and branch per run,
+  claims in git's common directory, each gated commit delivered to the target by merge, one at a time.
+- **Pipeline files** ("Pipeline files"): `.discipline/pipelines/build.yaml` and `review.yaml`, a full copy
+  of what runs, with fixed rules no copy can drop.
+- **What runs** ("The executor", "The build pipeline", "The review pipeline"): the workflows' control flow
+  as programs of steps, at parity with them.
+- **Progress and ETA** ("Run status and the ETA"): nodes, cost, stalls and an ETA range from earlier runs.
+- **Evidence** ("The executor", §6.1 "Time and cost per agent step"): each agent node's `kind: step` line
+  with its time, tokens, cost and billing from the runner, and the run's `kind: run` line with the
+  pipeline's hash, the runner mapping and the totals; `discipline retro` and `discipline report` read them
+  as before, and the report has a section of the runs.
+
+#### Permissions and interactive sessions (the proposal's §3.3, §3.5; §Q-a 3)
+
+- **Agents run with their harness's full permissions** wherever discipline runs (Claude Code's
+  `--dangerously-skip-permissions`). discipline doesn't detect, declare or require a sandbox: the limits
+  are whatever the environment sets, so on a machine with no sandbox an agent can do whatever the user
+  running it can. The read-only roles also get the harness's tool limits (`--disallowedTools`) and keep
+  the post-hoc checks (`review touched`, the pinned trees); the plugin's hooks still apply as an extra.
+- **The runner never pushes** unless `commits.push` is `agent`, and never forces.
+- **In a session**, `/discipline:build-loop` and `/discipline:review-loop` stay on the workflows until
+  phase 3. `discipline run` is the way to run the loops outside Claude Code, or several at once (each run
+  in its own worktree); any harness that runs shell commands can start a run and follow it with
+  `discipline run status`.
 
 #### The graph (task dag-runner/01, `graph.py`)
 
@@ -1308,7 +1351,7 @@ makes it whole. Built so far:
 
 What lets several runs go at once (the proposal's §3.6; decision
 docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs.md). The runner
-(tasks 07 to 09) calls these; nothing starts them on its own yet.
+(tasks 07 to 09) calls these; nothing else starts them.
 - **A run's worktree and branch:** `discipline/run/<run>`, made from the target branch's head (by default
   the branch the primary worktree has checked out) and checked out in `.discipline/worktrees/<run>/` of
   the primary worktree. That folder holds a `.gitignore` of `*`, so run worktrees never show in the
@@ -1378,8 +1421,8 @@ docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner
 
 #### The executor (task dag-runner/07, `run.py`)
 
-Runs a pipeline's program as a graph (the proposal's §3.2, §3.3); the commands that start it, stop it
-and resume it are task 09's, so nothing starts it on its own yet.
+Runs a pipeline's program as a graph (the proposal's §3.2, §3.3); the run commands (below) start it,
+stop it and resume it.
 - **The program** of a pipeline yields its steps one at a time, or several that may run at once, and
   gets each step's outcome back: a command's exit status, output and last JSON line, an agent's answer
   (none when it gave none). Every decision is the program's, read from what the CLI's commands answered.
@@ -1429,15 +1472,16 @@ it: the same commands in the same order, the same stops and the same words (the 
   `worktreeSetup`), and the program. The pipeline's hash and the runner mapping go into `run.json`.
 - **The stages:** the answers (agent `answers`, when the stage is there and people answered something
   new); the slicing of accepted proposals without tasks; the review and commit of tasks built earlier;
-  `build plan` (with `--batch` for the open batch, `--max` when the run is given a concurrency, the
-  usage limits); per task its claim, `build prepare` (in a task worktree of the run's worktree when
-  several are built at once), agent `builder`, `build integrate`, `tasks built --strict` (with
-  `--affected` in a batch), one `repairer` and one widening (`build widen`); when the batch closes, the
-  review stage, then `build commit` (`--reviewed` with the review on) with the one batch repair
-  (`build repair`, agent `batch-repairer`), `build reopen` when it still fails, the delivery, and
-  `build push` when `commits.push` is `agent` (and the `push` stage is there); at the end the record.
-  Options as the workflow's arguments: `maxTasks`, `concurrency`, `review` (off: commits without
-  `--reviewed`), `stopAt`, `stopAt5h`, and the run's `target` and `budget`.
+  `build plan` (with `--batch` for the open batch, `--max` when the run is given a concurrency,
+  `--proposal` when it is scoped to proposals, the usage limits); per task its claim, `build prepare`
+  (in a task worktree of the run's worktree when several are built at once), agent `builder`, `build
+  integrate`, `tasks built --strict` (with `--affected` in a batch), one `repairer` and one widening
+  (`build widen`); when the batch closes, the review stage, then `build commit` (`--reviewed` with the
+  review on) with the one batch repair (`build repair`, agent `batch-repairer`), `build reopen` when it
+  still fails, the delivery, and `build push` when `commits.push` is `agent` (and the `push` stage is
+  there); at the end the record. Options as the workflow's arguments: `maxTasks`, `concurrency`,
+  `review` (off: commits without `--reviewed`), `stopAt`, `stopAt5h`, and the run's `target`, `budget`
+  and `proposals` (its scope).
 - **The review stage** (task dag-runner/08) is the review pipeline below, over the units the batch changed
   (and, after the batch repair, those the repair changed too): a `review` node, and the review's steps grown
   from it. A review that reviewed every unit (it didn't abort, stop at the usage limit or leave a unit
@@ -1513,15 +1557,24 @@ the `discipline run review` command is task 09's).
 
 `discipline run build|review|status|stop|resume|deliver|doctor`, for people and for any harness that runs
 shell commands (the proposal's §3.1). `run status` is described under "Run status and the ETA" below; a
-start's output doesn't name it yet (task 12 or a later change).
-- **Starting:** `run build [--max N]` and `run review [--units U ...] [--lenses L ...] [--max-units N]`,
+start's output names `run stop`, not `run status`.
+- **Starting:** `run build [--proposal P ...] [--max N]` and `run review [--units U ...] [--lenses L ...] [--max-units N]`,
   both with `[--budget steps=N,minutes=M,usd=X] [--target BRANCH] [--stop-at PCT] [--stop-at-5h PCT]
   [--foreground [--json]]`. The target defaults to the branch checked out where the command runs (a
   detached HEAD is refused: name it with `--target`). Before anything is made, a start checks the target
   branch exists, the pipelines and the runners (§6.9 "Roles to runners", "Pipeline files"), the usage guard
   and a USD budget (below); a refusal is one line on standard error with exit 1, and no run is made.
-  `--proposal P` is accepted by the parser and refused until a build run can be scoped to proposals
-  (`build plan` has no such scope yet).
+- **Scoped to proposals** (task dag-runner/13): `run build --proposal P ...` (a name, `P.md` or its path;
+  several, once each) builds only those proposals' tasks: every round's `build plan` gets `--proposal`
+  with them. `discipline build plan --proposal P ...` picks and lists (waiting, blocked, pending review,
+  approval) only their tasks and slices only them (`toSlice`, `skipped`), and names the scope in
+  `proposals` (`[]` without one). Another proposal's tasks still count: its building tasks claim their
+  paths, and a task of the scope that depends on its ready task waits ("depends on X (ready, outside the
+  plan's proposals)"); its ready tasks are never picked, its built ones are left to an unscoped run to
+  review and commit (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md). A name that is
+  no proposal on the target branch is refused at start (`build plan` refuses one that isn't in the
+  checkout it runs in). The names go into `run.json`'s scope (`proposals`), which `run status` shows
+  ("build, proposals P"). Without `--proposal` nothing changes.
 - **Detached by default:** the run is a child in a session of its own (`start_new_session`), its output in
   `.discipline/runs/<run>/output.log`; the command returns once the child has made its run, and prints the
   run id, its pid, the output's path and `discipline run stop <run>` (assumed 2026-12-31, not confirmed;

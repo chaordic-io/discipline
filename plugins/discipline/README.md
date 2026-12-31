@@ -50,6 +50,20 @@ The loops' agents get their prompts from `discipline prompt <role>`, and the bui
 data, the lens registry `src/discipline/lenses.yaml`, which travels inside the wheel. The workflows run on
 Claude Code's workflow runtime, the only agent harness they run on so far.
 
+**Running the loops from the CLI.** `discipline run build` and `discipline run review` run the same loops
+as a graph in the CLI (the DAG runner, `src/discipline/run.py`), outside a Claude Code session or several
+at once, each in a worktree and branch of its own, delivered to its target branch by merge; `discipline
+run status` follows them (`--watch`, `--json`), and `discipline run stop`, `discipline run resume`,
+`discipline run deliver` and `discipline run doctor` stop, continue, deliver and probe. What they run is in
+the pipeline files (`discipline pipelines show`, `discipline pipelines init`, `discipline pipelines diff
+--default`), and the agents run on Claude Code (`claude -p`). Inside a session, `/discipline:build-loop`
+and `/discipline:review-loop` stay on the workflows.
+
+**Permissions.** Agents the runner starts get their harness's full permissions (Claude Code's
+permission prompts skipped). discipline doesn't detect or require a sandbox: on a machine with no
+sandbox, an agent can do whatever the user running it can. Run it in a sandbox, a container or a
+virtual machine if that is more than you want.
+
 **Config files.** The configs a project edits are YAML (`.agents/profile.yaml`,
 `.claude/review/project.yaml`, `.claude/review/units.yaml`), read through one loader (`src/discipline/config.py`)
 and a strict subset of YAML 1.2 of our own (`src/discipline/yamlconf.py`, no dependency). Comments are welcome;

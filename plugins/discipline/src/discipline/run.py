@@ -1010,7 +1010,7 @@ def parser() -> argparse.ArgumentParser:
         sp.add_argument("--json", action="store_true", help="with --foreground: the run's result as JSON")
     b = sub.add_parser("build", help="a build run: the build loop over the ready tasks of accepted proposals")
     b.add_argument("--proposal", action="extend", nargs="+", default=[], metavar="P",
-                   help="only these proposals' tasks (not built yet: refused)")
+                   help="only these proposals' tasks: build and slice nothing else")
     b.add_argument("--max", type=_positive(int), metavar="N", help="at most N tasks")
     starting(b)
     r = sub.add_parser("review", help="a review run: the review loop over stale (unit, lens) pairs")
@@ -1038,6 +1038,8 @@ def options_of(a) -> dict:
     """The options of a start, as `run_build.start` and `run_review.start` take them."""
     opts: dict = {"target": a.target}
     if a.cmd == "build":
+        if a.proposal:  # `build plan --proposal` (task dag-runner/13); recorded in run.json's scope
+            opts["proposals"] = list(dict.fromkeys(a.proposal))
         if a.max:
             opts["maxTasks"] = a.max
     else:
@@ -1078,8 +1080,6 @@ def main(argv: list[str] | None = None, cwd: Path | str | None = None) -> int:
 
 
 def cmd_start(a, args: list[str], here: Path, primary: Path) -> int:
-    if a.cmd == "build" and a.proposal:
-        return refuse("--proposal: scoping a build run to proposals is not built yet; start it without --proposal")
     if a.json and not a.foreground:
         return refuse("--json needs --foreground: a detached run's result is in its output")
     options = options_of(a)
@@ -1090,12 +1090,32 @@ def cmd_start(a, args: list[str], here: Path, primary: Path) -> int:
     if not _git(primary, "rev-parse", "--verify", "--quiet", f"refs/heads/{options['target']}^{{commit}}", check=False).stdout.strip():
         return refuse(f"no branch {options['target']!r} to start the run from")
     try:
+        if options.get("proposals"):
+            options["proposals"] = proposals_on(primary, options["target"], options["proposals"])
         preflight(a.cmd, primary, options)
     except Refused as e:
         return refuse(e)
     if not a.foreground:
         return detach([*args, *([] if a.target else ["--target", options["target"]]), "--foreground"], primary, None)
     return foreground(a, primary, lambda: start_run(a.cmd, here, options))
+
+
+def proposals_on(primary: Path, target: str, names: list[str]) -> list[str]:
+    """A build run's `--proposal` names as the proposals' names (`P`, `P.md` or its path), once each, in the
+    order given: each must be a proposal on the target branch, which the run's worktree is made from (Refused
+    naming the first that isn't). The run's `build plan --proposal` then scopes every round to them."""
+    from .proposals import ProposalError, stem_of  # noqa: PLC0415  (only a build run's start needs it)
+    out: list[str] = []
+    for name in names:
+        try:
+            stem = stem_of(name)
+        except ProposalError as e:
+            raise Refused(f"--proposal {name}: no proposal ({e})") from None
+        if _git(primary, "cat-file", "-e", f"refs/heads/{target}:docs/proposals/{stem}.md", check=False).returncode != 0:
+            raise Refused(f"--proposal {name}: no proposal docs/proposals/{stem}.md on {target}")
+        if stem not in out:
+            out.append(stem)
+    return out
 
 
 def start_run(kind: str, here: Path, options: dict) -> dict:

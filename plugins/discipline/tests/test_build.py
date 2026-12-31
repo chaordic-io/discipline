@@ -113,6 +113,67 @@ class BuildTest(unittest.TestCase):
         worktrees.release(r.root, "other")
         self.assertEqual(self.json("build", "plan")["reviewPending"][0]["reviewing"], [])
 
+    def shipping(self, *tasks_: tuple[str, list[str], list[str]]) -> None:
+        """A second accepted proposal, shipping, with tasks (title, owns, depends-on)."""
+        from test_tasks import PROPOSAL  # noqa: PLC0415
+        r = self.repo
+        r.write("docs/proposals/shipping.md", PROPOSAL.format(status="accepted").replace("Invoicing", "Shipping"))
+        for title, owns, deps in tasks_:
+            r.ok("tasks", "new", title, "--proposal", "shipping", "--owns", *owns,
+                 *(["--depends-on", *deps] if deps else []))
+        r.commit("shipping")
+
+    def test_plan_with_proposals_plans_only_their_tasks(self):
+        """docs/proposals/dag-runner.md §3.1 (task dag-runner/13): `build plan --proposal P` picks and lists only P's
+        tasks; another proposal's ready task is never picked, though there is room for it; without --proposal
+        nothing changes."""
+        self.shipping(("Rates", ["src/shipping/"], []))
+        everything = self.json("build", "plan", "--max", "3")
+        self.assertEqual([t["id"] for t in everything["selected"]], ["invoicing/01", "invoicing/02", "shipping/01"])
+        self.assertEqual(everything["proposals"], [])
+        plan = self.json("build", "plan", "--max", "3", "--proposal", "shipping")
+        self.assertEqual([t["id"] for t in plan["selected"]], ["shipping/01"])
+        self.assertEqual((plan["waiting"], plan["proposals"]), ([], ["shipping"]))
+        plan = self.json("build", "plan", "--max", "3", "--proposal", "invoicing")
+        self.assertEqual([t["id"] for t in plan["selected"]], ["invoicing/01", "invoicing/02"])
+        # Several, by name or path, once each; queued tasks are only theirs.
+        both = self.json("build", "plan", "--proposal", "docs/proposals/shipping.md", "invoicing.md", "--proposal", "shipping")
+        self.assertEqual(both["proposals"], ["shipping", "invoicing"])
+        self.assertEqual([t["id"] for t in both["selected"]], ["invoicing/01"])
+        self.assertEqual([w["id"] for w in both["waiting"]], ["invoicing/02", "shipping/01"])
+        only = self.json("build", "plan", "--proposal", "invoicing")
+        self.assertEqual([w["id"] for w in only["waiting"]], ["invoicing/02"], "shipping/01 isn't listed as waiting")
+
+    def test_plan_with_proposals_keeps_other_proposals_claims_and_dependencies(self):
+        """Another proposal's building task still claims its paths, and a task depending on another proposal's
+        ready task waits for it, saying it is outside the plan's proposals; another proposal's built task
+        pending review is not the scoped plan's to review."""
+        r = self.repo
+        self.shipping(("Rates", ["src/shipping/"], ["invoicing/01"]), ("Labels", ["src/pages/labels/"], []))
+        plan = self.json("build", "plan", "--max", "3", "--proposal", "shipping")
+        self.assertEqual(plan["selected"][0]["id"], "shipping/02")
+        self.assertEqual(plan["waiting"], [{"id": "shipping/01", "title": "Rates",
+                                            "reason": "depends on invoicing/01 (ready, outside the plan's proposals)"}])
+        r.ok("tasks", "start", "invoicing/02")  # owns src/pages/, a folder of shipping/02's path
+        plan = self.json("build", "plan", "--max", "3", "--proposal", "shipping")
+        self.assertEqual(plan["selected"], [])
+        self.assertEqual([(w["id"], w["reason"]) for w in plan["waiting"]][1],
+                         ("shipping/02", "its paths overlap those of invoicing/02"))
+        r.write("src/pages/index.py", "page = 1\n")
+        r.ok("tasks", "built", "invoicing/02", "--no-tests", "fixture code; these tests are about the plan")
+        self.assertEqual([t["id"] for t in self.json("build", "plan")["reviewPending"]], ["invoicing/02"])
+        self.assertEqual(self.json("build", "plan", "--proposal", "shipping")["reviewPending"], [])
+        self.assertEqual([t["id"] for t in self.json("build", "plan", "--proposal", "invoicing")["reviewPending"]],
+                         ["invoicing/02"])
+
+    def test_plan_refuses_a_proposal_that_doesn_t_exist(self):
+        for name in ("nope", "TEMPLATE", ""):
+            with self.subTest(name=name):
+                p = self.repo.run("build", "plan", "--proposal", name)
+                self.assertEqual(p.returncode, 2, p.stdout)
+                self.assertIn("--proposal", p.stderr)
+                self.assertEqual(p.stdout, "")
+
     def set_affected_gate(self, command) -> None:
         r = self.repo
         project = r.read_config("project")
@@ -1460,6 +1521,28 @@ class HumanUnitTest(unittest.TestCase):
         self.assertEqual(self.plan()["approval"], [])
         self.assertNotIn("waiting for a person's approval", r.run("check").stdout)
 
+    def test_a_scoped_plan_lists_only_its_proposals_approvals_and_blocked_tasks(self):
+        """docs/proposals/dag-runner.md §3.1 (task dag-runner/13): a build run commits every approved entry of its
+        plan's `approval` (run_build.py), so a plan scoped to another proposal must not list invoicing's approved
+        task, nor another proposal's blocked task."""
+        from test_tasks import PROPOSAL  # noqa: PLC0415
+        r = self.repo
+        r.write("docs/proposals/shipping.md", PROPOSAL.format(status="accepted").replace("Invoicing", "Shipping"))
+        r.ok("tasks", "new", "Rates", "--proposal", "shipping", "--owns", "src/shipping/")
+        r.ok("tasks", "set", "shipping/01", "blocked", "--reason", "waits on the carrier's contract")
+        r.commit("shipping")
+        self.build_numbers()
+        r.ok("build", "approve", "invoicing/01", "--by", "Pat")
+        everything = self.plan()
+        self.assertEqual([(a["id"], a["approved"]) for a in everything["approval"]], [("invoicing/01", True)])
+        self.assertEqual([b["id"] for b in everything["blocked"]], ["shipping/01"])
+        shipping = json.loads(r.ok("build", "plan", "--max", "3", "--proposal", "shipping"))
+        self.assertEqual(shipping["approval"], [])
+        self.assertEqual([b["id"] for b in shipping["blocked"]], ["shipping/01"])
+        invoicing = json.loads(r.ok("build", "plan", "--max", "3", "--proposal", "invoicing"))
+        self.assertEqual([a["id"] for a in invoicing["approval"]], ["invoicing/01"])
+        self.assertEqual(invoicing["blocked"], [])
+
     def test_a_tree_changed_after_approval_needs_approving_again(self):
         r = self.repo
         self.build_numbers()
@@ -1690,6 +1773,23 @@ class SliceTest(unittest.TestCase):
         # A new, untracked proposal is not committed either.
         self.repo.write("docs/proposals/billing.md", (self.repo.root / self.FILE).read_text())
         self.assertIn({"proposal": "billing", "why": "acceptance not committed"}, self.lists()[1])
+
+    def test_a_plan_with_proposals_slices_only_them(self):
+        """Task dag-runner/13: a build run scoped to proposals (`build plan --proposal`) writes tasks only for
+        them; another accepted proposal without tasks is in neither list."""
+        self.accept()
+        self.repo.write("docs/proposals/billing.md", (self.repo.root / self.FILE).read_text())
+        self.repo.commit("billing")
+        self.repo.write("docs/proposals/shipping.md", (self.repo.root / self.FILE).read_text())  # not committed: skipped
+        to_slice, skipped = self.lists()
+        self.assertEqual(([s["proposal"] for s in to_slice], [s["proposal"] for s in skipped]),
+                         (["billing", "invoicing"], ["shipping"]))
+        r = self.repo.run("build", "plan", "--proposal", "invoicing")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        plan = json.loads(r.stdout)
+        self.assertEqual(([s["proposal"] for s in plan["toSlice"]], plan["skipped"]), (["invoicing"], []))
+        plan = json.loads(self.repo.run("build", "plan", "--proposal", "shipping").stdout)
+        self.assertEqual((plan["toSlice"], [s["proposal"] for s in plan["skipped"]]), ([], ["shipping"]))
 
     def test_accepted_without_accepted_by_is_skipped(self):
         self.repo.write(self.FILE, PROPOSAL_TEXT.replace("status: proposal", "status: accepted", 1))

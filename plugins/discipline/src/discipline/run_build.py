@@ -175,8 +175,8 @@ def _out(r) -> str:
 class Build:
     """The build pipeline's program (`run.Executor` runs it): `workflows/build-loop.js`'s control flow over the
     CLI's commands, each a step. `options`: maxTasks, concurrency, review (False: no review, the commit
-    without `--reviewed`), stopAt, stopAt5h; `stages` the pipeline's stages by kind; `review_stages` the
-    review pipeline's, which the review stage runs."""
+    without `--reviewed`), stopAt, stopAt5h, proposals (the run's scope: `build plan --proposal`); `stages`
+    the pipeline's stages by kind; `review_stages` the review pipeline's, which the review stage runs."""
 
     def __init__(self, options: dict, stages: dict[str, dict], review_stages: dict[str, dict] | None = None) -> None:
         self.opts = dict(options or {})
@@ -293,6 +293,8 @@ class Build:
                 argv += ["--max", str(want)]
             if self.open:
                 argv += ["--batch", *_ids(self.open)]
+            if self.opts.get("proposals"):  # the run's scope: only their tasks are built, only they sliced
+                argv += ["--proposal", *map(str, self.opts["proposals"])]
             argv += self.quota_args
             step = self.cmd(f"plan:{rnd}", argv, parent=self.scope, grow="round")
             got = yield step

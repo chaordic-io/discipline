@@ -201,6 +201,15 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
   reviewed or committed); a batch whose full gate fails gets one repair over all its tasks, and if it
   still fails nothing is committed and its tasks go back to building. Raise the batch size only when
   the retro's first-time-quality signal (`quality`) proposes it, and lower it when it says so.
+- **The loops outside Claude Code, or several at once:** `discipline run build` and `discipline run
+  review` run the same loops as a graph in the CLI, each run in a worktree and branch of its own
+  (`.discipline/worktrees/<run>/`), claiming its tasks and units and delivering each gated commit to the
+  target by merge; detached unless `--foreground`, with an optional `--budget
+  steps=N,minutes=M,usd=X`. Follow them with `discipline run status` (`--watch`; a run id for its
+  nodes), and use `discipline run stop`, `discipline run resume` and `discipline run deliver` as it says.
+  What a run does is in `.discipline/pipelines/` (`discipline pipelines show`). Its agents get their
+  harness's full permissions, so start one only where that is acceptable. In a Claude Code session,
+  `/discipline:build-loop` and `/discipline:review-loop` stay the way to run them.
 - **Commits name what they cover,** whoever commits: `Task: <id>` and `Proposal: <name>` trailers at the
   end of the message (`discipline build commit` writes them), per task or per proposal as
   `.agents/WORKING.md` says.

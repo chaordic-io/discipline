@@ -117,6 +117,39 @@ class RunCliTest(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertRegex(again.stdout, r"^run \S+: nothing left to build\nnext: nothing: every task that can be built is built\n")
 
+    def test_run_build_with_proposals_builds_only_their_tasks_and_records_the_scope(self):
+        """Task dag-runner/13 (the proposal's §3.1): `run build --proposal P` builds only P's tasks (the fake
+        builder has steps for invoicing's alone: a shipping task picked would fail the run), records the scope in
+        run.json and `run status` shows it; shipping's task stays ready for a later run."""
+        r = self.repo()
+        r.write("docs/proposals/shipping.md", (r.root / "docs/proposals/invoicing.md").read_text().replace("Invoicing", "Shipping"))
+        r.ok("tasks", "new", "Rates", "--proposal", "shipping", "--owns", "src/shipping/", "tests/shipping/")
+        r.commit("shipping")
+        script = {"builder": [*builds("invoicing/01"), *builds("invoicing/02")], **REVIEWS}
+        out = self.json_of(self.cli(r, "build", "--proposal", "docs/proposals/invoicing.md", "invoicing", "--foreground",
+                                    "--json", script=script))
+        self.assertEqual((out["committed"], out["stopped"]), (["invoicing/01", "invoicing/02"], "nothing left to build"))
+        self.assertEqual(r.status("shipping/01"), "ready")
+        self.assertFalse((r.root / "src/shipping").exists())
+        plans = [n["inputs"]["argvs"][0] for e in runs.Run.open(r.root, out["runId"]).events() if e["event"] == "added"
+                 for n in e.get("nodes") or [] if str(n.get("id", "")).startswith("plan:")]
+        self.assertTrue(plans)
+        self.assertTrue(all(a[a.index("--proposal"):][:2] == ["--proposal", "invoicing"] for a in plans), plans)
+        info = runs.Run.open(r.root, out["runId"]).info()
+        self.assertEqual(info["scope"]["proposals"], ["invoicing"], "the names once each, as the run's scope")
+        status = subprocess.run([DISCIPLINE, "run", "status", out["runId"], "--json"], cwd=r.root, capture_output=True,
+                                text=True, env=clean_env())
+        self.assertEqual(json.loads(status.stdout)["scope"]["proposals"], ["invoicing"], status.stderr)
+        listed = subprocess.run([DISCIPLINE, "run", "status"], cwd=r.root, capture_output=True, text=True, env=clean_env())
+        self.assertIn("build, proposals invoicing", listed.stdout)
+        # Unscoped, the next run builds shipping's task.
+        again = self.json_of(self.cli(r, "build", "--foreground", "--json",
+                                      script={"builder": builds("shipping/01", **{"src/shipping/rates.py": "rate = 1\n",
+                                                                                   "tests/shipping/test_rates.py": "def test(): pass\n"}),
+                                              **REVIEWS}))
+        self.assertEqual(again["committed"], ["shipping/01"])
+        self.assertNotIn("proposals", runs.Run.open(r.root, again["runId"]).info()["scope"])
+
     def test_run_review_foreground_reviews_the_units_it_is_given(self):
         r = self.repo()
         out = self.json_of(self.cli(r, "review", "--units", "billing", "--foreground", "--json", script=REVIEWS))
@@ -314,7 +347,10 @@ class RunCliTest(unittest.TestCase):
                 (("review", "--max-units", "0"), 2, "more than 0"),
                 (("build", "--nope"), 2, "unrecognized"),
                 (("build", "--json"), 1, "--json needs --foreground"),
-                (("build", "--proposal", "invoicing"), 1, "not built yet"),
+                # `--proposal` was refused as not built yet until task dag-runner/13 built it: now only a name
+                # that is no proposal on the target is.
+                (("build", "--proposal", "nope"), 1, "--proposal nope: no proposal docs/proposals/nope.md on main"),
+                (("build", "--proposal", "invoicing", "TEMPLATE.md"), 1, "--proposal TEMPLATE.md: no proposal"),
                 (("build", "--target", "nope", "--foreground"), 1, "no branch 'nope'"),
                 (("stop", "20990101-000000-abcd"), 1, "no run"),
                 (("resume", "../x"), 1, "no run"),

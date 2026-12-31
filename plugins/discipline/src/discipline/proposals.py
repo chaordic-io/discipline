@@ -242,15 +242,23 @@ def all_proposals(directory: Path | None = None, tasks_dir: Path | None = None) 
     return [load(p, tasks_dir) for p in sorted(directory.glob("*.md")) if p.name != TEMPLATE]
 
 
-def resolve(name: str, directory: Path | None = None) -> Path:
-    """A proposal's file from `<name>`, `<name>.md` or its path."""
-    directory = directory or DIR
+def stem_of(name: str) -> str:
+    """A proposal's name from `<name>`, `<name>.md` or its path, without looking for its file: the one rule
+    `resolve` and a build run's `--proposal` (run.py, on the target branch) share. ProposalError for an empty
+    name or the template."""
     base = Path(name).name
     stem = base[:-3] if base.endswith(".md") else base
     if not stem:
         raise ProposalError("name a proposal: its file name under docs/proposals/, without .md")
     if f"{stem}.md" == TEMPLATE:
         raise ProposalError("docs/proposals/TEMPLATE.md is the template, not a proposal")
+    return stem
+
+
+def resolve(name: str, directory: Path | None = None) -> Path:
+    """A proposal's file from `<name>`, `<name>.md` or its path."""
+    directory = directory or DIR
+    stem = stem_of(name)
     path = directory / f"{stem}.md"
     if not path.is_file():
         raise ProposalError(f"no proposal docs/proposals/{stem}.md")
