@@ -1,9 +1,9 @@
 ---
 title: The runner benchmark - the workflows against discipline run, on darkbench and on seeded review defects, then the workflows deprecated
-status: proposal             # proposal | accepted | building | built | dropped
+status: accepted             # proposal | accepted | building | built | dropped
 date: 2026-12-31
-accepted-by:                 # who accepted it (names or roles); set by `discipline proposals accept`
-accepted:                    # the date it was accepted
+accepted-by: [maintainer]    # who accepted it (names or roles); set by `discipline proposals accept`
+accepted: 2026-12-31         # the date it was accepted
 area: [build, review]
 decisions: []                # the docs/decisions/ files this proposal led to
 ---
@@ -321,5 +321,6 @@ costs measured as API equivalents):
    recommended. Within the subscription; costs are API list-price equivalents (§3.5).
 7. **Deprecation:** the `build-loop` and `review-loop` skills start the runner and say the workflow is
    deprecated; the workflows stay callable by name until phase 8, as recommended.
+- Accepted by maintainer, 2026-12-31. Recommendations accepted.
 
 ## Built
