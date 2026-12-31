@@ -24,7 +24,8 @@ tasks' trailers). f71d7b3 lacks Task: trailers for configs-in-yaml/03 and /07: m
 Run 9 committed cy/06, svp/01, tc/01 (bb7834a); tc/04 widened by cli.py, README.md and verified by hand; run 10 (wf_ea81e41b-a52) reviews and commits tc/02-04 and builds tc/05.
 docs/proposals/dag-runner.md (harness-independence phase 2) accepted 2026-12-30 (1d48e34); decision
 2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs; Antigravity added to phase 4.
-Next: the build loop (maxTasks 20) slices and builds dag-runner overnight, restarted after each stop;
+Run 11 sliced dag-runner (12 tasks), committed 01-03 (2cf559f); fix 2a3d55c (widen: a committed build holds no
+paths); 04 widened and verified by hand. Next: the build loop (maxTasks 20) builds 04-12, restarted after each stop;
 then the full gate and one live `discipline run build --budget usd=3` (dag-runner §5, §Q-a 5), and report.
 
 ## In progress

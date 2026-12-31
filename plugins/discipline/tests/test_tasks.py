@@ -1305,6 +1305,19 @@ class UnorderedOverlapCheckTest(unittest.TestCase):
         r.review_all()
         self.assertEqual(self.problems(), [])
 
+    def test_a_committed_build_is_not_reported_though_its_review_is_pending(self):
+        # Review finding records#1: a built task whose build is committed is finished (`tasks.unfinished`).
+        r = self.repo
+        r.ok("tasks", "new", "A", "--proposal", "invoicing", "--owns", "src/billing/")
+        r.ok("tasks", "start", "invoicing/01")
+        r.write("src/billing/x.py", "x = 1\n")
+        r.ok("tasks", "built", "invoicing/01", "--no-tests", "fixture code; these tests are about the ordering rule")
+        r.ok("tasks", "new", "B", "--proposal", "invoicing", "--owns", "src/billing/x.py")
+        self.assertEqual(len(self.problems()), 1)
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "A", "--trailer", "Task: invoicing/01")
+        self.assertEqual(self.problems(), [])
+
 
 class PathAndCycleTest(unittest.TestCase):
     """The ownership and dependency rules on their own, over the tricky inputs."""

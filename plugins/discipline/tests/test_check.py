@@ -1,11 +1,13 @@
 """`discipline check` and the command line, run as a real command against throwaway repositories."""
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
@@ -193,6 +195,40 @@ class CheckTest(unittest.TestCase):
             self.assertEqual(out["rc"], 1, value)
             self.assertEqual(len(out["problems"]), 1, out["problems"])
             self.assertIn(f"project settings: {words}", out["problems"][0])
+
+    def test_the_role_mapping_names_known_runners_and_roles_that_each_runner_meets(self):
+        """docs/proposals/dag-runner.md §3.3 "Mapping" (task dag-runner/04): no mapping and a valid one pass; an
+        unknown runner, an unknown role and a role its runner can't meet (the fake runner, refused outside
+        tests) are each a problem, as is a wrong type; YAML and JSON settings alike."""
+        self.configured()
+        env = {k: v for k, v in os.environ.items() if k != "DISCIPLINE_FAKE_RUNNER"}
+        valid = {"runners": {"default": {"runner": "claude-code", "model": "opus", "billing": "subscription"},
+                             "roles": {"reviewer": {"runner": "claude-code", "model": "haiku", "effort": "low"}},
+                             "claude-code": {"billing": "api"}},
+                 "run": {"idle": 5, "ceilingFactor": 2.5, "ceilingFallback": 30}}
+        with mock.patch.dict(os.environ, env, clear=True):
+            for settings in ({}, {"runners": {}}, valid):
+                self.repo.write(".claude/review/project.json", json.dumps(settings))
+                out = self.repo.check()
+                self.assertEqual((out["rc"], out["problems"]), (0, []), settings)
+            (self.repo.root / ".claude/review/project.json").unlink()  # one file per config
+            self.repo.write(".claude/review/project.yaml", "runners:\n  default:\n    runner: claude-code\n"
+                                                           "  roles:\n    skeptic:\n      runner: claude-code\n"
+                                                           "      model: sonnet\nrun:\n  idle: 15\n")
+            self.assertEqual(self.repo.check()["problems"], [])
+            (self.repo.root / ".claude/review/project.yaml").unlink()
+            for runners_value, words in (
+                    ({"default": {"runner": "codex"}}, "runners: `runners.default.runner` names no runner: 'codex'"),
+                    ({"roles": {"painter": {"runner": "claude-code"}}}, "runners: `runners.roles.painter` names no role"),
+                    ({"roles": {"skeptic": {"runner": "fake"}}},
+                     "runners: the role skeptic can't run on the runner fake: the fake runner is for tests only"),
+                    ({"default": {"runner": "claude-code", "billing": "free"}},
+                     "runners: `runners.default.billing` in .claude/review/project.json must be")):
+                self.repo.write(".claude/review/project.json", json.dumps({"runners": runners_value}))
+                out = self.repo.check()
+                self.assertEqual(out["rc"], 1, runners_value)
+                self.assertEqual(len(out["problems"]), 1, out["problems"])
+                self.assertIn(words, out["problems"][0])
 
     def test_handover_over_budget_warns_but_passes(self):
         self.configured()

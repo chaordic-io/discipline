@@ -42,7 +42,7 @@ WRITING_ROLES: dict[str, str | None] = {
     "builder": BUILDER, "repairer": BUILDER, "batch-repairer": BUILDER, "slicer": BUILDER,
     "fixer": None, "answers": None,
 }
-READ_ONLY_ROLES = ("reviewer", "skeptic", "second-verifier", "delta-reviewer")
+READ_ONLY_ROLES = runners.READ_ONLY_ROLES
 DISALLOWED = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 API_KEY_ENV = "ANTHROPIC_API_KEY"
 BUDGET_SUBTYPE = "error_max_budget_usd"

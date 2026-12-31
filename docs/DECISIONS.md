@@ -9,6 +9,7 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
 | 2026-12-31 | [The run graph bounds growth along the chain of expansions, and logs each change as one event line](decisions/2026-12-31-the-run-graph-bounds-growth-along-the-chain-of-expansions-an.md) | technical | agent | build |  |
+| 2026-12-31 | [The role mapping's names and capabilities are checked by runners.py, its types by the config schema](decisions/2026-12-31-the-role-mapping-s-names-and-capabilities-are-checked-by-run.md) | technical | agent | build |  |
 | 2026-12-31 | [The Claude Code adapter reads the one JSON result of claude -p and keeps recorded outputs raw](decisions/2026-12-31-the-claude-code-adapter-reads-the-one-json-result-of-claude-.md) | technical | agent | build, review |  |
 | 2026-12-31 | [Runs get their own worktrees in phase 2, and the runner needs no sandbox](decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs.md) | product | people (maintainer) | build, review |  |
 | 2026-12-31 | [Runner liveness reads process-tree CPU time from ps, not streamed harness output](decisions/2026-12-31-runner-liveness-reads-process-tree-cpu-time-from-ps-not-stre.md) | technical | agent | build, review |  |

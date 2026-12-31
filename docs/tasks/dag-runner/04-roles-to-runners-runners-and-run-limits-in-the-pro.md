@@ -1,13 +1,20 @@
 ---
 title: 'Roles to runners: runners and run limits in the project settings, plan-time refusal, discipline check on the mapping; discipline prompt answers'
 proposal: docs/proposals/dag-runner.md
-status: ready                # draft | ready | building | built | blocked | dropped
-owns: [plugins/discipline/src/discipline/runners.py, plugins/discipline/src/discipline/prompt.py, plugins/discipline/src/discipline/check.py, plugins/discipline/src/discipline/config.py, plugins/discipline/tests/test_runners.py, plugins/discipline/tests/test_prompt.py, plugins/discipline/tests/test_check.py, plugins/discipline/tests/test_config.py] # the paths this task changes; nobody else edits them meanwhile
+status: built                # draft | ready | building | built | blocked | dropped
+owns: [plugins/discipline/src/discipline/runners.py, plugins/discipline/src/discipline/prompt.py, plugins/discipline/src/discipline/check.py, plugins/discipline/src/discipline/config.py, plugins/discipline/tests/test_runners.py, plugins/discipline/tests/test_prompt.py, plugins/discipline/tests/test_check.py, plugins/discipline/tests/test_config.py, plugins/discipline/src/discipline/cli.py, README.md] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [dag-runner/03]  # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [5, 6.6, 6.8]          # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_runners.py, plugins/discipline/tests/test_prompt.py, plugins/discipline/tests/test_check.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-31T01:59:59.336Z'
+base: adcacd199a0d44fe83ff5b2b5a9e478758e128c9
+built: '2026-12-31T02:32:35.185Z'
+built-tree: 4a5478a4c98c757217b653be0fc668196c661140
+units: [cli, gate, method, records, review-loop]
+blocked-by:
+widened: [plugins/discipline/src/discipline/cli.py, README.md] # the paths the build loop added to `owns` (`discipline build widen`): once per task
 ---
 
 ## Brief
@@ -59,3 +66,15 @@ Done: the tests below pass and the fast gate is green.
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- `prompt.ROLES` stays the workflows' nine roles (test_plugin pins the phase 1 CHANGELOG to it);
+  `prompt.ALL_ROLES` adds `answers`, and is the runner's role list and the unknown-role message's.
+- `runners:` also takes `<runner>: {billing}`, the key task 03's adapter reads; a runner's own billing
+  wins over `default.billing` (assumption).
+- A role entry without a model takes the default's only on the default's runner (assumption).
+- The fake runner declares every capability (assumption); the refusal tests use weaker test runners.
+- Decision: docs/decisions/2026-12-31-the-role-mapping-s-names-and-capabilities-are-checked-by-run.md.
+- Blocked on two files outside the task's paths (`discipline prompt answers` must be named in
+  `discipline --help`, `plugins/discipline/src/discipline/cli.py`, and in README.md's command table).
+
+- Paths widened by the build loop: plugins/discipline/src/discipline/cli.py, README.md (cli.py: the help's prompt role list must name answers; README.md: the command table must name the answers role); listed as docs/assumptions/dag-runner.md#a31; dag-runner/09, dag-runner/12 ordered after it.

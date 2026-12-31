@@ -3,7 +3,7 @@ title: 'Docs for the runner: SPEC 6.8 and a new 6.9, README commands and permiss
 proposal: docs/proposals/dag-runner.md
 status: ready                # draft | ready | building | built | blocked | dropped
 owns: [docs/SPEC.md, README.md, CHANGELOG.md, plugins/discipline/README.md, plugins/discipline/skills/working/, .agents/STATUS.md, plugins/discipline/tests/test_plugin.py] # the paths this task changes; nobody else edits them meanwhile
-depends-on: [dag-runner/10, dag-runner/11] # task ids (<proposal>/<NN>) that must be done first
+depends-on: [dag-runner/10, dag-runner/11, dag-runner/04] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [6.8]                  # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_plugin.py] # the tests or spec rules that show it works

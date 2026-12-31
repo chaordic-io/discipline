@@ -36,7 +36,8 @@
     discipline prompt <role> [role arguments] [--json]
                                       the prompt of one of the loops' agents, as the workflows give it:
                                       builder, repairer, batch-repairer, slicer, reviewer, skeptic,
-                                      second-verifier, fixer, delta-reviewer; --json with its SHA-256
+                                      second-verifier, fixer, delta-reviewer, answers; --json with its
+                                      SHA-256
     discipline proposals list|accept|return
                                       the proposals with their status, acceptance and task count;
                                       accept records a person's acceptance (`--by`); return sends an

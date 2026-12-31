@@ -2,7 +2,9 @@
 "Runners"; docs/SPEC.md §6.9): the fake runner's scripts (every step kind) and its refusal outside tests;
 every ending classified, two nudges then a flake, no nudge after a permission denial; the schema validator;
 liveness with real child processes (a silent busy one is not stalled, a silent idle one is, and its process
-group is ended); and the ceiling from seeded step histories, with the fallback for a thin one."""
+group is ended); the ceiling from seeded step histories, with the fallback for a thin one; and roles to
+runners (task dag-runner/04, §3.3 "Mapping"): resolution from the project settings, the plan-time refusal
+of a role its runner can't meet, the mapping's problems for `discipline check`, and the `run:` limits."""
 import json
 import os
 import subprocess
@@ -443,6 +445,167 @@ class CeilingTest(Tmp):
         self.assertEqual(len(history), 6)
         self.assertEqual(r.ceiling("builder", history), 30)
         self.assertEqual(r.step_history(self.dir / "missing.jsonl"), [])
+
+
+class Weak(r.Runner):
+    """A test runner with neither schema enforcement nor read-only tools."""
+    name = "weak"
+    capabilities = r.Capabilities(schema=False, read_only=False, resume=True, tokens=False, cost=False)
+
+
+class Writer(r.Runner):
+    """A test runner that enforces schemas but can't limit a role's tools to reading."""
+    name = "writer"
+    capabilities = r.Capabilities(schema=True, read_only=False, resume=True, tokens=False, cost=False)
+
+
+def with_test_runners():
+    return mock.patch.dict(r.RUNNERS, {"weak": Weak, "writer": Writer})
+
+
+class ResolveTest(unittest.TestCase):
+    def test_no_mapping_is_claude_code_with_its_default_model(self):
+        for settings in (None, {}, {"runners": {}}, {"runners": "nonsense"}):
+            for role in r.roles():
+                self.assertEqual(r.resolve(role, settings), r.Resolved("claude-code"), (settings, role))
+
+    def test_the_roles_are_the_prompt_commands_with_answers(self):
+        from discipline import prompt, runner_claude  # noqa: PLC0415
+        self.assertEqual(r.roles(), (*prompt.ROLES, "answers"))
+        self.assertEqual(r.roles(), prompt.ALL_ROLES)
+        # The adapter knows every role, and the read-only ones are the same in both modules.
+        self.assertEqual(set(runner_claude.READ_ONLY_ROLES), set(r.READ_ONLY_ROLES))
+        self.assertIs(runner_claude.READ_ONLY_ROLES, r.READ_ONLY_ROLES)  # one definition, not a copy
+        self.assertFalse(set(runner_claude.READ_ONLY_ROLES) & set(runner_claude.WRITING_ROLES))  # exactly one set each
+        self.assertEqual(set(runner_claude.READ_ONLY_ROLES) | set(runner_claude.WRITING_ROLES), set(r.roles()))
+
+    def test_the_default(self):
+        s = {"runners": {"default": {"runner": "claude-code", "model": "opus", "billing": "subscription"}}}
+        self.assertEqual(r.resolve("builder", s), r.Resolved("claude-code", "opus", None, "subscription"))
+        self.assertEqual(r.resolve("reviewer", s), r.Resolved("claude-code", "opus", None, "subscription"))
+
+    def test_a_role_override(self):
+        s = {"runners": {"default": {"runner": "claude-code", "model": "opus", "billing": "subscription"},
+                         "roles": {"skeptic": {"runner": "fake", "effort": "low"}}}}
+        # Another runner: the default's model and billing are the default runner's, not this one's.
+        self.assertEqual(r.resolve("skeptic", s), r.Resolved("fake", None, "low", None))
+        self.assertEqual(r.resolve("builder", s), r.Resolved("claude-code", "opus", None, "subscription"))
+
+    def test_a_model_override(self):
+        s = {"runners": {"default": {"runner": "claude-code", "model": "opus"},
+                         "roles": {"reviewer": {"runner": "claude-code", "model": "haiku", "effort": "high"},
+                                   "fixer": {"runner": "claude-code"}}}}
+        self.assertEqual(r.resolve("reviewer", s), r.Resolved("claude-code", "haiku", "high"))
+        self.assertEqual(r.resolve("fixer", s).model, "opus")  # the same runner keeps the default's model
+        self.assertEqual(r.resolve("builder", {"runners": {"roles": {"builder": {"runner": "claude-code",
+                                                                                 "model": "sonnet"}}}}),
+                         r.Resolved("claude-code", "sonnet"))
+
+    def test_billing_per_runner_wins_over_the_defaults(self):
+        s = {"runners": {"default": {"runner": "claude-code", "billing": "subscription"},
+                         "claude-code": {"billing": "api"}, "fake": {"billing": "subscription"},
+                         "roles": {"skeptic": {"runner": "fake"}}}}
+        self.assertEqual(r.resolve("builder", s).billing, "api")
+        self.assertEqual(r.resolve("skeptic", s).billing, "subscription")
+        self.assertIsNone(r.resolve("builder", {"runners": {"default": {"billing": "free"}}}).billing)
+
+    def test_malformed_values_are_passed_over(self):
+        s = {"runners": {"default": {"runner": 3, "model": ["x"]}, "roles": {"builder": "fake", "fixer": {"runner": ""}}}}
+        for role in ("builder", "fixer", "reviewer"):
+            self.assertEqual(r.resolve(role, s), r.Resolved("claude-code"), role)
+
+    def test_an_unknown_role(self):
+        with self.assertRaises(r.RunnerError) as e:
+            r.resolve("painter", {})
+        self.assertIn("no role named 'painter'", str(e.exception))
+        self.assertIn("answers", str(e.exception))
+
+
+class PlanRefusalTest(unittest.TestCase):
+    def roles_on(self, runner: str, **more) -> dict:
+        return {"runners": {"default": {"runner": "claude-code"}, "roles": {role: {"runner": runner} for role in more.get("roles", r.roles())}}}
+
+    def test_claude_code_meets_every_role(self):
+        planned = r.plan(r.roles(), {})
+        self.assertEqual(set(planned), set(r.roles()))
+        self.assertTrue(all(p.runner == "claude-code" for p in planned.values()))
+
+    def test_a_read_only_role_on_a_runner_without_read_only_tools_is_refused(self):
+        with with_test_runners():
+            r.plan(["builder", "fixer"], self.roles_on("writer"))  # the writing roles can run on it
+            with self.assertRaises(r.RunnerError) as e:
+                r.plan(["builder", "reviewer"], self.roles_on("writer"))
+        lines = str(e.exception).split("\n")
+        self.assertEqual(lines, ["the role reviewer can't run on the runner writer: it has no read-only tools"])
+
+    def test_a_runner_without_schema_enforcement_is_refused_for_every_role(self):
+        with with_test_runners():
+            with self.assertRaises(r.RunnerError) as e:
+                r.plan(["builder", "delta-reviewer"], self.roles_on("weak"))
+        self.assertEqual(str(e.exception).split("\n"), [
+            "the role builder can't run on the runner weak: it has no schema enforcement",
+            "the role delta-reviewer can't run on the runner weak: it has no schema enforcement and no read-only tools"])
+
+    def test_an_unknown_runner_and_an_unknown_role_are_refused(self):
+        with self.assertRaises(r.RunnerError) as e:
+            r.plan(["builder", "painter"], self.roles_on("codex", roles=["builder"]))
+        lines = str(e.exception).split("\n")
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("the role builder is mapped to the runner 'codex', which doesn't exist", lines[0])
+        self.assertIn("no role named 'painter'", lines[1])
+
+    def test_the_fake_runner_is_refused_outside_tests_and_meets_every_role_in_them(self):
+        env = {k: v for k, v in os.environ.items() if k != r.FAKE_ENV}
+        with mock.patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(r.RunnerError) as e:
+                r.plan(["skeptic"], self.roles_on("fake"))
+        self.assertEqual(str(e.exception), "the role skeptic can't run on the runner fake: the fake runner is for "
+                                           "tests only: it runs when DISCIPLINE_FAKE_RUNNER=1 is set")
+        with mock.patch.dict(os.environ, {r.FAKE_ENV: "1"}):
+            self.assertEqual({p.runner for p in r.plan(r.roles(), self.roles_on("fake")).values()}, {"fake"})
+
+
+class MappingProblemsTest(unittest.TestCase):
+    def test_no_mapping_and_a_valid_mapping_have_none(self):
+        self.assertEqual(r.problems(None), [])
+        self.assertEqual(r.problems({}), [])
+        self.assertEqual(r.problems({"runners": {"default": {"runner": "claude-code", "model": "opus"},
+                                                 "roles": {"reviewer": {"runner": "claude-code", "model": "haiku"}},
+                                                 "claude-code": {"billing": "subscription"}}}), [])
+
+    def test_unknown_runners_and_roles_and_an_unmeetable_role(self):
+        with with_test_runners():
+            out = r.problems({"runners": {"default": {"runner": "codex"},
+                                          "roles": {"painter": {"runner": "claude-code"}, "skeptic": {"runner": "writer"}},
+                                          "pi": {"billing": "api"}}})
+        text = "\n".join(out)
+        self.assertIn("`runners.pi` names no runner", text)
+        self.assertIn("`runners.default.runner` names no runner: 'codex'", text)
+        self.assertIn("`runners.roles.painter` names no role", text)
+        self.assertIn("the role skeptic can't run on the runner writer: it has no read-only tools", text)
+        self.assertNotIn("the role builder", text)  # on the unknown default: reported once, as the runner
+        self.assertTrue(all("\n" not in line for line in out))
+
+
+class RunLimitsTest(unittest.TestCase):
+    def test_the_defaults_are_task_02s(self):
+        self.assertEqual(r.run_limits({}), r.RunLimits(600.0, 3.0, 3600.0))
+        limits = r.limits_for("builder", None)
+        self.assertEqual((limits.idle, limits.ceiling), (600.0, 3600.0))
+
+    def test_the_settings_in_minutes_and_a_factor(self):
+        s = {"run": {"idle": 5, "ceilingFactor": 2.5, "ceilingFallback": 30}}
+        self.assertEqual(r.run_limits(s), r.RunLimits(300.0, 2.5, 1800.0))
+        self.assertEqual(r.limits_for("builder", s, nudges=1).ceiling, 1800.0)  # no history: the fallback
+        steps = [{"kind": review.STEP_KIND, "role": "builder", "seconds": 100.0} for _ in range(r.MIN_HISTORY)]
+        limits = r.limits_for("builder", s, steps, nudges=1)
+        self.assertEqual((limits.idle, limits.ceiling, limits.nudges), (300.0, 250.0, 1))
+
+    def test_malformed_values_are_the_defaults(self):
+        for bad in (0, -1, "5", True, None, float("inf"), float("nan")):
+            self.assertEqual(r.run_limits({"run": {"idle": bad, "ceilingFactor": bad, "ceilingFallback": bad}}),
+                             r.RunLimits(), bad)
+        self.assertEqual(r.run_limits({"run": "fast"}), r.RunLimits())
 
 
 if __name__ == "__main__":

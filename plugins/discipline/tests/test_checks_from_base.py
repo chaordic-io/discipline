@@ -6,6 +6,7 @@ working tree; the next task is judged by the new ones. Outside a task the base i
 last reviewed at, and HEAD for a unit never reviewed. Real git repositories in temporary folders, through
 the `discipline` command (E5); the workflow's prompts through tests/run_workflow.js."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -454,6 +455,62 @@ class WhichTaskJudgesTest(unittest.TestCase):
         billing = next(s for s in plan["selected"] if s["unit"] == "billing")
         self.assertEqual(billing["checksBase"], base)
         self.assertEqual(plan["project"]["gate"], "true")
+
+    def build_first(self, reviewed: bool) -> tuple[str, str]:
+        """Task First edits billing and the overlay ("Old rule." to "New rule."), reviewed at its final
+        content before it is stamped built when `reviewed` (its review counted from content), then
+        committed; task Second starts from the new HEAD and edits billing. (First's path, Second's path.)"""
+        r = self.repo
+        r.write(OVERLAY, "Old rule.\n")
+        r.commit("an overlay")
+        first, first_path = r.new_task_owning("First", "src/billing/a/", ".agents/overlays/")
+        r.ok("tasks", "start", first)
+        r.write("src/billing/a/a.py", "a = 1\n")
+        r.write("src/billing/a/test_it.py", "def test_a(): assert 1\n")
+        r.write(OVERLAY, "New rule.\n")
+        if reviewed:
+            r.review_all()
+        r.ok("tasks", "built", first)
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "First", "--trailer", f"Task: {first}")
+        second, second_path = r.new_task_owning("Second", "src/billing/b/")
+        r.ok("tasks", "start", second)
+        r.write("src/billing/b/b.py", "b = 1\n")
+        self.assertNotEqual(r.meta(first_path)["base"], r.meta(second_path)["base"])
+        return first_path, second_path
+
+    def test_a_reviewed_committed_build_gives_no_checks_though_a_later_task_edits_its_unit(self):
+        # Review finding records#1 (configs-in-yaml/06 and dag-runner/04, 2026-12-31): a task reviewed and
+        # committed looked unfinished again once a later task edited its unit, and as it started first its old
+        # base gave the checks. A build committed with its review done is finished (`tasks.committed_reviewed`):
+        # the later task's base gives them.
+        r = self.repo
+        first_path, second_path = self.build_first(reviewed=True)
+        self.assertEqual(r.task_status("invoicing/01"), "built")  # pending again: Second edited billing
+        self.assertEqual([t["id"] for t in self.checks_tasks()], ["invoicing/02"])
+        self.assertIn("New rule.", r.checklist("security", "billing"))
+        plan = r.review_plan()
+        billing = next(s for s in plan["selected"] if s["unit"] == "billing")
+        self.assertEqual(billing["checksBase"], r.meta(second_path)["base"])
+
+    def test_a_build_committed_before_its_review_is_judged_by_its_own_base(self):
+        # Review finding delta1#1: a build committed without a review still awaits it, and its own edit of the
+        # overlay must not judge it (docs/SPEC.md §6.3): First's base gives the checks, not Second's.
+        r = self.repo
+        first_path, _ = self.build_first(reviewed=False)
+        self.assertEqual([t["id"] for t in self.checks_tasks()], ["invoicing/01", "invoicing/02"])
+        self.assertIn("Old rule.", r.checklist("security", "billing"))
+        plan = r.review_plan()
+        billing = next(s for s in plan["selected"] if s["unit"] == "billing")
+        self.assertEqual(billing["checksBase"], r.meta(first_path)["base"])
+
+    def checks_tasks(self) -> list[dict]:
+        """`tasks.checks_tasks(['billing'])` in the repository, as {id} rows."""
+        code = ("import json, sys; from discipline import tasks; "
+                "print(json.dumps([{'id': t.id} for t in tasks.checks_tasks(['billing'])]))")
+        out = subprocess.run([sys.executable, "-c", code], cwd=self.repo.root, capture_output=True, text=True,
+                             env={**os.environ, "PYTHONPATH": str(PLUGIN / "src")}, check=True)
+        return json.loads(out.stdout)
 
     def test_a_task_whose_base_is_gone_gives_no_checks(self):
         r = self.repo

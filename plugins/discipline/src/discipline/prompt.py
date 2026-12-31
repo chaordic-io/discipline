@@ -30,6 +30,9 @@ first and follow what it prints; a runner gives the same text to any agent CLI.
     discipline prompt delta-reviewer --input FILE
                           the read-only reviewer of the fixer's diff: FILE holds {"units", "lenses":
                           [{"lens", "unit"}], "fixedUnits", "built", "raised"}
+    discipline prompt answers
+                          the agent that processes the assumptions people answered: the guide
+                          `discipline doc answers` prints, with how many are answered now
 
 With --json: {role, prompt, hash}, `hash` the SHA-256 of the prompt text (`prompt_hash`). The review
 roles take the project's settings and the units' review context from the run's plan (run.json); an input
@@ -47,10 +50,14 @@ import math
 import sys
 from pathlib import Path
 
-from . import build, proposals, review, tasks
+from . import assumptions, build, plugin, proposals, review, tasks
 
+# The roles of the workflows' agents (harness-independence phase 1).
 ROLES = ("builder", "repairer", "batch-repairer", "slicer", "reviewer", "skeptic", "second-verifier", "fixer",
          "delta-reviewer")
+# Every role this command builds a prompt for: with the build loop's answers step (docs/proposals/dag-runner.md
+# §3.3 "The answers role"), so every agent node of the DAG runner gets its prompt here.
+ALL_ROLES = (*ROLES, "answers")
 
 
 class PromptError(ValueError):
@@ -238,6 +245,26 @@ def slice_prompt(s: dict) -> str:
             "Never commit: the loop commits the tasks, or the return, on their own.\n"
             "Return finished=true with outcome \"tasks\" and the ids written (drafts named in `drafts` with their "
             "reasons), or outcome \"returned\" with the reasons; finished=false with the problems when you could do neither.")
+
+
+def answers_prompt(answered: int, guide: str) -> str:
+    """The answers step's prompt: what the build loop's step says (workflows/build-loop.js, "Answers first"),
+    with the guide `discipline doc answers` prints in it rather than a pointer to it."""
+    return (f"People answered {answered} assumption(s) in docs/assumptions/. Process them as the guide below "
+            "(`discipline doc answers`) describes, from the repository root. Return ok=true when each answered "
+            "item is settled, and a short summary as `output`.\n\n"
+            f"The guide:\n-----\n{guide.strip()}\n-----")
+
+
+def answers_parts() -> tuple[int, str]:
+    """How many assumptions are answered now (`assumptions.summary`, as `build plan` counts them: a checklist
+    that can't be read is skipped, not an error) and the guide."""
+    answered = assumptions.summary()["answered"]
+    try:
+        guide = plugin.body(plugin.skill_file("answers"))
+    except OSError as e:  # FileNotFoundError too: no plugin files found
+        raise PromptError(f"the answers guide can't be read: {e}") from None
+    return answered, guide
 
 
 # ---- the review loop's roles ----------------------------------------------------------------------
@@ -683,6 +710,8 @@ def render(role: str, a: argparse.Namespace) -> str:
         return batch_repair_prompt([task_parts(t) for t in a.tasks], loop_settings(), output)
     if role == "slicer":
         return slice_prompt(slice_parts(a.proposal))
+    if role == "answers":
+        return answers_prompt(*answers_parts())
     if role == "reviewer":
         if not any(u.get("id") == a.unit for u in review.UNITS.get("units") or []):
             raise PromptError(f"unknown unit {a.unit}")
@@ -724,6 +753,7 @@ def parser() -> argparse.ArgumentParser:
                        ("fixer", "the fixer of the confirmed findings"),
                        ("delta-reviewer", "the reviewer of the fixer's diff")):
         sub.add_parser(name, help=what)
+    sub.add_parser("answers", help="the agent processing the assumptions people answered")
     for name, s in sub.choices.items():
         s.add_argument("--json", **js_flag)
         if name in ("repairer", "batch-repairer", "skeptic", "second-verifier", "fixer", "delta-reviewer"):
@@ -733,8 +763,8 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    if args and not args[0].startswith("-") and args[0] not in ROLES:
-        print(f"discipline prompt: unknown role {args[0]!r} (roles: {', '.join(ROLES)})", file=sys.stderr)
+    if args and not args[0].startswith("-") and args[0] not in ALL_ROLES:
+        print(f"discipline prompt: unknown role {args[0]!r} (roles: {', '.join(ALL_ROLES)})", file=sys.stderr)
         return 2
     a = parser().parse_args(args)
     try:

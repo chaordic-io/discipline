@@ -424,6 +424,72 @@ class CommandTest(unittest.TestCase):
         self.assertIn("the following arguments are required: --input", r.fails("skeptic"))
 
 
+ANSWERED = """# Assumptions: Invoicing
+
+## Open
+
+- [x] **A1. Which rounding?** — built (task invoicing/01)
+  - [x] Half up _(recommended, built)_
+  - [ ] Half even
+  - [ ] Other:
+
+- [ ] **A2. Which currency?** — built (task invoicing/01)
+  - [x] EUR _(recommended, built)_
+  - [ ] Other:
+"""
+
+
+class AnswersRoleTest(unittest.TestCase):
+    """`discipline prompt answers` (docs/proposals/dag-runner.md §3.3 "The answers role", task dag-runner/04):
+    the build loop's answers step as a prompt, with the guide `discipline doc answers` prints in it."""
+
+    def setUp(self):
+        self.repo = PromptRepo()
+
+    def tearDown(self):
+        self.repo.close()
+
+    def test_it_prints_the_answers_guide_with_its_inputs(self):
+        r = self.repo
+        guide = r.ok("doc", "answers").strip()
+        text = r.prompt("answers")
+        self.assertTrue(text.startswith("People answered 0 assumption(s) in docs/assumptions/."), text[:200])
+        self.assertIn(f"The guide:\n-----\n{guide}\n-----", text)
+        self.assertIn("Return ok=true when each answered item is settled, and a short summary as `output`.", text)
+        r.write("docs/assumptions/invoicing.md", ANSWERED)
+        self.assertTrue(r.prompt("answers").startswith("People answered 1 assumption(s) in docs/assumptions/."))
+
+    def test_a_checklist_that_cant_be_read_is_skipped_as_build_plan_skips_it(self):
+        # Review finding review-loop#1: `assumptions.summary` skips an unreadable checklist, so the prompt counts
+        # the readable ones and the command still succeeds.
+        r = self.repo
+        r.write("docs/assumptions/invoicing.md", ANSWERED)
+        (r.root / "docs/assumptions/broken.md").write_bytes(b"# Assumptions\n\n- [x] \xff\xfe\n")
+        self.assertTrue(r.prompt("answers").startswith("People answered 1 assumption(s) in docs/assumptions/."))
+
+    def test_its_text_is_the_workflows_answers_step_with_the_guide_in_it(self):
+        # The workflow's step points at the guide; the prompt carries it, and otherwise says what the step says.
+        js = (PLUGIN / "workflows" / "build-loop.js").read_text(encoding="utf-8")
+        step = re.search(r"`People answered \$\{answered\} assumption\(s\) in docs/assumptions/\. (.*?)`,\n", js)
+        self.assertIsNotNone(step)
+        tail = step.group(1).split("from the repository root. ", 1)[1].replace("\\`", "`")  # a template literal's escapes
+        self.assertIn(tail, prompt.answers_prompt(2, "the guide"))
+
+    def test_json_gives_role_prompt_and_hash(self):
+        r = self.repo
+        out = json.loads(r.prompt("answers", "--json"))
+        self.assertEqual(set(out), {"role", "prompt", "hash"})
+        self.assertEqual(out["role"], "answers")
+        self.assertEqual(out["prompt"], r.prompt("answers").rstrip("\n"))
+        self.assertEqual(out["hash"], prompt.prompt_hash(out["prompt"]))
+
+    def test_answers_is_in_the_unknown_role_message(self):
+        err = self.repo.fails("nope")
+        self.assertEqual(err.strip().count("\n"), 0, err)
+        self.assertIn("answers", err.split("(roles: ", 1)[1])
+        self.assertIn("answers", prompt.ALL_ROLES)
+
+
 class TemplateTest(unittest.TestCase):
     """The text is the workflows' as it was before it moved here (task harness-independence/01): these
     were rendered by build-loop.js `builderPrompt` and review-loop.js `askVerifier` with the same inputs."""

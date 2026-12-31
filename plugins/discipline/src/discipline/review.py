@@ -670,7 +670,7 @@ def unit_at(unit: dict, tree: str) -> dict:
 
 
 def task_bases(all_tasks: list | None = None) -> dict[str, str]:
-    """{unit: base} for the units of unfinished tasks (building, or built and not yet reviewed): the base
+    """{unit: base} for the units of tasks still judged by their base (`tasks.judged_from_base`): the base
     the task that started first among those covering the unit started from (`tasks.checks_tasks`)."""
     from . import tasks  # noqa: PLC0415 -- tasks imports this module
     try:

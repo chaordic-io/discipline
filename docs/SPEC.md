@@ -122,7 +122,8 @@ naming the file and the line, never a value read some other way.
   saying to write `'0.10'`). An error names the file, the line (from YAML), the key, what it must be and,
   for YAML, what to write. Keys starting with `_` are comments of the older JSON files. A wrong type
   the code can't use stops the load; a setting whose reader falls back on a malformed value keeps falling
-  back, and `discipline check` reports it (the `build` and `retro` numbers as warnings). The profile's
+  back, and `discipline check` reports it (the `build` and `retro` numbers as warnings; the DAG runner's
+  `runners` and `run` as problems, §6.9). The profile's
   lens settings get their types from the schema and their values from the lens catalogue (§6.7).
 - **The session hooks** test only that `profile.yaml` or `profile.json` exists; nothing is parsed.
 - **What `discipline init` copies** (docs/proposals/configs-in-yaml.md §3.1, §3.4, Q1 (a)): the three
@@ -407,7 +408,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   roots, left out by `globalExclude`, missing or ignored by git, and an unknown `--unit`. `discipline
   tasks built` runs it for the task's new files (above).
 - **Tasks that share a path are ordered** (docs/proposals/tasks-cover-their-files.md §3.7, task
-  tasks-cover-their-files/03): two unfinished tasks (neither done nor dropped; drafts count) of one
+  tasks-cover-their-files/03): two unfinished tasks (neither done nor dropped nor built with the build committed; drafts count) of one
   proposal whose `owns` overlap (a path equal to or under the other's, a config file's two names being
   one path) must be ordered by `depends-on`, directly or through other tasks. `discipline check`
   reports each unordered pair as a problem, naming both tasks, the shared path and the `depends-on` that
@@ -426,7 +427,8 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   their names, `.agents/overlays/`, `.agents/review-context.md`, the profile's project lens
   checklists); the loop's state (`.claude/review/`, `.claude/build/`); `docs/`, open to every builder
   already; a path outside the roots, or one the task owns already; a path a task that is building, or
-  built and not yet reviewed, owns. The tasks of the same proposal not started yet (draft, ready,
+  built and neither reviewed nor committed (`tasks.unfinished`: a committed build is finished, whatever
+  later edits to its units make of its review), owns. The tasks of the same proposal not started yet (draft, ready,
   blocked) that own a widened path get the task in their `depends-on`, refused when that would make a
   cycle. Each widening is an assumption in `docs/assumptions/<proposal>.md` naming the task, the paths
   and the reason, with the options "confirmed" (built), "should have been a task of its own" and
@@ -743,8 +745,11 @@ it; a change to them applies from the next change.
   `affectedGate` and `smoke` in `.claude/review/project.yaml` (each config read as the tree has it, its
   YAML file there else the older JSON one, and compared by value: §5). A unit's own new paths still count for
   coverage. The project's own test code is not a check: tasks add tests by design.
-- **The base** of a unit: the base of an unfinished task covering it (building, or built and not yet
-  reviewed; its recorded units and those its paths cover; the one that started first); else the tree the
+- **The base** of a unit: the base of a task covering it whose review is still judged by its base
+  (building, or built and neither reviewed nor committed with its review done, `tasks.judged_from_base`: a
+  build committed before its review is still judged by its base, one committed reviewed is not, whatever
+  later edits to its units make of its review; its recorded units and those its paths cover; the one that
+  started first); else the tree the
   unit was last reviewed at (`trees.jsonl`); else (never reviewed, or that tree is gone) HEAD; the working
   tree before the first commit. The base applies while the unit has a (unit, lens) pair not yet reviewed
   under its lenses and lens context; once all are, the working tree's checks apply, so a lens a change
@@ -931,8 +936,13 @@ and docs/decisions/2026-12-28-the-loops-agents-get-their-prompts-from-discipline
 
 - **`discipline prompt <role> [role arguments] [--json]`** prints the prompt of one of the loops' agents:
   `builder TASK [--where PATH]`, `repairer TASK --input FILE`, `batch-repairer TASK ... --input FILE`,
-  `slicer PROPOSAL` (the build loop); `reviewer UNIT`, `skeptic --input FILE`, `second-verifier --input
-  FILE`, `fixer --input FILE`, `delta-reviewer --input FILE` (the review loop). `--json` prints `{role,
+  `slicer PROPOSAL`, `answers` (the build loop); `reviewer UNIT`, `skeptic --input FILE`, `second-verifier --input
+  FILE`, `fixer --input FILE`, `delta-reviewer --input FILE` (the review loop). `answers` (task
+  dag-runner/04) is the step that processes the assumptions people answered: the build loop's answers step
+  as a prompt, "People answered N assumption(s) in docs/assumptions/ ...", N counted when the command runs,
+  as the build plan counts them, with the guide `discipline doc answers` prints in it rather than a
+  pointer to it, so every agent node of the DAG runner (§6.9) gets its prompt from this command; the
+  workflow's step is unchanged. `--json` prints `{role,
   prompt, hash}`, `hash` the SHA-256 of the text. An unknown role, a missing task, proposal or unit, a unit
   the review run didn't plan, and an input file that is missing, isn't a JSON object, has a field of the
   wrong type or names another review run, exit non-zero with one line saying what was wrong.
@@ -1147,14 +1157,16 @@ makes it whole. Built so far:
   than five have a duration (the timed steps, percentile and minimum the `steps` signal reports, read with
   the same functions; a p90 of 0 also falls back) (the kind matched by the step's role: assumed 2026-12-31, not confirmed;
   docs/assumptions/dag-runner.md). Defaults: idle 10 minutes, ceiling 3 x p90, fallback 60 minutes, two
-  nudges; arguments for now, settings with task 04.
+  nudges; the project settings' `run:` sets the first three (below, "Roles to runners").
 - **The fake runner** (`fake`) plays a script per role (a JSON list of steps, `{role: [steps]}`, given in
   code or in the file `DISCIPLINE_FAKE_SCRIPT` names), in order across calls and nudges: `answer` (that
   result, printed as JSON), `prose` (that text), `silent` (past the idle limit, simulated: it ends as
   `idle` at once, assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md), `deny` (a tool
   refused), `fail` (a harness failure) and `edit` (files written or deleted in the node's directory, then
   the next step), each with an optional `usage`. A role with no step left fails. It is refused, with one
-  line saying why, unless `DISCIPLINE_FAKE_RUNNER=1` is set, which only tests set.
+  line saying why, unless `DISCIPLINE_FAKE_RUNNER=1` is set, which only tests set. It declares every
+  capability, so the loops' scenarios can map every role to it (assumed 2026-12-31, not confirmed;
+  docs/assumptions/dag-runner.md).
 
 #### The Claude Code adapter (task dag-runner/03, `runner_claude.py`)
 
@@ -1187,8 +1199,8 @@ makes it whole. Built so far:
   (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md); the seconds are the run's own
   time. What claude doesn't report stays null.
 - **Billing:** `api` when `ANTHROPIC_API_KEY` is set, otherwise `runners.claude-code.billing` in the
-  project settings when it is one of `api`, `subscription`, `unknown` (the setting itself comes with
-  task 04), otherwise `unknown`.
+  project settings when it is one of `api`, `subscription`, `unknown` (below, "Roles to runners"),
+  otherwise `unknown`.
 - **Capabilities:** schema enforcement, read-only tools, resume, tokens and cost. A missing `claude`
   executable is an `error` ending that names it.
 - **Recorded outputs:** `tests/runner_cases/claude-code/` holds real outputs of `claude -p` (claude
@@ -1203,6 +1215,32 @@ makes it whole. Built so far:
 - **The live suite** (`tests/live/`) runs the adapter for real only when `DISCIPLINE_LIVE=1`: a writing
   role edits a file in a temporary repository, a read-only role is refused an edit, a schema answer.
   `make test` never reaches it: test discovery does not descend into that folder.
+
+#### Roles to runners (task dag-runner/04, `runners.py`, `config.py`)
+
+- **The mapping** is `runners:` in the project settings (`.claude/review/project.yaml`, or the older
+  `.json`, §5): `default: {runner, model?, billing?}`, `roles: {<role>: {runner, model?, effort?}}`, and
+  `<runner>: {billing}` for a runner's own billing (the key the Claude Code adapter reads). The roles are
+  `discipline prompt`'s (§6.6), `answers` included; the runners are the registry's (`claude-code`, and
+  `fake` in tests). With no `runners:` every role runs on `claude-code` with its default model.
+- **Resolving a role** gives its runner, model, effort and billing: its entry in `roles`, else
+  `default`, else `claude-code`. A role's entry without a model takes the default's when it names the
+  default's runner, and none otherwise (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md);
+  the billing is `runners.<runner>.billing`, else the default's for a role on the default's runner
+  (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md). A value of the wrong type is
+  passed over (the check reports it).
+- **Refused at plan time,** before any node starts, with one line per role naming the role, the runner
+  and what is missing: a runner that doesn't exist, one refused here (the fake runner outside tests), and
+  a capability the role needs that its runner doesn't declare: schema enforcement for every role, and
+  read-only tools for the read-only roles (reviewer, skeptic, second-verifier, delta-reviewer).
+- **`run:`** in the same file sets the liveness limits: `idle` (minutes), `ceilingFactor` (the multiple
+  of a node kind's p90) and `ceilingFallback` (minutes); a value missing or not a positive number is its
+  default (idle 10, factor 3, fallback 60).
+- **`discipline check`** reports, as problems: a wrong type in `runners:` or `run:` (with its file and
+  line, as for every setting; an unknown key is a warning), and under "runners" a runner or role the
+  mapping names that doesn't exist and every role, mapped or left to the default, that its runner can't
+  meet.
+- **The answers role:** `discipline prompt answers` (§6.6).
 
 ## 7. Phases
 

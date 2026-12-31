@@ -332,6 +332,80 @@ class SchemaTest(unittest.TestCase):
         why = self.refused("units", UNITS_YAML, "- a\n- b\n")
         self.assertIn(f"{UNITS_YAML}: must be a mapping of settings, not a list", why)
 
+    def test_the_runners_and_run_settings_load_from_yaml_and_json(self):
+        """docs/proposals/dag-runner.md §3.3 "Mapping", "Liveness" (task dag-runner/04): `runners:` and `run:`
+        in the project settings, read alike from either file, with no issue when well formed."""
+        value = {"runners": {"default": {"runner": "claude-code", "model": "opus", "billing": "subscription"},
+                             "roles": {"second-verifier": {"runner": "claude-code", "model": "haiku", "effort": "low"}},
+                             "claude-code": {"billing": "api"}},
+                 "run": {"idle": 15, "ceilingFactor": 2.5, "ceilingFallback": 45}}
+        text = textwrap.dedent("""\
+            runners:
+              default:
+                runner: claude-code
+                model: opus
+                billing: subscription
+              roles:
+                second-verifier:
+                  runner: claude-code
+                  model: haiku
+                  effort: low
+              claude-code:
+                billing: api   # the subscription is the default's; this machine has a key
+            run:
+              idle: 15
+              ceilingFactor: 2.5
+              ceilingFallback: 45
+            """)
+        self.f.write(PROJECT_YAML, text)
+        self.assertEqual(config.load("project", self.f.root), value)
+        self.assertEqual(self.issues("project", PROJECT_YAML, text), [])
+        (self.f.root / PROJECT_YAML).unlink()
+        self.f.write(PROJECT_JSON, json.dumps(value))
+        self.assertEqual(config.load("project", self.f.root), value)
+        self.assertEqual(config.issues("project", value, PROJECT_JSON), [])
+        from discipline import review  # noqa: PLC0415
+        self.assertEqual(config.BILLING, review.BILLING)
+
+    def test_a_wrong_runners_or_run_value_is_a_check_problem(self):
+        text = textwrap.dedent("""\
+            runners:
+              default:
+                model: 3
+                billing: free
+              roles:
+                reviewer: claude-code
+              claude-code:
+                billing: maybe
+                modle: opus
+            run:
+              idle: 0
+              ceilingFactor: fast
+            """)
+        found = {(i.level, i.line, i.message) for i in self.issues("project", PROJECT_YAML, text)}
+        p = config.PROBLEM
+        self.assertEqual(found, {
+            # A block mapping's line is its first key's, as for every setting.
+            (p, 3, f"`runners.default.runner` is missing in {PROJECT_YAML}:3: every entry has its `runner`"),
+            (p, 3, f"`runners.default.model` in {PROJECT_YAML}:3 must be a string, not 3: quote it, write `'3'`"),
+            (p, 4, f'`runners.default.billing` in {PROJECT_YAML}:4 must be "api" or "subscription" or "unknown", not '
+                   '"free": write api or subscription or unknown'),
+            (p, 6, f"`runners.roles.reviewer` in {PROJECT_YAML}:6 must be a mapping {{runner, model?, effort?}}, not "
+                   '"claude-code": write a mapping (`key: value` lines indented under it, `{}` for none)'),
+            (p, 8, f'`runners.claude-code.billing` in {PROJECT_YAML}:8 must be "api" or "subscription" or "unknown", not '
+                   '"maybe": write api or subscription or unknown'),
+            (config.WARNING, 9, f"`runners.claude-code` in {PROJECT_YAML}:9 has unknown fields modle: not settings "
+                                "discipline reads (misspelt? a key starting with `_` is a comment)"),
+            (p, 11, f"`run.idle` in {PROJECT_YAML}:11 must be a positive number, not 0"),
+            (p, 12, f'`run.ceilingFactor` in {PROJECT_YAML}:12 must be a positive number, not "fast"')})
+        self.assertEqual({i.section for i in self.issues("project", PROJECT_YAML, text)}, {"runners"})
+        # A check problem, not a load error: the readers fall back on it.
+        self.f.write(PROJECT_YAML, text)
+        self.assertEqual(config.load("project", self.f.root)["run"]["idle"], 0)
+        [issue] = config.issues("project", {"runners": ["claude-code"]}, PROJECT_JSON)
+        self.assertEqual(issue.message, f"`runners` in {PROJECT_JSON} must be a mapping {{default, roles, <runner>}}, "
+                                        "not a list")
+
     def test_every_setting_the_templates_and_this_method_use_is_known(self):
         """A key the code reads that the schema doesn't know would be a warning in every project: the
         templates `discipline init` copies have none."""

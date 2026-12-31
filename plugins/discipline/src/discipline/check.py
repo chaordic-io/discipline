@@ -25,6 +25,9 @@ don't. Each check reads only the project's own files:
   and spec markers naming no open item (warnings: a question waiting for a person never fails the gate);
 - project settings: `affectedGate`, when set, is a command (a string);
   `smoke`, when set, is a command or {"command": a string, "timeout": a positive number of seconds};
+- runners (the DAG runner's `runners:` and `run:` in the project settings): their types (the schema), a
+  runner or role the mapping names that doesn't exist, and a role its runner can't meet (no schema
+  enforcement, no read-only tools for a read-only role, or a runner refused here) are problems;
 - tasks (docs/tasks/): readable front matter, a known status, an existing proposal and dependencies, no
   dependency cycle, no two building tasks owning the same paths; blocked tasks, tasks waiting for a
   person's approval and proposals whose status disagrees with their tasks are warnings;
@@ -48,7 +51,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import (__version__, ai_evals, assumptions, build, config, decisions, handover, lenses, overlays, proposals,
-               review, spec_rules, tasks, work)
+               review, runners, spec_rules, tasks, work)
 
 
 def _older(a: str, b: str) -> bool:
@@ -166,7 +169,9 @@ def checks(root: Path, res: Result) -> None:
     res.section("overlays", *overlays.problems(root / ".agents" / "overlays", profile))
     errs, warns = decisions.problems(root / "docs" / "decisions", root / "docs" / "DECISIONS.md")
     res.section("decisions", errs, warns)
-    # The project settings' types (`affectedGate`, `smoke`, `commits.*`, ...) are the schema's: `run` reports them.
+    # The project settings' types (`affectedGate`, `smoke`, `commits.*`, `runners`, ...) are the schema's: `run`
+    # reports them. What the role mapping names, and whether each runner meets its roles, is checked here.
+    res.section("runners", runners.problems(config.load("project", root, default={}, validate=False)))
     res.section("tasks", *tasks.problems())
     found = proposals.all_proposals(root / "docs" / "proposals", root / "docs" / "tasks")
     res.section("proposals", warnings=proposals.warnings(found, proposals.slicing(found)[0]))

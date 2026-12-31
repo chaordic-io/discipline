@@ -24,6 +24,13 @@ its command line, watches it, and reads what it answered.
   lines of earlier runs (`runs.jsonl`, `review.RUNS`).
 - **The fake runner** (`FakeRunner`, `fake`): plays a script per role so the loops' scenarios run without a
   harness; refused unless `DISCIPLINE_FAKE_RUNNER=1`, which only tests set.
+- **Roles to runners** (`resolve`, `plan`, `problems`; proposal §3.3 "Mapping"): the project settings'
+  `runners: {default: {runner, model, billing}, roles: {<role>: {runner, model, effort}}, <runner>: {billing}}`
+  say what each role runs on (no `runners:`: `claude-code`, its default model). `plan` refuses, before any
+  node starts, a role whose runner doesn't exist, is refused here (`Runner.refused`) or lacks a capability
+  the role needs (`needs`: schema enforcement for every role, read-only tools for the read-only ones), one
+  line per role; `problems` is the same for `discipline check`. `run: {idle, ceilingFactor,
+  ceilingFallback}` (minutes, a factor, minutes) sets the liveness limits (`run_limits`, `limits_for`).
 """
 
 from __future__ import annotations
@@ -44,8 +51,8 @@ from . import review
 ENDINGS = ("ok", "idle", "ceiling", "budget", "error", "permission-denied", "flake")
 LIMITS = ("idle", "ceiling", "budget")
 BILLING = review.BILLING  # the step lines' values
-# The defaults (the proposal's convention, §3.3 "Liveness"); the settings that override them come with
-# the role mapping (task dag-runner/04).
+# The defaults (the proposal's convention, §3.3 "Liveness"); the project settings' `run:` overrides them
+# (`run_limits`).
 IDLE_SECONDS = 600.0
 CEILING_MULTIPLE = 3.0
 CEILING_FALLBACK = 3600.0
@@ -209,6 +216,11 @@ class Runner:
     name = ""
     capabilities = Capabilities(schema=False, read_only=False, resume=False, tokens=False, cost=False)
 
+    @classmethod
+    def refused(cls) -> str | None:
+        """Why this runner can't be used here at all, in a line (None: it can); read without starting it."""
+        return None
+
     def attempt(self, role: str, prompt: str, schema: dict | None, cwd: Path, model: str | None,
                 limits: Limits, session: str | None) -> Attempt:
         """One go: `prompt` to the harness for `role` in `cwd`, in a new session, or in `session` (a nudge)."""
@@ -256,10 +268,17 @@ def register(cls: type[Runner]) -> type[Runner]:
     return cls
 
 
+def known() -> dict[str, type[Runner]]:
+    """`RUNNERS` with every adapter the plugin ships registered (an adapter module registers itself when
+    imported, and imports this one, so it is imported here, when first needed)."""
+    from . import runner_claude  # noqa: F401, PLC0415  (registers claude-code; it imports this module)
+    return RUNNERS
+
+
 def runner_class(name: str) -> type[Runner]:
     """The class of the runner `name` (its capabilities without starting it). Raises RunnerError."""
     try:
-        return RUNNERS[name]
+        return known()[name]
     except KeyError:
         raise RunnerError(f"no runner named {name!r} (known: {', '.join(sorted(RUNNERS))})") from None
 
@@ -267,6 +286,179 @@ def runner_class(name: str) -> type[Runner]:
 def get_runner(name: str, **kwargs) -> Runner:
     """The runner `name`, made. Raises RunnerError for an unknown name or one refused here."""
     return runner_class(name)(**kwargs)
+
+
+# ---- roles to runners ----------------------------------------------------------------------------------
+# docs/proposals/dag-runner.md §3.3 "Mapping"; docs/SPEC.md §6.9 "Roles to runners". The project settings'
+# `runners:` (its types are config.PROJECT's) say which runner and model each role uses, and `run:` the
+# liveness limits; a role whose runner can't meet it is refused before any node starts.
+
+DEFAULT_RUNNER = "claude-code"
+# The roles that only read: their runner must be able to limit their tools to reading (runner_claude
+# runs these read-only: its READ_ONLY_ROLES is this tuple).
+READ_ONLY_ROLES = ("reviewer", "skeptic", "second-verifier", "delta-reviewer")
+# What each capability is called in a refusal.
+CAPABILITY_WORDS = {"schema": "schema enforcement", "read_only": "read-only tools"}
+
+
+def roles() -> tuple[str, ...]:
+    """Every agent role a runner may be given: `discipline prompt`'s (`prompt.ALL_ROLES`)."""
+    from . import prompt  # noqa: PLC0415  (prompt reads the repository's records; only the role names are needed)
+    return prompt.ALL_ROLES
+
+
+def needs(role: str) -> tuple[str, ...]:
+    """The capabilities `role` needs of its runner: schema enforcement for every role, read-only tools for
+    the read-only roles."""
+    return ("schema", "read_only") if role in READ_ONLY_ROLES else ("schema",)
+
+
+@dataclass(frozen=True)
+class Resolved:
+    """What a role runs on: the runner's name, the model (None: the runner's default), the effort (None:
+    the runner's default) and the billing setting for that runner (None: none set)."""
+    runner: str
+    model: str | None = None
+    effort: str | None = None
+    billing: str | None = None
+
+
+def _map(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _text(value) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def mapping(settings: dict | None) -> dict:
+    """The `runners:` of the project settings, a mapping ({} when absent or malformed: the schema reports
+    a malformed one)."""
+    return _map(_map(settings).get("runners"))
+
+
+def resolve(role: str, settings: dict | None = None) -> Resolved:
+    """The runner, model and effort `role` runs with under the project settings `settings`: its entry in
+    `runners.roles` when it has one, else `runners.default`, else `claude-code` with its default model. A
+    role's entry without a model takes the default's when it names the default's runner (another runner's
+    model would mean nothing to it). `billing` is `runners.<runner>.billing`, else the default's when the
+    role runs on the default's runner. Malformed values are passed over (the schema reports them). Raises
+    RunnerError for a role no loop has."""
+    if role not in roles():
+        raise RunnerError(f"no role named {role!r} (roles: {', '.join(roles())})")
+    m = mapping(settings)
+    default = _map(m.get("default"))
+    base_runner = _text(default.get("runner")) or DEFAULT_RUNNER
+    own = _map(_map(m.get("roles")).get(role))
+    runner = _text(own.get("runner")) or base_runner
+    same = runner == base_runner
+    model = _text(own.get("model")) or (_text(default.get("model")) if same else None)
+    effort = _text(own.get("effort"))
+    billing = _map(m.get(runner)).get("billing")
+    if billing not in BILLING:
+        billing = default.get("billing") if same else None
+    return Resolved(runner, model, effort, billing if billing in BILLING else None)
+
+
+def refusal(role: str, resolved: Resolved) -> str | None:
+    """Why `role` can't run on its runner, in one line naming the role, the runner and what it lacks; None
+    when it can."""
+    try:
+        cls = runner_class(resolved.runner)
+    except RunnerError:
+        return f"the role {role} is mapped to the runner {resolved.runner!r}, which doesn't exist (known: {', '.join(sorted(RUNNERS))})"
+    refused = cls.refused()
+    if refused:
+        return f"the role {role} can't run on the runner {resolved.runner}: {refused}"
+    missing = [c for c in needs(role) if not getattr(cls.capabilities, c)]
+    if missing:
+        return (f"the role {role} can't run on the runner {resolved.runner}: it has no "
+                f"{' and no '.join(CAPABILITY_WORDS[c] for c in missing)}")
+    return None
+
+
+def plan(wanted: Iterable[str], settings: dict | None = None) -> dict[str, Resolved]:
+    """The plan-time check, before any node starts: each role in `wanted` resolved, or RunnerError with one
+    line per role that can't run (an unknown role, an unknown runner, a runner refused here, a capability it
+    lacks)."""
+    out, lines = {}, []
+    for role in dict.fromkeys(wanted):
+        try:
+            resolved = resolve(role, settings)
+        except RunnerError as e:
+            lines.append(str(e))
+            continue
+        why = refusal(role, resolved)
+        if why:
+            lines.append(why)
+        else:
+            out[role] = resolved
+    if lines:
+        raise RunnerError("\n".join(lines))
+    return out
+
+
+def problems(settings: dict | None) -> list[str]:
+    """What `discipline check` reports of the mapping: a runner name that doesn't exist (in
+    `runners.default`, a role's entry, or as a key of its own), a role no loop has, and every role, mapped
+    or left to the default, that its runner can't meet. No mapping is none."""
+    m = mapping(settings)
+    if not m:
+        return []
+    out = []
+    runners_known = known()
+    for key in m:
+        if key not in ("default", "roles") and not str(key).startswith("_") and key not in runners_known:
+            out.append(f"`runners.{key}` names no runner (known: {', '.join(sorted(runners_known))})")
+    for key, entry in (("runners.default", _map(m.get("default"))),
+                       *((f"runners.roles.{r}", _map(e)) for r, e in _map(m.get("roles")).items())):
+        name = _text(entry.get("runner"))
+        if name and name not in runners_known:
+            out.append(f"`{key}.runner` names no runner: {name!r} (known: {', '.join(sorted(runners_known))})")
+    unknown = [r for r in _map(m.get("roles")) if r not in roles() and not str(r).startswith("_")]
+    for r in unknown:
+        out.append(f"`runners.roles.{r}` names no role (roles: {', '.join(roles())})")
+    for role in roles():
+        resolved = resolve(role, settings)
+        if resolved.runner in runners_known:
+            why = refusal(role, resolved)
+            if why:
+                out.append(why)
+    return out
+
+
+# ---- run limits from the settings ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RunLimits:
+    """The `run:` settings in seconds and as a factor: `idle` (a stall), `ceiling_factor` (x a kind's p90),
+    `ceiling_fallback` (the ceiling until there is history)."""
+    idle: float = IDLE_SECONDS
+    ceiling_factor: float = CEILING_MULTIPLE
+    ceiling_fallback: float = CEILING_FALLBACK
+
+
+def _positive(value) -> bool:
+    return (not isinstance(value, bool) and isinstance(value, (int, float)) and value > 0
+            and value != float("inf"))
+
+
+def run_limits(settings: dict | None) -> RunLimits:
+    """The project settings' `run: {idle, ceilingFactor, ceilingFallback}` (minutes, a factor, minutes); each
+    value that is missing or not a positive number is its default (the schema reports a malformed one)."""
+    run = _map(_map(settings).get("run"))
+    idle, factor, fallback = run.get("idle"), run.get("ceilingFactor"), run.get("ceilingFallback")
+    return RunLimits(idle=idle * 60.0 if _positive(idle) else IDLE_SECONDS,
+                     ceiling_factor=float(factor) if _positive(factor) else CEILING_MULTIPLE,
+                     ceiling_fallback=fallback * 60.0 if _positive(fallback) else CEILING_FALLBACK)
+
+
+def limits_for(kind: str, settings: dict | None, steps: Iterable[dict] = (), **more) -> Limits:
+    """A node kind's `Limits` from the settings' `run:` and the step lines of earlier runs (`ceiling`);
+    `more` sets the other limits (budget_usd, nudges, ...)."""
+    rl = run_limits(settings)
+    return Limits(idle=rl.idle, ceiling=ceiling(kind, steps, rl.ceiling_factor, rl.ceiling_fallback), **more)
 
 
 # ---- the schema validator ------------------------------------------------------------------------------
@@ -589,11 +781,20 @@ class FakeRunner(Runner):
     message; `edit` writes files in the node's directory (null deletes one) and goes on to the next step
     in the same attempt. A role with no step left fails. `calls` records each attempt it was given."""
     name = "fake"
-    capabilities = Capabilities(schema=False, read_only=False, resume=True, tokens=True, cost=True)
+    # Every capability, so the loops' scenarios can map every role to it; a test that needs fewer declares
+    # a subclass with fewer.
+    capabilities = Capabilities(schema=True, read_only=True, resume=True, tokens=True, cost=True)
+
+    @classmethod
+    def refused(cls) -> str | None:
+        if os.environ.get(FAKE_ENV) != "1":
+            return f"the fake runner is for tests only: it runs when {FAKE_ENV}=1 is set"
+        return None
 
     def __init__(self, script: dict | None = None):
-        if os.environ.get(FAKE_ENV) != "1":
-            raise RunnerError(f"the fake runner is for tests only: it runs when {FAKE_ENV}=1 is set")
+        why = self.refused()
+        if why:
+            raise RunnerError(why)
         if script is None:
             path = os.environ.get(FAKE_SCRIPT_ENV)
             if path:

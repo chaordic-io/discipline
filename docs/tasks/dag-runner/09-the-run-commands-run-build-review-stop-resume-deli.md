@@ -3,7 +3,7 @@ title: 'The run commands: run build, review, stop, resume, deliver and doctor, d
 proposal: docs/proposals/dag-runner.md
 status: ready                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/run.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/tests/test_run_cli.py] # the paths this task changes; nobody else edits them meanwhile
-depends-on: [dag-runner/08]  # task ids (<proposal>/<NN>) that must be done first
+depends-on: [dag-runner/08, dag-runner/04] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [6.1, 6.8]             # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_run_cli.py] # the tests or spec rules that show it works

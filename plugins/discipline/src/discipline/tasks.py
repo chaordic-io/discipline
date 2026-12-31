@@ -352,6 +352,14 @@ def is_done(t: Task, rows: list[dict] | None = None) -> bool:
     return t.status == "built" and bool(t.built) and not unreviewed(t, rows)
 
 
+def unfinished(t: Task, rows: list[dict] | None = None) -> bool:
+    """Whether the task's work is still under way: building, or built, not yet reviewed (`is_done`) and not
+    committed (`committed_build`). A committed build is finished, whatever later edits to its units make of
+    its review: its work is in the history (whether it is done is read from its units' content, which
+    another task may change)."""
+    return t.status == "building" or (t.status == "built" and not is_done(t, rows) and not committed_build(t))
+
+
 def state(t: Task, rows: list[dict] | None = None) -> str:
     """The status, with `built` split into `built` (review pending), `approval` (reviewed, waiting for a
     person's approval: `approval_of`) and `done`."""
@@ -403,18 +411,44 @@ def _task_commits() -> tuple[tuple[str, tuple[str, ...]], ...]:
     return tuple(out)
 
 
-def committed_build(t: Task) -> bool:
-    """Whether this build of the task is committed: a commit names it in a `Task:` trailer and holds its
-    task file with the same `built` stamp (an earlier build's commit, or a commit that only took the task
-    file along with another task's work, doesn't count)."""
+def build_commit(t: Task) -> str:
+    """The commit of this build of the task, "" when it isn't committed: the newest commit that names it in
+    a `Task:` trailer and holds its task file with the same `built` stamp (an earlier build's commit, or a
+    commit that only took the task file along with another task's work, doesn't count)."""
     if not t.built:
-        return False
+        return ""
     for sha, ids in _task_commits():
         if t.id in ids:
             text = review.read_at(sha, t.rel())
             if text is not None and str(frontmatter.read(text).get("built") or "") == t.built:
-                return True
-    return False
+                return sha
+    return ""
+
+
+def committed_build(t: Task) -> bool:
+    """Whether this build of the task is committed (`build_commit`)."""
+    return bool(build_commit(t))
+
+
+def committed_reviewed(t: Task) -> bool:
+    """Whether this build of the task is committed with its review done: in the commit of the build
+    (`build_commit`), every lens of each unit the task changed (its recorded units) has content the ledger
+    records a review at (a baseline is not one; a requeue drops the reviews before it). A later task's edit
+    to the units doesn't undo it; a build committed before any review (a person's commit, the build loop
+    with the review off) is not reviewed, so its own edits to the checks don't judge it (docs/SPEC.md §6.3)."""
+    sha = build_commit(t)
+    if not sha:
+        return False
+    ents = review.tree_entries(sha)
+    ledger, base = review.reviewed(), review.baselined()
+    for u in review.UNITS["units"]:
+        if u["id"] not in t.units:
+            continue
+        for lens in u.get("lenses") or []:
+            h = review.unit_hash_at(u, ents, review.lens_context(u, lens))
+            if review.pair_state(u["id"], lens, h, ledger, base) != "ok":
+                return False
+    return True
 
 
 @lru_cache(maxsize=1)
@@ -499,7 +533,8 @@ def _before(by_id: dict[str, Task]) -> dict[str, set[str]]:
 
 
 def unordered_overlaps(tasks: list[Task], rows: list[dict] | None = None) -> list[tuple[Task, Task, str]]:
-    """The pairs of unfinished tasks (neither done, `is_done`, nor dropped) of one proposal whose `owns`
+    """The pairs of open tasks (neither done, `is_done`, nor dropped, nor built with the build committed,
+    `committed_build`) of one proposal whose `owns`
     overlap (a path equal to or under the other's: `shared_path`), where neither depends on the other,
     directly or through other tasks (docs/proposals/tasks-cover-their-files.md §3.7): (a, b, the shared
     path), a before b in the order given. Built side by side, two such tasks would edit the same file with
@@ -508,7 +543,8 @@ def unordered_overlaps(tasks: list[Task], rows: list[dict] | None = None) -> lis
     rows = ledger_rows() if rows is None else rows
     valid = [t for t in tasks if not t.error]
     before = _before({t.id: t for t in valid})
-    open_ = [t for t in valid if t.status != "dropped" and not is_done(t, rows)]
+    open_ = [t for t in valid if t.status != "dropped" and not is_done(t, rows)
+             and not (t.status == "built" and committed_build(t))]
     pairs = []
     for i, a in enumerate(open_):
         for b in open_[i + 1:]:
@@ -929,13 +965,22 @@ def project() -> dict:
     return out
 
 
+def judged_from_base(t: Task, rows: list[dict] | None = None) -> bool:
+    """Whether the checks of the task's review still come from its base: building, or built and neither
+    reviewed (`is_done`) nor committed with its review done (`committed_reviewed`). Stricter than
+    `unfinished`: a build committed before its review still awaits it, and is judged by the checks it
+    started from, not by the ones it wrote."""
+    return t.status == "building" or (t.status == "built" and not is_done(t, rows) and not committed_reviewed(t))
+
+
 def checks_tasks(units: list[str] | None = None, all_tasks_: list[Task] | None = None) -> list[Task]:
-    """The unfinished tasks (building, or built and not yet reviewed) with a base git still has, first
-    started first; with `units`, only those covering one of them (their recorded units, or those their
-    paths cover). The first one's base is where the checks of their review come from."""
+    """The tasks whose review is judged by their base (`judged_from_base`: building, or built and neither
+    reviewed nor committed reviewed) with a base git still has, first started first; with `units`, only
+    those covering one of them (their recorded units, or those their paths cover). The first one's base is
+    where the checks of their review come from."""
     found = all_tasks() if all_tasks_ is None else all_tasks_
     rows = ledger_rows()
-    out = [t for t in found if not t.error and t.base and (t.status == "building" or (t.status == "built" and not is_done(t, rows)))
+    out = [t for t in found if not t.error and t.base and judged_from_base(t, rows)
            and review.tree_exists(t.base) and (units is None or set(units) & {*t.units, *units_of(t.owns)})]
     return sorted(out, key=lambda t: stamp_ms(t.started))
 

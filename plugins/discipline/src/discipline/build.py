@@ -849,9 +849,7 @@ def widen_refusals(t: tasks.Task, paths: list[str], by_id: dict[str, tasks.Task]
     the history, whatever later edits to its units make of its review."""
     gate_files = gate_definition()
     rows = tasks.ledger_rows()
-    others = [o for o in by_id.values() if o.id != t.id and not o.error
-              and (o.status == "building" or (o.status == "built" and not tasks.is_done(o, rows)
-                                              and not tasks.committed_build(o)))]
+    others = [o for o in by_id.values() if o.id != t.id and not o.error and tasks.unfinished(o, rows)]
     out = []
     for p in paths:
         gate_file = tasks.shared_path([p], gate_files)

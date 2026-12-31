@@ -17,7 +17,8 @@ issue is one of three levels:
   the key, what was expected and, for YAML, what to write. Values are never coerced.
 - PROBLEM: a setting whose reader falls back on a malformed value and that `discipline check` has always
   failed on (`affectedGate`, `smoke`, `commits.by`, `commits.push`, `commits.pushDefault`, a unit's
-  `human` and `lenses`); the readers keep falling back, the check fails.
+  `human` and `lenses`, the DAG runner's `runners` and `run`); the readers keep falling back, the check
+  fails.
 - WARNING: a setting whose reader falls back on a malformed value (the `build` and `retro` numbers,
   `testGlobs`, ...), and keys the schema doesn't know (keys starting with `_` are comments in the older
   JSON files, and are allowed); `discipline check` warns.
@@ -482,6 +483,19 @@ def _human(value, where: str, path_: tuple, parent: dict) -> list[str]:  # noqa:
             f"that changes it) or false, not {json.dumps(value)}"]
 
 
+def _positive_number(value, where: str, path_: tuple, parent: dict) -> list[str]:  # noqa: ARG001  (a custom check's signature)
+    """A positive, finite number (a whole one or not): the `run:` limits (docs/proposals/dag-runner.md §3.3
+    "Liveness")."""
+    if (not isinstance(value, bool) and isinstance(value, (int, float)) and value > 0
+            and value != float("inf")):
+        return []
+    return [f"`{_key(path_)}` in {where} must be a positive number, not {_shown(value)}"]
+
+
+# The billing a runner reports (review.BILLING, the step lines' values; a test pins them equal).
+BILLING = ("api", "subscription", "unknown")
+_POSITIVE_NUMBER = Field(("any",), check=_positive_number)
+
 PROFILE = Field(("map",), section="profile", keys={
     "discipline": _s(ERROR),
     "product": _s(ERROR),
@@ -527,6 +541,17 @@ PROJECT = Field(("map",), section="project settings", keys={
         "granularity": _s(allowed=("task", "proposal")),
         "since": _s()}),
     "retro": Field(("map",), level=WARNING, keys={"reworkDays": _POSITIVE, "escapedDays": _POSITIVE}),
+    # The DAG runner's roles to runners (docs/proposals/dag-runner.md §3.3 "Mapping"): the types here; which
+    # runners and roles exist, and whether a runner meets its roles, are `runners.problems`'.
+    "runners": Field(("map",), level=PROBLEM, section="runners", expect="a mapping {default, roles, <runner>}", keys={
+        "default": Field(("map",), required=("runner",), expect="a mapping {runner, model?, billing?}",
+                         keys={"runner": _s(), "model": _s(), "billing": _s(allowed=BILLING)}),
+        "roles": Field(("map",), expect="a mapping of roles to {runner, model?, effort?}",
+                       values=Field(("map",), required=("runner",), expect="a mapping {runner, model?, effort?}",
+                                    keys={"runner": _s(), "model": _s(), "effort": _s()}))},
+        values=Field(("map",), expect="a mapping {billing}", keys={"billing": _s(allowed=BILLING)})),
+    "run": Field(("map",), level=PROBLEM, section="runners", expect="a mapping {idle, ceilingFactor, ceilingFallback}",
+                 keys={"idle": _POSITIVE_NUMBER, "ceilingFactor": _POSITIVE_NUMBER, "ceilingFallback": _POSITIVE_NUMBER}),
 })
 
 UNITS = Field(("map",), section="units", level=ERROR, keys={

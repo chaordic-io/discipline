@@ -158,4 +158,48 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Other:
   <!-- review: {"file": "plugins/discipline/src/discipline/runner_claude.py", "lens": "behaviour", "title": "`--plugin-dir` is worked out again as `__file__.parents[2]` and ignores plugin.root(), so outside a checkout it points at the wrong folder", "unit": "records"} -->
 
+- [ ] **A25. Where does a runner's billing setting live in `runners:`?** — built (task dag-runner/04 · plugins/discipline/src/discipline/runners.py resolve; config.py PROJECT['runners']; docs/SPEC.md §6.9 'Roles to runners')
+  The brief puts billing in `default`, while the proposal §3.3 and task 03's adapter read `runners.<name>.billing`; supporting both keeps task 03 working.
+  - [x] Both `runners.<runner>.billing` (the key task 03's adapter already reads) and `runners.default.billing`; the runner's own entry wins, and the default's applies only to roles on the default's runner _(recommended, built)_
+  - [ ] Only `runners.default.billing` (as the brief writes it), dropping `runners.<runner>.billing`
+  - [ ] Only `runners.<runner>.billing`
+  - [ ] Other:
+
+- [ ] **A26. Does a role's entry without a model take the default's model?** — built (task dag-runner/04 · plugins/discipline/src/discipline/runners.py resolve; docs/SPEC.md §6.9 'Roles to runners')
+  Another harness's model name would mean nothing to a different runner.
+  - [x] Yes when it names the default's runner, otherwise no model (the runner's default) _(recommended, built)_
+  - [ ] Never: a role entry without a model always uses its runner's default model
+  - [ ] Always, whatever runner it names
+  - [ ] Other:
+
+- [ ] **A27. What capabilities does the fake runner declare?** — built (task dag-runner/04 · plugins/discipline/src/discipline/runners.py FakeRunner.capabilities; docs/SPEC.md §6.9 'Runners')
+  Task 02 declared schema=False and read_only=False, which the new plan-time refusal would turn into refusing the fake runner for every role, so task 07's scenarios couldn't run.
+  - [x] Every capability (schema, read-only, resume, tokens, cost), so the loops' scenarios can map every role to it; tests needing fewer declare a subclass _(recommended, built)_
+  - [ ] Only what it really does (no schema enforcement, no read-only tools), so plan-time refusal refuses it for every role
+  - [ ] Other:
+
+- [ ] **A28. Is `runner` required in `runners.default` and in each role's entry?** — built (task dag-runner/04 · plugins/discipline/src/discipline/config.py PROJECT['runners'])
+  The brief marks only model, billing and effort as optional. Resolution still falls back to claude-code when it is missing.
+  - [x] Required in both (a missing one is a check problem), as the brief's `{runner, model?, ...}` shows _(recommended, built)_
+  - [ ] Optional, defaulting to the default's runner or `claude-code`
+  - [ ] Other:
+
+- [ ] **A29. How does `discipline prompt answers` get the number of answered assumptions?** — built (task dag-runner/04 · plugins/discipline/src/discipline/prompt.py answers_parts)
+  §6.6 says what the repository holds is read there; the workflow's step is given the plan's count, which is the same number.
+  - [x] It counts them when it runs (`assumptions.summary()['answered']`, as `build plan` counts them), with no flag _(recommended, built)_
+  - [ ] A `--answered N` argument given by the caller
+  - [ ] Other:
+
+- [ ] **A30. How does the answers role join the role list without changing `prompt.ROLES`?** — built (task dag-runner/04 · plugins/discipline/src/discipline/prompt.py ROLES, ALL_ROLES)
+  The brief says role names are `prompt.ROLES` plus `answers`.
+  - [x] `prompt.ROLES` stays the workflows' nine roles; `prompt.ALL_ROLES` adds `answers`, used by the runner and the unknown-role message _(recommended, built)_
+  - [ ] Add `answers` to `prompt.ROLES` (needs the phase 1 CHANGELOG notes changed, which test_plugin pins to ROLES)
+  - [ ] Other:
+
+- [ ] **A31. Task dag-runner/04 could not be finished inside its paths: the build loop widened them by plugins/discipline/src/discipline/cli.py, README.md. Does the widening stand?** — built (task dag-runner/04 · plugins/discipline/src/discipline/cli.py, README.md)
+  Why: cli.py: the help's prompt role list must name answers; README.md: the command table must name the answers role Ordered after it: dag-runner/09, dag-runner/12 (their `depends-on`).
+  - [x] Confirmed: the task needed these paths, and the widening stands _(recommended, built)_
+  - [ ] It should have been a task of its own
+  - [ ] Other:
+
 ## Settled
