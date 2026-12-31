@@ -124,6 +124,18 @@ class FakeRunnerTest(Tmp):
         self.assertEqual(len(runner.calls), 1)
         self.assertNotIn("nudged", [e["event"] for e in out["events"]])
 
+    def test_a_denial_the_agent_worked_around_keeps_its_answer(self):
+        """Regression (the first live run, 2026-12-31): the guard denied a builder's heredoc that named
+        `discipline run stop` inside a string; the builder finished with other tools and answered, and the node
+        was failed anyway. A schema-valid answer after a denial is ok, the denial named in its reason
+        (docs/assumptions/dag-runner.md#a93)."""
+        runner = fake({"builder": [{"deny": {"tool": "Bash", "input": {"command": "python3 - <<EOF"}}, "answer": GOOD}]})
+        out = runner.run("builder", "p", SCHEMA, self.dir)
+        self.assertEqual((out["ending"], out["result"]), ("ok", GOOD))
+        self.assertIn("permission denied: Bash", out["reason"])
+        self.assertIn("python3 - <<EOF", out["reason"])
+        self.assertEqual(len(runner.calls), 1)
+
     def test_fail(self):
         out = fake({"builder": [{"fail": "the harness crashed"}]}).run("builder", "p", SCHEMA, self.dir)
         self.assertEqual((out["ending"], out["reason"]), ("error", "the harness crashed"))
@@ -157,7 +169,7 @@ class FakeRunnerTest(Tmp):
                        {"b": [{"prose": 3}]}, {"b": [{"silent": 5}]}, {"b": [{"deny": {"input": 1}}]},
                        {"b": [{"edit": {"../out": "x"}}]}, {"b": [{"edit": {"/etc/x": "x"}}]},
                        {"b": [{"edit": {}}]}, {"b": [{"edit": {"a": 3}}]}, {"b": [{"answer": 1, "usage": 3}]},
-                       {"b": [{"answer": 1, "extra": 1}]}):
+                       {"b": [{"answer": 1, "extra": 1}]}, {"b": [{"deny": {"tool": "Bash"}, "prose": "x"}]}):
             with self.subTest(script=script), self.assertRaises(r.RunnerError):
                 fake(script)
 
@@ -229,7 +241,10 @@ class EndingTest(Tmp):
             (r.Attempt(limit="budget"), "budget"),
             (r.Attempt(error="crashed"), "error"),
             (r.Attempt(text="{bad", error="crashed"), "error"),
-            (r.Attempt(denied=[{"tool": "Write", "input": {"file_path": "x"}}], answer=GOOD), "permission-denied"),
+            # A denial worked around, then answered: ok (docs/assumptions/dag-runner.md#a93; it was permission-denied).
+            (r.Attempt(denied=[{"tool": "Write", "input": {"file_path": "x"}}], answer=GOOD), "ok"),
+            (r.Attempt(denied=[{"tool": "Write", "input": {"file_path": "x"}}], text="Which one?"), "permission-denied"),
+            (r.Attempt(denied=[{"tool": "Write", "input": {"file_path": "x"}}], error="crashed"), "permission-denied"),
             (r.Attempt(text="Which one?"), None),
             (r.Attempt(text=""), None),
             (r.Attempt(text="[1, 2"), None),

@@ -24,7 +24,9 @@ HAIKU = "claude-haiku-5-5"
 EXPECTED = {
     "success": ("ok", 0.00257464, (2, 57, 24143), HAIKU),
     "read-only-agent": ("ok", 0.0010934, (2, 634, 3881), HAIKU),
-    "permission-denial": ("permission-denied", 0.0015800800000000002, (4, 518, 11361), HAIKU),
+    # The agent answers after the denial (`done: false`, saying why): ok, the denial in the reason; it was
+    # `permission-denied` before docs/assumptions/dag-runner.md#a93 (a denial worked around doesn't fail the node).
+    "permission-denial": ("ok", 0.0015800800000000002, (4, 518, 11361), HAIKU),
     "schema-failure": (None, 0.006102710000000001, (8, 580, 75107), HAIKU),
     "prose-question": (None, 0.005279370000000001, (6, 338, 48612), HAIKU),
     "nudged": ("ok", 0.005664110000000001, (2, 134, 24705), HAIKU),
@@ -172,6 +174,7 @@ class TestRecordedCases(unittest.TestCase):
         denied = r.classify(replay(case("permission-denial")), case("permission-denial")["schema"])
         self.assertIn("Write", denied.reason)
         self.assertIn("/tmp/repo/b.txt", denied.reason)
+        self.assertEqual(denied.result["done"], False, "the agent's own account reaches the loop (#a93)")
         for name in ("prose-question", "schema-failure"):
             self.assertEqual(r.classify(replay(case(name)), case(name)["schema"]).nudge, r.PROSE_NUDGE, name)
         error = r.classify(replay(case("error")), case("error")["schema"])
@@ -294,11 +297,14 @@ class TestSubprocess(unittest.TestCase):
         self.assertEqual(len(stub.calls()), 3)
 
     def test_a_permission_denial_is_never_nudged(self):
+        """The recorded denial: the agent answers after it, so the attempt is ok with the denial named and its
+        answer kept (docs/assumptions/dag-runner.md#a93; it was `permission-denied` before), in one call."""
         stub = Stub(self.tmp, "permission-denial")
         out = self.runner(stub).run("builder", "write", case("permission-denial")["schema"], self.work,
                                     limits=r.Limits(poll=0.1))
-        self.assertEqual(out["ending"], "permission-denied")
-        self.assertIn("Write", out["reason"])
+        self.assertEqual(out["ending"], "ok")
+        self.assertIn("permission denied: Write", out["reason"])
+        self.assertEqual(out["result"]["done"], False)
         self.assertEqual(len(stub.calls()), 1)
 
     def test_the_api_key_bills_to_the_api(self):

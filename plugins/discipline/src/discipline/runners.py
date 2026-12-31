@@ -11,8 +11,10 @@ its command line, watches it, and reads what it answered.
   line. An adapter implements `attempt` (one go in one session) and declares its `Capabilities` as data;
   `RUNNERS` maps runner names to their classes.
 - **Endings** (`classify`, the one classification every adapter uses): a schema-valid result is `ok`; a
-  limit is `idle`, `ceiling` or `budget`; a failure the harness reports is `error`; a permission denial is
-  `permission-denied`, with the tool and its input named, never nudged; no valid result (a question in
+  limit is `idle`, `ceiling` or `budget`; a failure the harness reports is `error`; a permission denial with no
+  schema-valid result after it is `permission-denied`, with the tool and its input named, never nudged (one
+  the agent worked around, then answering, is `ok` with the denial in its reason: assumed 2026-12-31, not
+  confirmed; docs/assumptions/dag-runner.md#a93); no valid result (a question in
   prose, a parse error, an answer the schema refuses) gets up to `Limits.nudges` nudges in the same
   session when the runner can resume, and then ends as a `flake`. Results are checked by `validate`, a
   validator for the subset of JSON Schema the loops' schemas use. The exit code never decides: the checks
@@ -185,23 +187,25 @@ def parse_answer(text: str) -> tuple[object, str | None]:
 
 
 def classify(attempt: Attempt, schema: dict | None) -> Ending:
-    """The one classification of an attempt's ending, in this order: a limit; a permission denial (the
-    tools and inputs named, never nudged); a schema-valid answer (`ok`); a failure the harness reported
-    (`error`); else no valid result, with the nudge to send: `PROSE_NUDGE` for prose, the parse or schema
-    error otherwise. The process's exit code is not looked at."""
+    """The one classification of an attempt's ending, in this order: a limit; a schema-valid answer (`ok`,
+    after any permission denials, which its reason names: a denial the agent worked around, as it does the
+    guard's in the workflows, doesn't throw its answer away; assumed 2026-12-31, not confirmed;
+    docs/assumptions/dag-runner.md#a93); a permission denial without one (the tools and inputs named, never
+    nudged); a failure the harness reported (`error`); else no valid result, with the nudge to send:
+    `PROSE_NUDGE` for prose, the parse or schema error otherwise. The process's exit code is not looked at."""
     if attempt.limit is not None:
         if attempt.limit not in LIMITS:
             raise ValueError(f"an attempt's limit must be one of {', '.join(LIMITS)}, not {attempt.limit!r}")
         return Ending(attempt.limit, reason=f"ended by its {attempt.limit} limit")
-    if attempt.denied:
-        named = "; ".join(f"{d.get('tool', '?')} {json.dumps(d.get('input'), sort_keys=True)}" for d in attempt.denied)
-        return Ending("permission-denied", reason=f"permission denied: {named}")
+    named = "; ".join(f"{d.get('tool', '?')} {json.dumps(d.get('input'), sort_keys=True)}" for d in attempt.denied or [])
     answer, why = (attempt.answer, None) if attempt.answer is not NO_ANSWER else parse_answer(attempt.text)
     if answer is not NO_ANSWER:
         errors = validate(answer, schema or {})
         if not errors:
-            return Ending("ok", result=answer, reason="a schema-valid result")
+            return Ending("ok", result=answer, reason="a schema-valid result" + (f", after permission denied: {named}" if named else ""))
         why = "the answer does not match the schema: " + "; ".join(errors)
+    if named:
+        return Ending("permission-denied", reason=f"permission denied: {named}")
     if attempt.error:
         return Ending("error", reason=attempt.error)
     if why == "prose":
@@ -749,9 +753,12 @@ def parse_script(script) -> dict[str, list[dict]]:
         for i, step in enumerate(steps):
             where = f"fake script for {role}, step {i + 1}"
             actions = [a for a in ACTIONS if isinstance(step, dict) and a in step]
-            if not isinstance(step, dict) or len(actions) != 1 or set(step) - {actions[0], "usage"}:
-                raise RunnerError(f"{where}: a step is an object with one of {', '.join(ACTIONS)} (and optionally usage), not {step!r}")
-            action, value = actions[0], step[actions[0]]
+            answered = set(actions) == {"deny", "answer"}  # refused, then answered in the same attempt
+            if not isinstance(step, dict) or (len(actions) != 1 and not answered) or set(step) - {*actions, "usage"}:
+                raise RunnerError(f"{where}: a step is an object with one of {', '.join(ACTIONS)} (and optionally usage; "
+                                  f"deny may have an answer), not {step!r}")
+            action = "deny" if answered else actions[0]
+            value = step[action]
             if action in ("prose", "fail") and not isinstance(value, str):
                 raise RunnerError(f"{where}: {action} must be a string")
             if action == "silent" and value is not True:
@@ -777,7 +784,7 @@ def parse_script(script) -> dict[str, list[dict]]:
 class FakeRunner(Runner):
     """The scripted runner for tests: each role plays its steps in order, across calls and nudges. A step
     `answer` prints that result as JSON; `prose` prints that text; `silent` goes silent past the idle limit
-    (simulated: it ends as `idle` at once); `deny` is refused the tool named; `fail` fails with that
+    (simulated: it ends as `idle` at once); `deny` is refused the tool named (with an `answer` beside it, the agent answers after the refusal); `fail` fails with that
     message; `edit` writes files in the node's directory (null deletes one) and goes on to the next step
     in the same attempt. A role with no step left fails. `calls` records each attempt it was given."""
     name = "fake"
@@ -832,17 +839,19 @@ class FakeRunner(Runner):
         att = Attempt(session=session, events=events,
                       usage=usage(round(time.monotonic() - started, 3), u.get("input"), u.get("output"),
                                   u.get("cache"), u.get("costUsd"), u.get("model", model)))
+        if "deny" in step:
+            att.denied = [{"tool": step["deny"]["tool"], "input": step["deny"].get("input")}]
         if "answer" in step:
             att.text = json.dumps(step["answer"])
             events.append({"event": "output", "at": time.time()})
+        elif "deny" in step:
+            pass
         elif "prose" in step:
             att.text = step["prose"]
             events.append({"event": "output", "at": time.time()})
         elif "silent" in step:
             att.limit = "idle"
             events.append({"event": "stalled", "at": time.time(), "idle": limits.idle})
-        elif "deny" in step:
-            att.denied = [{"tool": step["deny"]["tool"], "input": step["deny"].get("input")}]
         else:
             att.error = step["fail"]
         return att

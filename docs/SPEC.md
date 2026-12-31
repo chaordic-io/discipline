@@ -1177,9 +1177,10 @@ sandbox). In one view, each part described below:
   and cost reporting); a registry maps runner names to their classes, so capabilities are read without
   starting a runner. The first adapter for a real harness is Claude Code's (below).
 - **Endings,** one classification for every adapter, in this order: a limit (`idle`, `ceiling`,
-  `budget`); a permission denial (`permission-denied`, the tool and its input named, never nudged); a
-  schema-valid answer (`ok`), even when the harness also reports a failure; a failure the harness reports
-  (`error`); else no valid result: prose (often a question), a parse error, or an answer the schema
+  `budget`); a schema-valid answer (`ok`), even when the harness also reports a failure, and even after a
+  permission denial the agent worked around, which its reason names (assumed 2026-12-31, not confirmed;
+  docs/assumptions/dag-runner.md#a93); a permission denial with no such answer (`permission-denied`, the
+  tool and its input named, never nudged); a failure the harness reports (`error`); else no valid result: prose (often a question), a parse error, or an answer the schema
   refuses. (The order, a valid answer before a reported failure: assumed 2026-12-31, not confirmed;
   docs/assumptions/dag-runner.md.) No valid result gets up to two nudges in the same session when the
   runner can resume: "No one can answer: build your recommendation and report it as an assumption." for
@@ -1238,8 +1239,8 @@ sandbox). In one view, each part described below:
   is null, `result` is read as the answer's text (so a question in prose, or an answer the harness's own
   schema check refused, is nudged). `is_error`, or a subtype starting with `error`, is a failure the
   harness reports (`error`, its `terminal_reason` and `result` in the reason); the subtype
-  `error_max_budget_usd` is the `budget` limit; a non-empty `permission_denials` ends the node as
-  `permission-denied`, naming each tool and its input; no JSON at all is an `error` with the end of
+  `error_max_budget_usd` is the `budget` limit; `permission_denials` names each tool and its input
+  in the ending's reason (`permission-denied` when no schema-valid answer came after them, docs/assumptions/dag-runner.md#a93); no JSON at all is an `error` with the end of
   standard error, unless a limit ended the run. `session_id` is the session a nudge resumes (`--resume
   <session_id>`, the nudge on standard input).
 - **Usage:** the cost is `total_cost_usd`; the tokens are `usage`'s input and output tokens, and as cache

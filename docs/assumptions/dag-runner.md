@@ -580,4 +580,10 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Its dependency is treated as missing, or the other proposal's task is pulled into the run
   - [ ] Other:
 
+- [ ] **A93. A permission denial during an agent's attempt: does it fail the node even when the agent then returns a schema-valid answer?** — built (task dag-runner/03 · plugins/discipline/src/discipline/runners.py classify)
+  The adapter runs with --dangerously-skip-permissions, so a run's denials come only from the plugin's own guard, whose denies are guidance agents read and work around (as in the workflows). The first live run's builder of dag-runner/15 was denied a heredoc that named discipline run stop inside a Python string, finished the task with other tools, and the node was failed anyway.
+  - [x] No: a denial followed by a schema-valid answer ends ok, the denials named in its reason; a denial without one ends permission-denied, never nudged _(recommended, built)_
+  - [ ] Yes: any denial fails the node (the proposal's §3.3 text as written)
+  - [ ] Other:
+
 ## Settled
