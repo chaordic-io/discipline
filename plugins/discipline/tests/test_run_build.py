@@ -169,6 +169,28 @@ class RunBuildTest(unittest.TestCase):
         wt = str(r.root / ".discipline" / "worktrees" / out["runId"])
         self.assertTrue(all(c["cwd"] == wt for c in self.fake.calls), self.fake.calls)
 
+    def test_the_target_branch_s_work_file_doesn_t_hold_back_the_run_s_tasks(self):
+        """Regression (found by the first live run, 2026-12-31): the run's worktree is on its own branch, so the
+        target branch's work file counted as another branch in flight, and its `owns` held back every task under
+        it ("its paths overlap those of main"). A run's work is its target branch's work (dag-runner §3.6):
+        the target's work file claims nothing against it; another branch's still does."""
+        r = self.repo()
+        work = r.root / ".agents" / "work"
+        work.mkdir(parents=True, exist_ok=True)
+        (work / "main.md").write_text("---\nbranch: main\nowns: [src/billing/, tests/billing/]\n---\n\n# Work on `main`\n")
+        r.commit("main's work file owns src/billing/")
+        out = self.run_build(r, {"builder": builds("invoicing/01")}, review=False, maxTasks=1)
+        self.assertEqual(out["built"], ["invoicing/01"], out)
+
+        r.git("branch", "other")
+        r.git("checkout", "-q", "other")
+        (work / "other.md").write_text("---\nbranch: other\nowns: [src/pages/, tests/pages/]\n---\n\n# Work on `other`\n")
+        r.commit("other's work file owns src/pages/")
+        r.git("checkout", "-q", "main")
+        out = self.run_build(r, {"builder": []}, review=False)
+        self.assertEqual(out["waiting"], [{"id": "invoicing/02", "title": "Pages",
+                                           "reason": "its paths overlap those of other"}], out)
+
     def test_the_runs_log_has_the_run_and_a_step_per_agent_with_seconds_and_the_runner_s_usage(self):
         """docs/proposals/dag-runner.md §3.9: a `kind: step` line per agent node in phase 1's format, now with
         seconds, tokens, cost and billing; the `kind: run` line with the pipeline's hash, the runner mapping and
