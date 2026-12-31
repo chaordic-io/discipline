@@ -128,20 +128,12 @@ review questions`). Answers become decisions in docs/decisions/. -->
   tree; it doesn't resume a task still building before committing others; a task's commit takes any new
   file under docs/ present at its verification (16d0326 took docs/proposals/dag-runner.md, written by
   the orchestrator meanwhile); 60a1d11 is labelled harness-independence/05 but holds settled answers.
-- `discipline tasks list` shows a committed task as `built`, not `done`, while another task's uncommitted
-  edits change its units (done-ness is read from the units' current content; `tasks.committed_reviewed`
-  reads the commit's). Seen during the dag-runner build; it clears once the edits are committed.
-- dag-runner 07 and 08 left some build-loop and review-loop scenarios unported to the fake runner (the
-  usage guard, heartbeats, among others: run 12's problems in `.claude/review/runs.jsonl`).
-- Claude Code caches a workflow script per session: a session keeps running the build-loop.js it
-  started with until `/reload-plugins`.
-- The guard's builder patterns match a command's whole text, so a heredoc that only names
-  `discipline run stop` in a string is denied (the first live run's builder). Harmless since 870ff41
-  (the agent works around it), but the guard could skip quoted text.
-- A run's delivery waits while the target's checkout has an uncommitted `.claude/review/runs.jsonl`
-  (the workflows' `build record` leaves it so) because the run's record commit changes it too;
-  `discipline run deliver` then merges. The workflows could commit their record, or delivery could
-  carry it over.
+- From phase 2 (2026-12-31): `tasks list` shows a committed task as `built` while another task's
+  uncommitted edits change its units; dag-runner 07/08 left scenarios unported (usage guard, heartbeats:
+  run 12's problems in runs.jsonl); a session runs its cached workflow script until `/reload-plugins`;
+  the guard's builder patterns match quoted text (a heredoc naming `discipline run stop`; harmless since
+  870ff41); a run's delivery waits while the target has an uncommitted runs.jsonl (the workflows'
+  `build record` leaves it), until `discipline run deliver`.
 - accept-to-build and harness-independence have every task done: set their status (a check warning).
 
 ## How to resume
