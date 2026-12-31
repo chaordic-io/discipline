@@ -1208,6 +1208,7 @@ def detach(child_args: list[str], primary: Path, run: runs.Run | None) -> int:
         os.replace(log, found.folder / OUTPUT)  # the child keeps writing to it: a rename keeps its file open
     print(f"run {found.id} {'resumed' if run is not None else 'started'} (pid {child.pid}, in a session of its own)")
     print(f"its output: {found.folder / OUTPUT}")
+    print(f"follow it with `discipline run status {found.id}`")
     print(f"stop it with `discipline run stop {found.id}`")
     return 0
 
@@ -1321,16 +1322,24 @@ def probes(head: str) -> dict[str, dict]:
             return f"no schema answer ({end.get('ending')}: {end.get('reason')})"
         return "" if ans.get("word") == PROBE_WORD else f"the answer's word is {ans.get('word')!r}, not {PROBE_WORD!r}"
 
-    def write_check(end, ans, wt):
+    def refused(end):
+        """What was refused, or "": a failed ending, or an answer given after a tool was denied (an `ok` ending
+        whose reason names the denial, docs/assumptions/dag-runner.md#a93), which is the cause doctor exists to show."""
         if end.get("ending") != "ok":
             return f"refused ({end.get('ending')}: {end.get('reason')})"
+        reason = str(end.get("reason") or "")
+        return f"refused ({reason})" if "permission denied" in reason else ""
+
+    def write_check(end, ans, wt):
+        if why := refused(end):
+            return why
         f = wt / PROBE_FILE
         got = f.read_text(encoding="utf-8", errors="replace").strip() if f.is_file() else None
         return "" if got == PROBE_WORD else ("it answered, but wrote no file" if got is None else f"it wrote {got!r}, not {PROBE_WORD!r}")
 
     def shell_check(end, ans, wt):
-        if end.get("ending") != "ok":
-            return f"refused ({end.get('ending')}: {end.get('reason')})"
+        if why := refused(end):
+            return why
         return "" if str(ans.get("output") or "").strip() == head else f"it reported {str(ans.get('output'))[:60]!r}, not the HEAD {head[:12]}"
 
     def read_only_check(end, ans, wt):

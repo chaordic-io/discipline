@@ -170,7 +170,9 @@ class RunCliTest(unittest.TestCase):
         self.assertIsNotNone(m, started.stdout)
         run_id, pid = m.group(1), int(m.group(2))
         self.assertIn(f"stop it with `discipline run stop {run_id}`", started.stdout)
-        self.assertNotIn("run status", started.stdout, "never a command that doesn't work yet")
+        # docs/proposals/dag-runner.md §3.1: a start prints the run id and `discipline run status <id>` (the old
+        # "no `run status`" expectation held only before task dag-runner/10 built the command).
+        self.assertIn(f"follow it with `discipline run status {run_id}`", started.stdout)
         self.assertEqual(os.getsid(pid), pid, "the run leads a session of its own")
         self.assertNotEqual(os.getsid(pid), os.getsid(0))
         self.assertEqual(runs.Run.open(r.root, run_id).info()["pid"], pid)
@@ -312,6 +314,20 @@ class RunCliTest(unittest.TestCase):
         self.assertRegex(p.stdout, r"ok +read-only \(reviewer\)")
         self.assertIn("1 problem\n", p.stdout)
         self.assertEqual(r.git("worktree", "list").count("\n"), 1, "the throwaway worktrees are gone")
+
+    def test_run_doctor_says_what_was_refused_when_the_runner_answers_after_a_denial(self):
+        # A denial worked around, then answered, ends ok (docs/assumptions/dag-runner.md#a93); doctor still names the refusal.
+        r = self.repo()
+        script = self.doctor_script(r, {"deny": {"tool": "Write", "input": {"file_path": run.PROBE_FILE}},
+                                        "answer": {"probe": "write"}, "usage": USAGE})
+        script["builder"][2] = {"deny": {"tool": "Bash", "input": {"command": "git rev-parse HEAD"}},
+                                "answer": {"probe": "shell", "output": "?"}, "usage": USAGE}
+        p = self.cli(r, "doctor", script=script)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertRegex(p.stdout, r"PROBLEM +write \(builder\): refused \(.*permission denied: Write.*doctor-probe")
+        self.assertRegex(p.stdout, r"PROBLEM +shell \(builder\): refused \(.*permission denied: Bash")
+        self.assertNotIn("wrote no file", p.stdout)
+        self.assertIn("2 problems\n", p.stdout)
 
     def test_run_doctor_passes_a_runner_that_does_what_its_roles_need(self):
         r = self.repo()

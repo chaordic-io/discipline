@@ -1558,7 +1558,8 @@ the `discipline run review` command is task 09's).
 
 `discipline run build|review|status|stop|resume|deliver|doctor`, for people and for any harness that runs
 shell commands (the proposal's §3.1). `run status` is described under "Run status and the ETA" below; a
-start's output names `run stop`, not `run status`.
+start (and a resume) prints the run id with its process, its output file, how to follow it (`discipline run
+status <id>`) and how to stop it (`discipline run stop <id>`).
 - **Starting:** `run build [--proposal P ...] [--max N]` and `run review [--units U ...] [--lenses L ...] [--max-units N]`,
   both with `[--budget steps=N,minutes=M,usd=X] [--target BRANCH] [--stop-at PCT] [--stop-at-5h PCT]
   [--foreground [--json]]`. The target defaults to the branch checked out where the command runs (a

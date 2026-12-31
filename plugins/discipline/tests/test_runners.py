@@ -245,6 +245,8 @@ class EndingTest(Tmp):
             (r.Attempt(denied=[{"tool": "Write", "input": {"file_path": "x"}}], answer=GOOD), "ok"),
             (r.Attempt(denied=[{"tool": "Write", "input": {"file_path": "x"}}], text="Which one?"), "permission-denied"),
             (r.Attempt(denied=[{"tool": "Write", "input": {"file_path": "x"}}], error="crashed"), "permission-denied"),
+            # A denial then an answer the schema refuses fails as permission-denied, never nudged.
+            (r.Attempt(denied=[{"tool": "Write", "input": {}}], answer={"done": 3}), "permission-denied"),
             (r.Attempt(text="Which one?"), None),
             (r.Attempt(text=""), None),
             (r.Attempt(text="[1, 2"), None),
