@@ -845,11 +845,13 @@ def widen_refusals(t: tasks.Task, paths: list[str], by_id: dict[str, tasks.Task]
     """Why each of `paths` may not be added to task `t`'s `owns` ([] when all may): the gate's own definition,
     the loop's state (the review state, .claude/review/, and the build's, .claude/build/), docs/ (open to every
     builder already), a path outside the repository's roots, one the task owns already, and one a task that is
-    building, or built and not yet reviewed, owns."""
+    building, or built and not yet reviewed, owns. A built task whose build is committed holds no paths: its work is in
+    the history, whatever later edits to its units make of its review."""
     gate_files = gate_definition()
     rows = tasks.ledger_rows()
     others = [o for o in by_id.values() if o.id != t.id and not o.error
-              and (o.status == "building" or (o.status == "built" and not tasks.is_done(o, rows)))]
+              and (o.status == "building" or (o.status == "built" and not tasks.is_done(o, rows)
+                                              and not tasks.committed_build(o)))]
     out = []
     for p in paths:
         gate_file = tasks.shared_path([p], gate_files)

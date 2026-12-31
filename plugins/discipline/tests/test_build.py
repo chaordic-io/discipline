@@ -2111,6 +2111,22 @@ class WidenTest(unittest.TestCase):
         r.review_all("core")
         self.assertEqual(self.widen("src/totals/sum.py").returncode, 0)  # reviewed: done, and nobody's any more
 
+    def test_a_path_a_committed_build_owns_is_free_even_when_its_units_changed_since(self):
+        # dag-runner/04, 2026-12-31: configs-in-yaml/06 was reviewed and committed, then another task's
+        # uncommitted edit to one of its units made its review look pending again, and the widening was refused
+        # as if 06 were unfinished. A build that is committed holds no paths.
+        r = self.repo
+        r.ok("tasks", "new", "Totals", "--proposal", "invoicing", "--owns", "src/totals/")
+        r.ok("tasks", "start", "invoicing/03")
+        r.write("src/totals/sum.py", "s = 0\n")
+        r.ok("tasks", "built", "invoicing/03", "--no-tests", "fixture code; these tests are about widening")
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "Totals", "--trailer", "Task: invoicing/03")
+        self.assertEqual(r.meta("docs/tasks/invoicing/03-totals.md")["status"], "built")  # not reviewed: not done
+        out = self.widen("src/totals/sum.py")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout.strip().splitlines()[-1])["widened"], ["src/totals/sum.py"])
+
     def test_a_task_not_building_is_refused(self):
         r = self.repo
         out = r.run("build", "widen", "invoicing/02", "src/core/a.py", "--why", "x")
