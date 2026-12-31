@@ -26,8 +26,11 @@ configurations as dark factories) could be used to prove equivalence.
 
 - **Two halves.** The build half asks whether `discipline run build` delivers what `/discipline:build-loop`
   delivers; the review half asks whether `discipline run review` finds what `/discipline:review-loop`
-  finds. Both at the same discipline commit and the same model, so the prompts are identical
-  (`discipline prompt`, phase 1) and only the orchestration differs.
+  finds. The old flow is the released one, discipline 0.8.1's workflows, which users run today; the
+  new is the runner at a commit of `main` (§Q-a 8): the question is whether 0.9.0's runner is at least
+  as good as what users have now. Same model in both. A third arm, the workflows at the same `main`
+  commit, separates the orchestration from the other changes since 0.8.1, and runs only when the pilot
+  shows a difference (§3.1).
 - **The build half runs on darkbench,** which already has what an honest comparison needs and this
   repository doesn't: requests graded by hidden tests in fresh containers (not by tests the builders
   wrote), tamper checks, control agents that must score 0, a blind pairwise judge, a pre-registration
@@ -61,9 +64,9 @@ Each is also a question in §Q; listed here so none is built silently.
 - That the darkbench work is a proposal in the darkbench repository, built and committed there under its
   own method (its CLAUDE.md, gate and build loop); the maintainer said on 2026-12-31 that darkbench is
   theirs to adjust, with changes committed back to it (§Q 2 is only where and by which session).
-- That both configurations pin one unreleased discipline commit, since 0.9.0 has no intermediate releases
+- That the runner arm pins one unreleased discipline commit, since 0.9.0 has no intermediate releases
   (decision 2026-12-29-the-next-release-is-0-9-0-with-no-intermediate-releases) and darkbench refuses a
-  development checkout (its R-3.6.14) (§Q 3).
+  development checkout (its R-3.6.14) (§Q 3); the workflow arm keeps darkbench's pin of v0.8.1 (§Q-a 8).
 - That the pilot split's unvetted graders are fine for this comparison, because both configurations face
   the same graders and only the difference is read (§Q 4).
 
@@ -121,18 +124,24 @@ builds no harness, and darkbench stays a separate product that privileges no har
 
 ### 3.1 What is compared
 
-Two configurations that differ only in orchestration *(convention)*:
+The released flow against the new one (§Q-a 8):
 
-| | Workflow | Runner |
-|---|---|---|
-| darkbench adapter | `discipline` (exists) | `discipline-run` (new) |
-| discipline | one pinned commit (§3.4) | the same commit |
-| how it starts | `claude -p --plugin-dir … /discipline:build-loop` | `discipline run build --foreground --json` in the working copy |
-| roles' prompts | `discipline prompt` | the same |
-| model | one model for every role, as in both defaults | the same |
+| | Workflow (0.8.1) | Runner (new) | Workflow at the same commit (only if needed) |
+|---|---|---|---|
+| darkbench adapter | `discipline` (exists, unchanged) | `discipline-run` (new) | `discipline` with the commit pin |
+| discipline | tag v0.8.1 (ec7b4e9), as darkbench pins it | one commit of `main` (§3.4) | the runner's commit |
+| how it starts | `claude -p --plugin-dir … /discipline:build-loop` | `discipline run build --foreground --json` in the working copy | as the first |
+| onboarding | 0.8.1's (JSON configs), darkbench's frozen onboarding | the same files (0.9.0 reads the JSON configs, configs-in-yaml) | the same |
+| model | one model for every role, as in both defaults | the same | the same |
 
-The review half compares `/discipline:review-loop` under `claude -p` with `discipline run review
---foreground --json --units <unit>` on the same unit and tree.
+The headline comparison is runner − workflow 0.8.1. When the pilot shows a difference, the third arm
+says where it comes from: runner − workflow at the same commit is the orchestration; workflow at the
+commit − workflow 0.8.1 is everything else that changed since 0.8.1 (prompts, configs, checks)
+*(convention)*. It is asked for with the full run, so its cost is known first.
+
+The review half compares 0.8.1's `/discipline:review-loop` under `claude -p` with `discipline run
+review --foreground --json --units <unit>` at the runner's commit, on the same unit and tree; the driver
+writes each arm the configuration files its version reads (0.8.1 reads only JSON) *(convention)*.
 
 ### 3.2 The build half, on darkbench
 
@@ -152,7 +161,7 @@ The review half compares `/discipline:review-loop` under `claude -p` with `disci
 
 ### 3.3 The review half, here
 
-- **Cases** (`discipline bench harvest`, in `bench/`, not the plugin: it is this repository's evidence,
+- **Cases** (`bench/bench.py harvest`, in `bench/`, not the plugin and so not a `discipline` command: it is this repository's evidence,
   not a feature for users, *(convention)*): each fixed finding in `.claude/review/history.jsonl` whose
   reviewed tree is still reachable (`refs/review/trees/`) becomes a case: the tree before the fix, the
   unit and lens, the file, line and kind of the finding. Refuted findings become known non-issues.
@@ -166,8 +175,9 @@ The review half compares `/discipline:review-loop` under `claude -p` with `disci
 
 ### 3.4 Pinning an unreleased commit
 
-darkbench pins a release tag and refuses a development checkout (its R-3.6.14, R-3.6.15). With no
-release before 0.9.0, both configurations pin one commit of `main` here: its full SHA in the
+darkbench pins a release tag and refuses a development checkout (its R-3.6.14, R-3.6.15). The workflow
+arm keeps its v0.8.1 pin. With no release before 0.9.0, the runner arm (and the third arm, if run) pins
+one commit of `main` here: its full SHA in the
 configuration, checked out in a clean worktree, `version()` reading `0.9.0-dev@<sha7>`. A commit is as
 immutable as a tag; what it loses is the release's changelog, which the benchmark doesn't need.
 (§Q 3 offers a local, unpushed tag instead.)
@@ -255,7 +265,7 @@ In this repository:
 | # | Step | Estimate |
 |---|---|---|
 | 1 | The runner headless in a container: the token reaches every agent node, no TTY, `HOME` outside the work; billing recorded as `subscription` on a login; `run build --foreground --json` ends with one result and exit code; a smoke on darkbench's `tasks/example/hello` with each loop | 2 h |
-| 2 | `bench/` and `discipline bench harvest` (here, not in the plugin): review cases from `history.jsonl` and `refs/review/trees/`, known non-issues, the stratified seeded sample | 3 h |
+| 2 | `bench/` and `bench/bench.py harvest` (here, not in the plugin; `bench/`'s tests in the gate, `bench/` in a review unit): review cases from `history.jsonl` and `refs/review/trees/`, known non-issues, the stratified seeded sample | 3 h |
 | 3 | The review-half driver: each case in a clean worktree at its tree, both loops, findings collected with cost and time | 3 h |
 | 4 | The matcher and the statistics: matching by file, line and kind; the paired bootstrap and the report of §3.6 for the review half | 2 h |
 | 5 | `bench/preregistration.toml`, its hash, and the report refusing data from a different one | 1 h |
@@ -267,7 +277,7 @@ In darkbench (its own proposal, built and committed there, §Q 2):
 
 | # | Step | Estimate |
 |---|---|---|
-| D1 | The `discipline-run` adapter, with the `discipline` adapter, both pinning a commit (§3.4) | 3 h |
+| D1 | The `discipline-run` adapter pinning a commit (§3.4); the `discipline` adapter keeps v0.8.1 and can also take a commit pin, for the third arm | 3 h |
 | D2 | The run image with Claude Code and Python 3.10+ (its A128) | 3 h |
 | D3 | `report --compare A B`: the paired differences with their intervals and widths beside the attempts' spread (§3.6), over the existing paired bootstrap | 2 h |
 | D4 | The pre-registration of this comparison, and the smoke runs | 1.5 h |
@@ -321,6 +331,9 @@ costs measured as API equivalents):
    recommended. Within the subscription; costs are API list-price equivalents (§3.5).
 7. **Deprecation:** the `build-loop` and `review-loop` skills start the runner and say the workflow is
    deprecated; the workflows stay callable by name until phase 8, as recommended.
+8. **What is compared** (after accepting): "comparing discipline 0.8.1 to our ongoing work is probably
+   the correct thing": the workflow arm is 0.8.1 as released, the runner arm the ongoing work (§3.1);
+   the third arm only when the pilot shows a difference.
 - Accepted by maintainer, 2026-12-31. Recommendations accepted.
 
 ## Built
