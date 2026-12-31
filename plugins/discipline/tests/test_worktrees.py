@@ -141,6 +141,29 @@ class RunWorktreeTest(Base):
         self.assertEqual(self.worktree_count(), 1)
         self.assertEqual((r.root / "src" / "run.py").read_text(), "r = 1\n", "the work is in the target")
 
+    def test_a_kept_reason_names_every_uncommitted_path_whole(self):
+        """Regression (dag-runner/14): the porcelain output was stripped as a whole, so a first line with
+        a status of ` M` lost the space and its path lost its first letter (`rc/a.py`)."""
+        r = self.repo
+        rid = "r1"
+        path = Path(worktrees.create(r.root, rid, "main")["path"])
+        (path / "src" / "a.py").write_text("a = 'changed, uncommitted'\n")
+        reason = worktrees.finish(r.root, rid, "main")["reason"]
+        self.assertEqual(reason, "its worktree has uncommitted changes: src/a.py")
+        (path / "src" / "a.py").write_text((r.root / "src" / "a.py").read_text())
+        (path / "src" / "my notes.py").write_text("n = 1\n")
+        (path / "zz.txt").write_text("z\n")
+        reason = worktrees.finish(r.root, rid, "main")["reason"]
+        self.assertEqual(reason, "its worktree has uncommitted changes: src/my notes.py, zz.txt",
+                         "untracked files, and a path with a space, unquoted and whole")
+
+    def test_uncommitted_paths_of_renames_and_staged_changes(self):
+        r = self.repo
+        path = Path(worktrees.create(r.root, "r1", "main")["path"])
+        subprocess.run(["git", "mv", "src/a.py", "src/renamed a.py"], cwd=path, check=True, env=clean_env())
+        self.assertEqual(worktrees.uncommitted(path), ["src/renamed a.py"], "a rename names its new path, once")
+        self.assertEqual(worktrees.uncommitted(r.root), [], "a clean worktree has nothing uncommitted")
+
     def test_a_run_id_that_leads_out_of_the_worktrees_folder_is_refused_and_deletes_nothing(self):
         """Review finding records#1: `finish`, `deliver` and `worktree_of` build paths from the run id, so
         they refuse one that isn't (`../../src` would make `finish` delete the repository's `src/`)."""

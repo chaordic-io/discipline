@@ -339,8 +339,48 @@ def problems(root: Path | str) -> tuple[list[str], list[str]]:
             s = settings(root)
         found = check(p, s)
         errs += found.problems
-        warns += found.warnings
+        warns += found.warnings + drift(name, p.value, s, p.source)
     return errs, warns
+
+
+def _at(value, path: tuple):
+    """The value at `path` (keys and list indexes) in `value`; `_MISSING` when there is none."""
+    for key in path:
+        if isinstance(key, int) and isinstance(value, list) and 0 <= key < len(value):
+            value = value[key]
+        elif isinstance(key, str) and isinstance(value, dict) and key in value:
+            value = value[key]
+        else:
+            return _MISSING
+    return value
+
+
+_MISSING = object()
+
+
+def drift(name: str, value, settings_value: dict, source: str = "") -> list[str]:
+    """A warning for each value the project's copy of `name` holds where the default is filled from the build
+    settings (`_fills`) and that differs from those settings now: `discipline run` reads the copy, so a later
+    change to the settings doesn't reach it (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md:
+    a warning, not a failure)."""
+    if not isinstance(value, dict):
+        return []
+    stage_list = value.get("stages") if isinstance(value.get("stages"), list) else []
+    out = []
+    for path, want in _fills(name, value, settings_value or {}):
+        have = _at(value, path)
+        if have == want and type(have) is type(want):
+            continue
+        stage = stage_list[path[1]] if isinstance(path[1], int) and path[1] < len(stage_list) else {}
+        kind = stage.get("kind") if isinstance(stage, dict) else "?"
+        key = ".".join(map(str, path[2:]))
+        setting = f"build.{key}"
+        shown = "missing" if have is _MISSING else _shown(have)
+        out.append(f"{source or (FOLDER / f'{name}.yaml').as_posix()}: the {kind} stage's {key} is {shown} but the "
+                   f"settings' {setting} is {_shown(want)}: `discipline run` reads this copy, not the settings "
+                   f"(`discipline pipelines diff --default {name}` shows the difference; edit the copy, or delete it "
+                   "and run `discipline pipelines init`)")
+    return out
 
 
 # ---- the defaults, filled from the settings --------------------------------------------------------------

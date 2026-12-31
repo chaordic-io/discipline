@@ -518,6 +518,25 @@ def _note(primary: Path, run: str, **fields) -> None:
         pass
 
 
+def uncommitted(path: Path | str) -> list[str]:
+    """The paths in the worktree at `path` with uncommitted changes (staged, unstaged or untracked), each
+    whole and unquoted, in `git status` order; a rename or copy names its new path. Read from `git status
+    --porcelain -z`, whose entries are `XY <path>` separated by NULs (a rename's origin path is the entry
+    after it), never stripped: a leading space is the status column."""
+    out = _git(path, "status", "--porcelain", "-z", check=False).stdout
+    entries, paths = out.split("\0"), []
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        paths.append(entry[3:])
+        if entry[0] in "RC":
+            i += 1  # the origin path of a rename or copy
+    return paths
+
+
 def finish(cwd: Path | str, run: str, target: str, reason: str = "") -> dict:
     """The end of a run: its claims released; its worktree and branch removed when its branch is
     delivered (in the target) and the worktree holds nothing uncommitted, else kept, with the reason
@@ -532,9 +551,9 @@ def finish(cwd: Path | str, run: str, target: str, reason: str = "") -> dict:
     if not why and tip and not (into and _is_ancestor(primary, tip, into)):
         why = f"not delivered: {branch} has commits {target} doesn't"
     if not why and path.exists():
-        dirty = _git(path, "status", "--porcelain", check=False).stdout.strip()
+        dirty = uncommitted(path)
         if dirty:
-            why = f"its worktree has uncommitted changes: {', '.join(l[3:] for l in dirty.splitlines()[:5])}"
+            why = f"its worktree has uncommitted changes: {', '.join(dirty[:5])}"
     out = {"run": run, "branch": branch, "path": str(path), "removed": False, "reason": why}
     if why:
         _note(primary, run, kept=why)

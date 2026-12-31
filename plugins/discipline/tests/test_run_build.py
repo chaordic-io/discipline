@@ -11,6 +11,7 @@ False`, the workflow's `review: false`), or change no reviewed unit."""
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -21,7 +22,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_tasks import TaskRepo  # noqa: E402
 from test_team import DISCIPLINE, clean_env  # noqa: E402
-from discipline import frontmatter, runners, runs, run_build, worktrees  # noqa: E402
+from discipline import frontmatter, pipelines, runners, runs, run_build, worktrees  # noqa: E402
 from discipline.prompt import prompt_hash  # noqa: E402
 
 BUILT = {"finished": True, "assumptions": [], "summary": "built it, with tests", "problems": []}
@@ -86,6 +87,11 @@ class RunRepo(TaskRepo):
         settings.update({"commits": {"by": by, "push": push, "granularity": "task"},
                          "runners": {"default": {"runner": "fake"}}, **project})
         self.write_config("project", settings)
+        # init wrote the pipeline files from the settings it saw (proposal dag-runner §3.7); write them again
+        # from these settings, as the pipelines' init would on a new repository, so the settings a test
+        # passes (build.concurrency) are the ones the pipeline runs with.
+        shutil.rmtree(self.root / ".discipline" / "pipelines", ignore_errors=True)
+        pipelines.init(self.root, show=lambda line: None)
         working = self.root / ".agents" / "WORKING.md"
         if working.is_file():  # `discipline check` compares the policy in words with the settings
             working.write_text(working.read_text())
@@ -508,9 +514,15 @@ class RunBuildTest(unittest.TestCase):
         # Meanwhile, on main, someone commits the same file differently: the run's commit can't be merged.
         real = run_build.call_deliver
 
+        moved = []
+
         def moved_then_deliver(x, node):
-            r.write("src/billing/numbers.py", "numbers = 2  # theirs\n")
-            r.commit("theirs")
+            # main moves once: the run's state is ignored (.discipline/runs/, proposal dag-runner §3.6), so
+            # a second identical commit would have nothing in it.
+            if not moved:
+                r.write("src/billing/numbers.py", "numbers = 2  # theirs\n")
+                r.commit("theirs")
+                moved.append(True)
             return real(x, node)
         with mock.patch.dict(run_build.CALLS, {"deliver": moved_then_deliver}):
             out = self.run_build(r, {"builder": builds("invoicing/01")}, review=False, maxTasks=1)

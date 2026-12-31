@@ -16,6 +16,10 @@ build/
 .claude/build/
 .claude/report.html
 
+# discipline: the runner's run state and run worktrees (the pipeline files in .discipline/pipelines/ are committed)
+.discipline/runs/
+.discipline/worktrees/
+
 # a maintainer's local notes tool, not part of the repository
 /docs/.allmend/
 /docs/AGENTS.md

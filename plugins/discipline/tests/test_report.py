@@ -4,9 +4,11 @@ no external reference; there is a section per signal, each saying what it is com
 it points at, with an empty state when there is no data; a golden test pins the rendering of a small
 fixture; and the command runs on a fresh repository (a real temporary one, E5)."""
 import json
+import os
 import re
 import sys
 import unittest
+from unittest import mock
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -15,7 +17,8 @@ sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_team import Repo  # noqa: E402
 from test_signals import gate, row, run, stamped  # noqa: E402
-from discipline import report, signals  # noqa: E402
+from test_team import clean_env  # noqa: E402
+from discipline import report, runs as dag_runs, signals  # noqa: E402
 
 DAY = signals.DAY_MS
 T0 = signals.parse_date("2026-11-02")  # a Monday: ISO week 2026-W45
@@ -476,6 +479,19 @@ class SelfContainedTest(unittest.TestCase):
         self.assertIn('class="little"', few)
         self.assertNotIn("share", few.split("</svg>", 1)[1].split("<h3>", 1)[0])  # no share drawn from one fix
 
+    def test_the_runs_section_is_drawn_only_when_runs_are_given(self):
+        data, pairs = fixture()
+        self.assertNotIn("sig-runs", report.render(data, pairs))
+        rows = [{"id": "r<1>", "scope": "build", "target": "", "created": None, "seconds": None, "cost": 0.004,
+                 "state": "running", "outcome": "running"}]
+        text = report.render(data, pairs, rows)
+        check_page(self, text)
+        found = sections(text)["runs"]
+        self.assertIn("<tr><td>r&lt;1&gt;</td><td>build</td><td>–</td><td>–</td><td>$0.00</td><td>running</td></tr>", found)
+        self.assertIn('<p class="from">Computed from: ', found)
+        self.assertIn('<p class="action">Points at: ', found)
+        self.assertIn('class="empty"', sections(report.render(data, pairs, []))["runs"])
+
     def test_the_same_data_renders_the_same_file(self):
         data, pairs = fixture()
         self.assertEqual(report.render(data, pairs), report.render(json.loads(json.dumps(data)), pairs))
@@ -605,9 +621,11 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(page.errors, [])
         found = sections(text)
         # gates and quality were added by docs/proposals/gate-speed.md §3.1, verified by §3.8, escaped by
-        # docs/proposals/harness-independence.md §3.12 (build step 4).
+        # docs/proposals/harness-independence.md §3.12 (build step 4), runs by docs/proposals/dag-runner.md §3.8
+        # ("`discipline report` shows the runs", build step 10).
         self.assertEqual(list(found), ["findings", "kinds", "assumptions", "tasks", "flakes", "rework", "flow",
-                                       "coverage", "cost", "gates", "quality", "verified", "escaped"])
+                                       "coverage", "cost", "gates", "quality", "verified", "escaped", "runs"])
+        self.assertIn('<p class="empty">No data: no run of <code>discipline run</code> in this checkout.</p>', found["runs"])
         self.assertIn('class="empty"', found["escaped"])
         self.assertIn('class="empty"', found["findings"])
         # The repository has a unit with lenses, never reviewed: the grid shows it.
@@ -639,6 +657,38 @@ class CommandTest(unittest.TestCase):
         out = r.run("report", "--out", "taken/r.html")
         self.assertEqual(out.returncode, 1)
         self.assertIn("can't write", out.stderr)
+
+    def test_runs_appear_in_the_report(self):
+        r = self.repo
+        made = 1_798_761_600.0  # 2027-01-01
+        with mock.patch.dict(os.environ, clean_env(), clear=True):
+            done = dag_runs.Run.create(r.root, made, scope={"pipeline": "build", "maxTasks": 2}, target="main", pid=2 ** 22 + 1)
+            done.append({"event": "added", "at": made, "nodes": [{"id": "build:t/01", "kind": "agent", "inputs": {"role": "builder"},
+                                                                  "resources": ["**"], "parents": []}], "edges": []})
+            done.append({"event": "started", "at": made, "node": "build:t/01", "snapshot": ""})
+            done.append({"event": "finished", "at": made + 300, "node": "build:t/01", "state": "done", "result": {},
+                         "duration": 300, "cost": 1.5})
+            done.append({"event": "run-stopped", "at": made + 750, "reason": "nothing left to build", "done": True})
+            stopped = dag_runs.Run.create(r.root, made + 86400, scope={"pipeline": "review", "units": ["core"]},
+                                          target="main", pid=2 ** 22 + 2)
+            stopped.append({"event": "run-stopped", "at": made + 86400 + 60, "reason": "the step budget (2) is spent",
+                            "done": False})
+        out = r.run("report")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        text = (r.root / ".claude" / "report.html").read_text(encoding="utf-8")
+        check_page(self, text)
+        found = sections(text)["runs"]
+        self.assertIn(f"<tr><td>{done.id}</td><td>build, maxTasks 2 → main</td><td>2027-01-01</td><td>12 min</td>"
+                      "<td>$1.50</td><td>ended: nothing left to build</td></tr>", found)
+        self.assertIn(f"<tr><td>{stopped.id}</td><td>review, units core → main</td><td>2027-01-02</td><td>60 s</td>"
+                      "<td>–</td><td>stopped: the step budget (2) is spent</td></tr>", found)
+        self.assertLess(found.index(done.id), found.index(stopped.id), "oldest first")
+        self.assertIn('href="#sig-runs"', text)
+        later = r.run("report", "--since", "2027-01-02", "--out", "later.html")
+        self.assertEqual(later.returncode, 0, later.stderr)
+        found = sections((r.root / "later.html").read_text(encoding="utf-8"))["runs"]
+        self.assertIn(stopped.id, found)
+        self.assertNotIn(done.id, found, "--since leaves out the runs made before it")
 
     def test_listed_in_the_help(self):
         out = self.repo.run("--help")

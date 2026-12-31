@@ -133,7 +133,8 @@ naming the file and the line, never a value read some other way.
   `ADAPT` and `<PROJECT>` markers stay, so init lists the files to adapt and `discipline check` warns
   that the profile is still the template. A config already there under either name is kept: init never
   adds the YAML file beside an older JSON one (that would be two sources of truth), and leaves the JSON
-  one as it is, neither stamped nor converted, saying "`discipline config migrate` converts it".
+  one as it is, neither stamped nor converted, saying "`discipline config migrate` converts it". It also
+  writes the pipeline files, `.discipline/pipelines/build.yaml` and `review.yaml` (§6.9 "Pipeline files").
 - **`discipline config migrate [--dry-run]`** (docs/proposals/configs-in-yaml.md §3.5, Q4 (a)): for
   each config that has only its JSON file, it checks the JSON against the schema, writes `<name>.yaml`
   (`yamlconf.dumps`) and checks that it loads, schema included, to the JSON's value without its
@@ -1277,6 +1278,10 @@ makes it whole. Built so far:
   "Roles to runners"). A key the pipeline doesn't read is a warning, and one starting with `_` a comment.
   (Requiring every non-optional stage, the stage-to-role pairs, and `proposals: accepted` as how a file
   could build an unaccepted proposal: assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md.)
+  `discipline check` also warns (never fails) for each value of a project copy that the default fills
+  from the build settings (below) and that differs from those settings now, naming `discipline pipelines
+  diff --default <name>`: a run reads the copy, so a later change to `build.maxTasks`, `build.batch` or
+  `build.concurrency` doesn't reach it (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md).
 - **`discipline pipelines show [build|review]`** prints each pipeline in effect (both without a name),
   where it came from and its hash, then the file and any broken rule; exit 1 when a rule is broken.
 - **`discipline pipelines init`** writes the defaults into `.discipline/pipelines/`, comments kept,
@@ -1289,6 +1294,15 @@ makes it whole. Built so far:
   against the current default filled from the project settings, so a copy `init` wrote shows no
   difference until someone tunes it (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md);
   with no copy it says the default is in effect. Exit 0.
+- **`discipline init`** (task dag-runner/11; the proposal's §3.6, §3.7) does what `discipline pipelines
+  init` does, after copying the templates, so a new repository's files are filled from the template
+  `project.yaml` it just copied (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md): each
+  pipeline file written, one that exists kept and named with the `pipelines diff --default` command that
+  shows how it differs, nothing written in a dry run. The pipeline files are committed. It adds
+  `.discipline/runs/` and `.discipline/worktrees/` to `.gitignore` under a heading of their own, after
+  the review loop's block, adding only the lines that are missing and keeping every line already there.
+  In a repository set up earlier, `/discipline:upgrade` runs `discipline init` (or `discipline pipelines
+  init` and adds the two lines); the gate cache's move needs nothing.
 
 #### Run worktrees, claims and delivery (task dag-runner/06, `worktrees.py`)
 
@@ -1497,8 +1511,9 @@ the `discipline run review` command is task 09's).
 
 #### The run commands (task dag-runner/09, `run.py`, `cli.py`)
 
-`discipline run build|review|stop|resume|deliver|doctor`, for people and for any harness that runs shell
-commands (the proposal's §3.1). `run status` is task 10's and is not named anywhere until it works.
+`discipline run build|review|status|stop|resume|deliver|doctor`, for people and for any harness that runs
+shell commands (the proposal's §3.1). `run status` is described under "Run status and the ETA" below; a
+start's output doesn't name it yet (task 12 or a later change).
 - **Starting:** `run build [--max N]` and `run review [--units U ...] [--lenses L ...] [--max-units N]`,
   both with `[--budget steps=N,minutes=M,usd=X] [--target BRANCH] [--stop-at PCT] [--stop-at-5h PCT]
   [--foreground [--json]]`. The target defaults to the branch checked out where the command runs (a
@@ -1554,6 +1569,59 @@ commands (the proposal's §3.1). `run status` is task 10's and is not named anyw
   checks: assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md.)
 - **Never pushes** unless `commits.push` is `agent`, and never forces (the build pipeline's `push` stage
   and `run deliver`).
+
+#### Run status and the ETA (task dag-runner/10, `runstatus.py`, `eta.py`, `report.py`)
+
+What a person sees of runs (the proposal's §3.8). `run status` only reads: the runs' folders, the runs log
+and, for a stall, the process table.
+- **`discipline run status`** lists every run of the repository that is running or stopped, and those that
+  finished in the last day, newest first: its id, state, scope and target, progress (nodes done of those
+  known), elapsed time, cost so far, the ETA while it runs, its stalls, a delivery that waits or stopped,
+  and why it stopped. A run is `finished` when its last event is `run-stopped` with `done`, `stopped` when
+  that event is resumable or when its process is gone without one (a crash: "resume it with `discipline
+  run resume <run>`"), `running` while its process is alive (§6.9 "The run commands").
+- **`discipline run status RUN`**: its nodes as done, running, waiting (ready or not), failed, blocked
+  (with the node it waits on) or stopped (a running node of a run that stopped), each with its duration
+  or, running, when it started and its last activity (its start or last heartbeat); elapsed time; cost
+  and tokens so far (the `finished` events'); the ETA; stalls; a waiting delivery's reason and "deliver
+  with `discipline run deliver <run>`" (left out once the target has the run's branch, delivered by hand),
+  or a delivery that stopped with what it names; a stopped run's reason, what a person does next and a
+  kept worktree's reason.
+- **Stalls:** a running node past its idle limit since its last event, when the run's processes gained
+  no CPU time over one second (two samples of the process table, taken only when a node is past its
+  limit): the idle rule of §6.9 "Runners", read from outside the run. CPU time anywhere in the run's
+  process tree counts for every node of it (assumed 2026-12-31, not confirmed;
+  docs/assumptions/dag-runner.md).
+- **`--watch`** redraws when an events file changes (polled twice a second, standard library only); one
+  run's watch ends after the draw that shows it no longer running, the list's on Ctrl-C. **`--json`**
+  prints one object (one per draw with `--watch`) with `shape: 1`: a run's `id, pipeline, scope, state,
+  pid, target, branch, worktree, created, elapsed, progress {done, known}, counts, cost, tokens, eta,
+  nodes, stalls, delivery, stopped`; the list `{shape, runs}`, each run with `id, pipeline, scope, state,
+  target, created, elapsed, progress, cost, tokens, eta, stalls, delivery, stopped`. A change that drops or
+  renames a key raises `shape`.
+- **The ETA** (`eta.py`): a range from the median to the 90th percentile (nearest rank) of how long the
+  rest of a running run takes. Agent nodes are estimated from the `kind: step` lines of the runs log (the
+  primary worktree's, and the lines the run's worktree's adds), grouped by role, runner (from the `kind:
+  run` line's runner mapping; `claude-code` for lines without one) and size (`lines` or `files` in the
+  step's inputs, in buckets; the pipelines record neither yet, so steps are unsized for now); a group with
+  fewer than 5 durations falls back to role and runner, then the role. Other nodes come from the
+  `finished` events of the other runs, by kind and the stem of the node id (`plan`, `commit`, ...). The
+  nodes that haven't finished are scheduled as the executor schedules them (in the order added, each
+  kind's concurrency, never two with overlapping resources), a running node with what is left of its
+  estimate; the concurrency is the most nodes of a kind seen running at once, at least the run's
+  `concurrency` option (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md). Nodes not
+  added yet are weighted by how often they appeared before: a repair per builder, delta reviews per fixer
+  (at most their bounds), and once per run a fixer after reviewers and a batch repair after builders. It
+  is labelled a lower bound before the run's first batch closes (a build run: no commit finished; a review
+  run: its reviewers not yet in the graph) and while a node has no history at all (counted as no time),
+  and names the kinds whose history is thin (fewer than 5 earlier durations). The graph grows one step at
+  a time, so the ETA covers the work the graph knows plus the expected growth, not rounds the plan hasn't
+  made yet (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md).
+- **`discipline report`** ends with a section of the runs (`sig-runs`, "Runs of the DAG runner"), oldest
+  first: each run's id, scope and target, the day it was made, its duration (so far, for a running one),
+  cost and outcome (running, ended or stopped with the reason, and a delivery that didn't deliver), from
+  the runs' folders of the checkout it runs in; `--since` leaves out the runs made before that day. No
+  runs: its empty state.
 
 ## 7. Phases
 

@@ -31,8 +31,8 @@ through its runner (`runners.py`), a command node runs the CLI's own command.
   reset to the snapshot it started from. The run's claims are taken again by the new process.
 - **Budgets:** a number of steps, minutes or dollars; past one, the program is told (`Stopped`) and only
   its final steps (`Step.final`, the record) still run.
-- **The commands** (`main`: `discipline run build|review|stop|resume|deliver|doctor`, docs/SPEC.md §6.9 "The
-  run commands"): a start checked before anything is made, detached into a session of its own unless
+- **The commands** (`main`: `discipline run build|review|status|stop|resume|deliver|doctor`, docs/SPEC.md §6.9
+  "The run commands"; `status` is `runstatus.py`'s): a start checked before anything is made, detached into a session of its own unless
   `--foreground`; a stop that ends the run's agents and leaves it resumable, with its `kind: run` line.
 """
 from __future__ import annotations
@@ -997,7 +997,7 @@ def _budget(text: str) -> dict:
 def parser() -> argparse.ArgumentParser:
     p = _Parser(prog="discipline run", description="Run the build and review loops as a graph in the CLI "
                 "(docs/SPEC.md §6.9): each run in its own worktree and branch, detached unless --foreground.")
-    sub = p.add_subparsers(dest="cmd", required=True, metavar="build|review|stop|resume|deliver|doctor",
+    sub = p.add_subparsers(dest="cmd", required=True, metavar="build|review|status|stop|resume|deliver|doctor",
                            parser_class=_Parser)
 
     def starting(sp):
@@ -1024,6 +1024,8 @@ def parser() -> argparse.ArgumentParser:
     rs.add_argument("run")
     rs.add_argument("--foreground", action="store_true")
     rs.add_argument("--json", action="store_true")
+    from . import runstatus  # noqa: PLC0415  (runstatus imports this module)
+    runstatus.add_parser(sub)
     d = sub.add_parser("deliver", help="retry a run's delivery that waited")
     d.add_argument("run")
     dr = sub.add_parser("doctor", help="probe each mapped runner headless in a throwaway worktree")
@@ -1061,6 +1063,9 @@ def main(argv: list[str] | None = None, cwd: Path | str | None = None) -> int:
         return cmd_start(a, args, here, primary)
     if a.cmd == "doctor":
         return cmd_doctor(a, primary)
+    if a.cmd == "status":
+        from . import runstatus  # noqa: PLC0415  (runstatus imports this module)
+        return runstatus.cmd_status(a, primary)
     try:
         run = runs.Run.open(primary, a.run)
     except runs.RunError as e:

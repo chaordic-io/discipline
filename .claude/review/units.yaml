@@ -137,6 +137,10 @@ units:
       - plugins/discipline/src/discipline/run_review.py
       - plugins/discipline/tests/test_run_review.py
       - plugins/discipline/tests/test_run_cli.py
+      - plugins/discipline/src/discipline/eta.py
+      - plugins/discipline/src/discipline/runstatus.py
+      - plugins/discipline/tests/test_eta.py
+      - plugins/discipline/tests/test_runstatus.py
     lenses:
       - security
       - behaviour
@@ -175,6 +179,7 @@ units:
       - plugins/discipline/src/discipline/plugin.py
       - plugins/discipline/bin/**
       - plugins/discipline/tests/test_plugin.py
+      - plugins/discipline/tests/test_init.py
     lenses:
       - security
       - behaviour

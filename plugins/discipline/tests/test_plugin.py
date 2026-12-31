@@ -143,7 +143,8 @@ class InitTest(unittest.TestCase):
         init.install(self.repo)  # idempotent
         text = (self.repo / ".gitignore").read_text()
         self.assertTrue(text.startswith("node_modules/\n.claude/review/run.json\n"))
-        for line in init.GITIGNORE:
+        # The runner's lines too, under their own heading (docs/proposals/dag-runner.md §3.6, §3.7).
+        for line in init.GITIGNORE + init.GITIGNORE_RUNS:
             self.assertEqual(text.count(line), 1, line)
         r = subprocess.run(["git", "check-ignore", ".claude/review/snapshot.index", ".claude/review/ledger.json"],
                            cwd=self.repo, capture_output=True, text=True, env=clean_env())
@@ -156,10 +157,12 @@ class InitTest(unittest.TestCase):
         added = [".claude/review/gate.jsonl", ".claude/report.html"]
         old = [line for line in init.GITIGNORE if line not in added]
         (self.repo / ".gitignore").write_text("node_modules/\n\n" + "\n".join(old) + "\n")
-        self.assertEqual(init.install(self.repo)["gitignore"], added)
+        # The runner's two lines follow under their own heading (docs/proposals/dag-runner.md §3.6, §3.7).
+        self.assertEqual(init.install(self.repo)["gitignore"], added + init.GITIGNORE_RUNS[1:])
         text = (self.repo / ".gitignore").read_text()
         self.assertEqual(text.count(init.GITIGNORE[0]), 1)
-        self.assertTrue(text.endswith("\n.claude/review/gate.jsonl\n.claude/report.html\n"))
+        self.assertTrue(text.endswith("\n.claude/review/gate.jsonl\n.claude/report.html\n\n"
+                                      + "\n".join(init.GITIGNORE_RUNS) + "\n"))
 
     def test_the_report_written_by_default_is_ignored_by_git(self) -> None:
         init.install(self.repo)

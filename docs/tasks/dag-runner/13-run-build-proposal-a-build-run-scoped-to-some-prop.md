@@ -3,7 +3,7 @@ title: 'run build --proposal: a build run scoped to some proposals'
 proposal: docs/proposals/dag-runner.md
 status: ready                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/build.py, plugins/discipline/tests/test_build.py, plugins/discipline/src/discipline/run_build.py, plugins/discipline/tests/test_run_build.py, plugins/discipline/src/discipline/run.py, plugins/discipline/tests/test_run_cli.py] # the paths this task changes; nobody else edits them meanwhile
-depends-on: [dag-runner/07, dag-runner/09, dag-runner/10] # task ids (<proposal>/<NN>) that must be done first
+depends-on: [dag-runner/07, dag-runner/09, dag-runner/10, dag-runner/11] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [6.9]                  # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_run_cli.py, plugins/discipline/tests/test_build.py] # the tests or spec rules that show it works

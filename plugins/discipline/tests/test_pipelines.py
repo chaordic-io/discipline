@@ -358,6 +358,40 @@ class FilesTest(unittest.TestCase):
         self.assertIn("\n-    maxDelta: 2\n+    maxDelta: 1\n", d)
         self.assertEqual(d.count("\n-"), 1)
 
+    def test_check_warns_when_a_copy_no_longer_follows_the_build_settings(self):
+        """cli#1 (assumed 2026-12-31, docs/assumptions/dag-runner.md): a copy written from the settings, then
+        the settings changed: a warning per value that no longer agrees, naming `pipelines diff --default`."""
+        self.repo.write(".claude/review/project.yaml", SETTINGS)
+        P.init(self.repo.root, show=lambda _: None)
+        self.assertEqual(P.problems(self.repo.root), ([], []))
+        self.repo.write(".claude/review/project.yaml", SETTINGS.replace("concurrency: 2", "concurrency: 4")
+                        .replace("tasks: 3", "tasks: 5"))
+        errs, warns = P.problems(self.repo.root)
+        self.assertEqual(errs, [])
+        self.assertEqual(len(warns), 4, warns)  # concurrency in build, verify and repair; plan's batch.tasks
+        self.assertTrue(all(w.startswith(".discipline/pipelines/build.yaml: ") for w in warns), warns)
+        self.assertTrue(all("`discipline pipelines diff --default build`" in w for w in warns), warns)
+        self.assertIn("the plan stage's batch.tasks is 3 but the settings' build.batch.tasks is 5", "\n".join(warns))
+        self.assertIn("the build stage's concurrency is 2 but the settings' build.concurrency is 4", "\n".join(warns))
+        # No settings for a value: nothing to follow, no warning.
+        self.repo.write(".claude/review/project.yaml", "build: {}\n")
+        self.assertEqual(P.problems(self.repo.root), ([], []))
+
+    def test_drift_on_tricky_copies(self):
+        s = yamlconf.loads(SETTINGS)
+        self.assertEqual(P.drift("review", P.default_value("review"), s), [])
+        self.assertEqual(P.drift("build", "not a mapping", s), [])
+        self.assertEqual(P.drift("build", {"version": 1, "stages": "x"}, s), [])
+        value = P.default_value("build", s)
+        self.assertEqual(P.drift("build", value, s), [])
+        plan = next(st for st in value["stages"] if st["kind"] == "plan")
+        del plan["maxTasks"]
+        plan["batch"]["tasks"] = True  # not the number 3, though True == 1 in Python
+        warns = P.drift("build", value, s, "x.yaml")
+        self.assertEqual(len(warns), 2, warns)
+        self.assertIn("x.yaml: the plan stage's maxTasks is missing but the settings' build.maxTasks is 20", warns[0])
+        self.assertIn("batch.tasks is true", warns[1])
+
     def test_check_reports_a_copy_that_breaks_a_rule(self):
         text = P.default_file("build").read_text(encoding="utf-8").replace("proposals: accepted", "proposals: all", 1)
         self.repo.write(".discipline/pipelines/build.yaml", text)

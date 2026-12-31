@@ -1,13 +1,20 @@
 ---
 title: 'init and upgrade: the pipeline files and the .gitignore lines for .discipline/runs/ and .discipline/worktrees/, the upgrade skill''s step; this repository''s own pipeline files'
 proposal: docs/proposals/dag-runner.md
-status: ready                # draft | ready | building | built | blocked | dropped
-owns: [plugins/discipline/src/discipline/init.py, plugins/discipline/tests/test_init.py, plugins/discipline/tests/test_plugin.py, plugins/discipline/skills/bootstrap/, plugins/discipline/skills/upgrade/, .gitignore, .discipline/pipelines/] # the paths this task changes; nobody else edits them meanwhile
+status: built                # draft | ready | building | built | blocked | dropped
+owns: [plugins/discipline/src/discipline/init.py, plugins/discipline/tests/test_init.py, plugins/discipline/tests/test_plugin.py, plugins/discipline/skills/bootstrap/, plugins/discipline/skills/upgrade/, .gitignore, .discipline/pipelines/, plugins/discipline/tests/test_runs.py, plugins/discipline/tests/test_run_build.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [dag-runner/05, dag-runner/06] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [5, 6.8]               # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_init.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-31T08:11:08.243Z'
+base: 28b2d2b02e614113b6db1e81040e7e00d3399167
+built: '2026-12-31T08:36:03.838Z'
+built-tree: 2f46dbe6329e751748858b231f6cb33981188680
+units: [cli, method, records]
+blocked-by:
+widened: [plugins/discipline/tests/test_runs.py, plugins/discipline/tests/test_run_build.py] # the paths the build loop added to `owns` (`discipline build widen`): once per task
 ---
 
 ## Brief
@@ -52,3 +59,5 @@ Done: the tests below pass and the fast gate is green.
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- Paths widened by the build loop: plugins/discipline/tests/test_runs.py, plugins/discipline/tests/test_run_build.py (plugins/discipline/tests/test_runs.py: test_a_linked_worktree_writes_to_the_primary_worktree should assert that `linked/.discipline/runs` is absent, not `linked/.discipline`: init now commits the pipeline files in .discipline/pipelines/ (docs/SPEC.md §6.9, proposal §3.7).; plugins/discipline/tests/test_run_build.py: RunRepo changes the settings after init, so it should rewrite the pipeline files from those settings (delete .discipline/pipelines/ and run pipelines.init, or remove them so the defaults filled from the settings apply). Otherwise the parallel test's build.concurrency 2 is ignored. The delivery-conflict test's mocked deliver should move main only on its first call: now that .discipline/runs/ is ignored, the second commit has nothing in it.); listed as docs/assumptions/dag-runner.md#a84; dag-runner/13 ordered after it.

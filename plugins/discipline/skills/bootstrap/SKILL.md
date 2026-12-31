@@ -36,7 +36,10 @@ when they run, designing review units, the gate, the usage guard) and
    and listed as "kept"; deal with each as batch 0 decided, never by merging on your own. A merge the
    user chose is shown as a diff before it is written. It also enables the plugin for the repository
    in `.claude/settings.json` (adding keys, never changing existing ones), so everyone who opens it
-   gets the same reviewers and workflow.
+   gets the same reviewers and workflow, writes the pipeline files `.discipline/pipelines/build.yaml`
+   and `review.yaml` (what the CLI's runner executes, filled from `.claude/review/project.yaml`; an
+   existing one is kept; they are committed), and adds the `.gitignore` lines that keep the review
+   loop's scratch files and the runner's `.discipline/runs/` and `.discipline/worktrees/` out of git.
 4. **Ask the product questions** (batch 1 below). If code exists, look at it first and propose the
    answers it implies, for the user to confirm or correct.
 5. **Choose the reviewers:** write the answers into `.agents/profile.yaml` and run
@@ -70,7 +73,10 @@ when they run, designing review units, the gate, the usage guard) and
    (a person approves every commit of a task that changes them) and let the user choose.
 11. **The workflow's settings:** fill `.claude/review/project.yaml`: the gate, the affected gate (batch
     2, or empty), the fixer's gate, how to find affected tests, files to check by diff. The stack
-    examples show a complete one.
+    examples show a complete one. The pipeline copies `discipline init` wrote keep the `build` values
+    they were written with: when this step changes `build.maxTasks`, `build.batch` or
+    `build.concurrency`, delete the untouched `.discipline/pipelines/build.yaml` and run `discipline
+    pipelines init` again (`discipline check` warns while a copy and the settings differ).
 12. **The gate:** create the gate command for the stack ("The gate" in `reference/setup.md`), or on an
     existing project add to the gate it has (batch 0), and make it run `discipline check`, pinned to the
     plugin's version so local runs and CI agree:

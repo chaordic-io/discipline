@@ -20,6 +20,16 @@ disable-model-invocation: true
    to the plugin's checklists, the builder's brief and the skills, and the new version's text is the
    base they add to. Where a migration note changes a lens, the builder's brief or a skill that has an
    overlay (`discipline overlays` lists them), tell the user, so they can check it still fits.
+   **The runner's files** (the release that adds the CLI's DAG runner): `discipline init` above writes
+   them; without it, run `discipline pipelines init`, which writes `.discipline/pipelines/build.yaml`
+   and `review.yaml` from the project's settings and keeps a file that exists (`discipline pipelines
+   diff --default` shows how a kept one differs), and add `.discipline/runs/` and
+   `.discipline/worktrees/` to `.gitignore`. The pipeline files are committed; the two folders never
+   are. The gate cache's move to git's common directory needs nothing: the old
+   `.claude/review/gate.jsonl` is read while the new `discipline/gate.jsonl` in git's common directory
+   (`git rev-parse --git-common-dir`) is missing, unless git tracks it (a committed cache is never read,
+   so the first gate runs in full), and once the new one exists the old one may be deleted (it only saves
+   time). A tracked old file is removed with `git rm .claude/review/gate.jsonl`, and the removal committed.
 4. **Apply the migration notes** in order, one release at a time. Show the user any note that needs a
    decision (a new lens, a new profile question) as one batch, with a recommendation each.
    **Configs in YAML** (0.9.0, where its migration note asks for it): while `.agents/profile.json`,

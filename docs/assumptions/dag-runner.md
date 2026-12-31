@@ -466,4 +466,76 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] 10 depends on 13
   - [ ] Other:
 
+- [ ] **A75. How does `run status` tell a stall from a quiet node, given that the run's process records no heartbeats or CPU samples?** — built (task dag-runner/10 · plugins/discipline/src/discipline/runstatus.py `stalls`; docs/SPEC.md §6.9 "Run status and the ETA" (Stalls))
+  The idle rule from task 02 needs output and CPU time, which only the run's own process sees. CPU anywhere in the run's tree counts for every node in it.
+  - [x] A node past its idle limit since its last event, where the run's whole process tree gained no CPU over two process-table samples one second apart (taken only when some node is past its limit) _(recommended, built)_
+  - [ ] Have the executor write heartbeats and CPU samples into the events (changes task 07's executor)
+  - [ ] Use event times only (a long gate would look stalled)
+  - [ ] Other:
+
+- [ ] **A76. Which concurrency does the ETA schedule at?** — built (task dag-runner/10 · plugins/discipline/src/discipline/runstatus.py `concurrency`)
+  run.json does not record the pipeline's concurrency.
+  - [x] The most nodes of each kind seen running at once in the events, at least 1, and at least the run's `concurrency` option for agents _(recommended, built)_
+  - [ ] Load the run's pipeline file from its worktree, which may be gone
+  - [ ] Other:
+
+- [ ] **A77. What does the ETA cover, when the build program adds nodes one step at a time and the graph never holds future rounds?** — built (task dag-runner/10 · plugins/discipline/src/discipline/eta.py `estimate`, runstatus.py `early`; docs/SPEC.md §6.9)
+  The proposal's §3.8 assumes the remaining graph is known. In practice it holds little more than the running step.
+  - [x] The unfinished nodes the graph knows, plus expected growth weighted by past frequency; labelled a lower bound before the first batch closes (build: no commit finished; review: reviewers not yet in the graph) and while a node has no history _(recommended, built)_
+  - [ ] Also estimate the remaining rounds from `build plan` (tasks ready, the task limit)
+  - [ ] Other:
+
+- [ ] **A78. Where do the ETA's size buckets (a task's changed lines, a unit's files) come from?** — built (task dag-runner/10 · plugins/discipline/src/discipline/eta.py `size_of`)
+  Step lines and node refs today carry a task id or a unit name, not a size.
+  - [x] `lines` or `files` in a step's or node's inputs/refs, put into buckets; none of the pipelines record them yet, so for now steps are unsized and grouped by role and runner _(recommended, built)_
+  - [ ] Compute a historical task's changed lines from git and its task file at status time
+  - [ ] Other:
+
+- [ ] **A79. Which node states does the one-run view show?** — built (task dag-runner/10 · plugins/discipline/src/discipline/runstatus.py NODE_STATES)
+  The graph has a `failed` state, and hiding it would mislead a person.
+  - [x] done, running, waiting (ready or not), failed, blocked, stopped: `failed` kept as its own state _(recommended, built)_
+  - [ ] Only the five the brief names, with failed folded into blocked or done
+  - [ ] Other:
+
+- [ ] **A80. Where does the runs section go in `discipline report`, and where does its data come from?** — built (task dag-runner/10 · plugins/discipline/src/discipline/report.py `runs_section`, `main`)
+  The run folders are git-ignored and local, but they are the only record that shows running and stopped runs.
+  - [x] A last section after the signals, read from the checkout's `.discipline/runs/` folders; `--since` filters by the day a run was made _(recommended, built)_
+  - [ ] Read the `kind: run` lines with `dagRun` from the runs log (committed, but missing runs that are still running or stopped)
+  - [ ] Other:
+
+- [ ] **A81. Should init write the pipeline files after copying the templates, so a new repository's pipelines are filled from the template project.yaml it just copied?** — built (task dag-runner/11 · plugins/discipline/src/discipline/init.py install/write_pipelines; docs/SPEC.md §6.9 "Pipeline files" (marked assumed))
+  If the settings are changed later in bootstrap, the pipeline files don't follow; `discipline pipelines diff --default` shows the difference.
+  - [x] After the templates: settings read from the project.yaml that is there once copying is done (built) _(recommended, built)_
+  - [ ] Before the templates: the plugin's plain defaults
+  - [ ] Only when a project.yaml already existed before init
+  - [ ] Other:
+
+- [ ] **A82. How should init report a pipeline file that already exists?** — built (task dag-runner/11 · plugins/discipline/src/discipline/init.py main)
+  Only the wording and the result keys; can be changed later.
+  - [x] Its own line: "kept (exists; `discipline pipelines diff --default <name>` shows how it differs)", in a separate `pipelines-kept` result key (built) _(recommended, built)_
+  - [ ] Add it to the general `kept` list with "merge by hand"
+  - [ ] Other:
+
+- [ ] **A83. Is init's own copy of what `pipelines.init` does acceptable?** — built (task dag-runner/11 · plugins/discipline/src/discipline/init.py write_pipelines)
+  About 15 lines repeated; pipelines.py belongs to task 05's paths.
+  - [x] A `write_pipelines` in init.py that uses `pipelines.project_file`, `default_text` and `settings`, so it can do a dry run and return what it wrote (built) _(recommended, built)_
+  - [ ] Change `pipelines.init` to take dry_run and return lists (pipelines.py is not in this task's paths)
+  - [ ] Other:
+
+- [ ] **A84. Task dag-runner/11 could not be finished inside its paths: the build loop widened them by plugins/discipline/tests/test_runs.py, plugins/discipline/tests/test_run_build.py. Does the widening stand?** — built (task dag-runner/11 · plugins/discipline/tests/test_runs.py, plugins/discipline/tests/test_run_build.py)
+  Why: plugins/discipline/tests/test_runs.py: test_a_linked_worktree_writes_to_the_primary_worktree should assert that `linked/.discipline/runs` is absent, not `linked/.discipline`: init now commits the pipeline files in .discipline/pipelines/ (docs/SPEC.md §6.9, proposal §3.7).; plugins/discipline/tests/test_run_build.py: RunRepo changes the settings after init, so it should rewrite the pipeline files from those settings (delete .discipline/pipelines/ and run pipelines.init, or remove them so the defaults filled from the settings apply). Otherwise the parallel test's build.concurrency 2 is ignored. The delivery-conflict test's mocked deliver should move main only on its first call: now that .discipline/runs/ is ignored, the second commit has nothing in it. Ordered after it: dag-runner/13 (their `depends-on`).
+  - [x] Confirmed: the task needed these paths, and the widening stands _(recommended, built)_
+  - [ ] It should have been a task of its own
+  - [ ] Other:
+
+- [ ] **A85. init now freezes the template's build settings into pipeline copies, so later edits to project.yaml's build block no longer reach `discipline run`** — built (plugins/discipline/src/discipline/init.py:342)
+  Review (behaviour): Before this change, a new repository had no `.discipline/pipelines/` copies. `run.load_pipeline` (run.py:528) then filled the default from the live settings on every start, so `build.maxTasks`, `build.batch` and `build.concurrency` in `.claude/review/project.yaml` always applied. Now `discipline init` writes the copies straight away, using the template's values (concurrency 1, maxTasks 8, batch.tasks 1). Two things change those settings afterwards: the bootstrap's later steps (batch 3 row 3 and step 11 fill project.yaml), and retro, which the template's own comment (project.yaml lines 59-60) says proposes a larger batch. After either, `pipelines.load` finds the project's copy and uses its frozen numbers, so the edit is silently ignored by the runner. `discipline check` reports nothing, because `rules()` does not compare the copy's values with the settings. `discipline pipelines diff --default` then shows a difference nobody tuned. Neither the spec (§6.9 'Pipeline files') nor the proposal's §3.7 nor any assumption a81-a84 says whether a generated copy should follow later settings changes. a81 only settles the order within init.
+  - [x] Add a `discipline check` warning (not a failure) when a project pipeline copy's settings-filled values differ from project.yaml's build settings, naming `discipline pipelines diff --default <name>`. Also add one line to bootstrap step 11 saying to re-run the pipelines step after changing build settings. Both can be loosened or removed later. _(recommended, built)_
+  - [ ] Current behaviour: the copies keep the values they were generated with, and later settings edits are ignored by `discipline run` without any warning
+  - [ ] `discipline check` warns when a pipeline copy's settings-filled values (plan maxTasks/batch, build/verify/repair concurrency) differ from project.yaml's build block, and names `discipline pipelines diff --default`
+  - [ ] Bootstrap (after step 11) and the retro skill say to regenerate the copies (delete them and run `discipline pipelines init`) when the build settings change
+  - [ ] init writes no copies, and the runner keeps filling the defaults live until someone runs `discipline pipelines init` to tune them (this goes against the proposal's 'discipline init runs it')
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/src/discipline/init.py", "lens": "behaviour", "title": "init now freezes the template's build settings into pipeline copies, so later edits to project.yaml's build block no longer reach `discipline run`", "unit": "cli"} -->
+
 ## Settled

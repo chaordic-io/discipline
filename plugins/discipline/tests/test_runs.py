@@ -86,7 +86,9 @@ class StateTest(RunRepoTest):
             self.assertEqual(runs.primary_worktree(linked).resolve(), self.repo.root.resolve())
             run = runs.Run.create(linked, NOW, branch="other")
             self.assertEqual(run.folder.resolve(), (self.repo.root / ".discipline" / "runs" / run.id).resolve())
-            self.assertFalse((linked / ".discipline").exists())
+            # The run state lives in the primary worktree only; the linked one has just the committed pipeline
+            # files (.discipline/pipelines/, written by init: docs/SPEC.md §6.9, proposal dag-runner §3.7).
+            self.assertFalse((linked / ".discipline" / "runs").exists())
             self.assertEqual([r["id"] for r in runs.list_runs(self.repo.root)], [run.id])
             self.assertEqual(runs.Run.open(self.repo.root, run.id).info()["branch"], "other")
             self.assertEqual(runs.Run.open(linked, run.id).id, run.id)

@@ -1,13 +1,19 @@
 ---
 title: 'run status with the ETA, stalls and cost; discipline report showing runs'
 proposal: docs/proposals/dag-runner.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/eta.py, plugins/discipline/src/discipline/runstatus.py, plugins/discipline/tests/test_eta.py, plugins/discipline/tests/test_runstatus.py, plugins/discipline/src/discipline/run.py, plugins/discipline/src/discipline/report.py, plugins/discipline/tests/test_report.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [dag-runner/09]  # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [6.1, 6.8]             # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_eta.py, plugins/discipline/tests/test_runstatus.py, plugins/discipline/tests/test_report.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-31T07:54:41.052Z'
+base: 7f2fdddbca68b1b07c928ec508a867df2ce64533
+built: '2026-12-31T08:10:19.138Z'
+built-tree: 79b40efafda7f5331a22b3c3357e80238f6524e0
+units: [feedback, records]
+blocked-by:
 ---
 
 ## Brief
@@ -54,3 +60,11 @@ Done: the tests below pass and the fast gate is green.
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- `run status` and `eta.py` as docs/SPEC.md §6.9 "Run status and the ETA" says; the decision
+  docs/decisions/2026-12-31-run-status-reads-a-run-from-outside-it-stalls-by-two-cpu-sam.md.
+- Assumed (listed by the loop in docs/assumptions/dag-runner.md): stalls from two CPU samples of the run's
+  whole process tree; the concurrency the events show; the ETA over the graph known plus expected growth;
+  `failed` shown as a node state of its own beside the five the brief names; the report's runs section last.
+- Left for task 12 (paths this task doesn't own): `cli.py`'s help and a start's output don't name
+  `run status` yet (`tests/test_run_cli.py` pins that a start doesn't).

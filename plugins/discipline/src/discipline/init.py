@@ -5,7 +5,9 @@ Copies the bootstrap templates into TARGET (default: the current directory): CLA
 merge by hand. It also enables the discipline plugin for everyone working in the repository, in
 .claude/settings.json (adding keys, never changing ones that are there), adds the review loop's
 per-run scratch files, `discipline report`'s default output and each person's own .agents/USER.local.md
-to .gitignore, marks the append-only files for git's union merge in .gitattributes (so branches never
+to .gitignore, and the DAG runner's run state and run worktrees (.discipline/runs/, .discipline/worktrees/)
+under a heading of their own, writes the pipeline files into .discipline/pipelines/ (`discipline pipelines
+init`: the defaults filled from the project's settings, an existing file kept; they are committed), marks the append-only files for git's union merge in .gitattributes (so branches never
 conflict on them), and stamps the version into a new .agents/profile.yaml (edited in place, its comments
 kept). The configs (.agents/profile.yaml, .claude/review/project.yaml and units.yaml) are YAML; one already
 there, as .yaml or the older .json, is kept (never a second file for it), and an older .json one is left
@@ -31,7 +33,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-from . import __version__, config, plugin, yamlconf
+from . import __version__, config, pipelines, plugin, yamlconf
 
 # Template path prefix → target path prefix. Names Claude Code treats specially (CLAUDE.md, .claude/)
 # are stored under neutral names in the templates, so they don't act as instructions inside the plugin.
@@ -59,6 +61,15 @@ GITIGNORE = [
     ".claude/build/",
     ".agents/USER.local.md",
     ".claude/report.html",
+]
+# The DAG runner's run state (`.discipline/runs/<run>/`, runs.py) and run worktrees (`.discipline/worktrees/<run>/`,
+# worktrees.py) are local to a machine; the pipeline files beside them (`.discipline/pipelines/`) are
+# committed (docs/proposals/dag-runner.md §3.6, §3.7). A heading of its own, so the block above stays as
+# it was and a second init adds only the missing lines.
+GITIGNORE_RUNS = [
+    "# discipline: the runner's run state and run worktrees (the pipeline files in .discipline/pipelines/ are committed)",
+    ".discipline/runs/",
+    ".discipline/worktrees/",
 ]
 # Append-only files that branches add to: git's built-in union merge keeps both sides' lines, so
 # merging two branches never conflicts on them. The decision index is regenerated after a merge.
@@ -273,7 +284,29 @@ def add_lines(path: Path, lines: list[str], dry_run: bool) -> list[str]:
 
 
 def ignore_run_files(target: Path, dry_run: bool) -> list[str]:
-    return add_lines(target / ".gitignore", GITIGNORE, dry_run)
+    path = target / ".gitignore"
+    return add_lines(path, GITIGNORE, dry_run) + add_lines(path, GITIGNORE_RUNS, dry_run)
+
+
+def write_pipelines(target: Path, dry_run: bool) -> tuple[list[str], list[str]]:
+    """What `discipline pipelines init` does, for init: each default pipeline written into
+    `.discipline/pipelines/`, filled from the project settings (read after the templates are copied, so a
+    new project.yaml counts); a file that exists is kept, never overwritten. Returns (written, kept), as
+    paths relative to the target; in a dry run nothing is written."""
+    written: list[str] = []
+    kept: list[str] = []
+    settings = pipelines.settings(target)
+    for name in pipelines.NAMES:
+        path = pipelines.project_file(name, target)
+        rel = path.relative_to(target).as_posix()
+        if path.exists():
+            kept.append(rel)
+            continue
+        if not dry_run:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            yamlconf.write_file(path, pipelines.default_text(name, settings))
+        written.append(rel)
+    return written, kept
 
 
 def stamp_profile(target: Path) -> None:
@@ -286,7 +319,7 @@ def stamp_profile(target: Path) -> None:
 
 def install(target: Path, dry_run: bool = False, statusline: bool = False, home: Path | None = None) -> dict[str, list[str]]:
     result: dict[str, list[str]] = {"new": [], "kept": [], "old": [], "adapt": [], "settings": [], "gitignore": [],
-                                    "gitattributes": []}
+                                    "gitattributes": [], "pipelines": [], "pipelines-kept": []}
     base = templates()
     for rel in template_files():
         dst_rel = target_of(rel)
@@ -306,6 +339,7 @@ def install(target: Path, dry_run: bool = False, statusline: bool = False, home:
         if config.names("profile")[0] in result["new"]:
             stamp_profile(target)
     result["settings"] = enable_plugin(target, dry_run)
+    result["pipelines"], result["pipelines-kept"] = write_pipelines(target, dry_run)
     result["gitignore"] = ignore_run_files(target, dry_run)
     result["gitattributes"] = add_lines(target / ".gitattributes", GITATTRIBUTES, dry_run)
     if statusline:
@@ -353,6 +387,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"kept (the older JSON format; `discipline config migrate` converts it): {f}")
         else:
             print(f"kept (exists, merge by hand): {f}")
+    for f in result["pipelines"]:
+        print(f"{'would write' if a.dry_run else 'wrote'}: {f} (the default pipeline, from the project's settings; commit it)")
+    for f in result["pipelines-kept"]:
+        print(f"kept (exists; `discipline pipelines diff --default {Path(f).stem}` shows how it differs): {f}")
     for key in result["settings"]:
         print(f"{'would add' if a.dry_run else 'added'} to .claude/settings.json: {key}")
     for line in result["gitignore"]:

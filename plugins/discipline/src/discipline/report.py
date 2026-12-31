@@ -7,7 +7,9 @@ the standard library: bar and line charts over weeks, the findings funnel, a uni
 grid (docs/proposals/feedback-loop.md §3), the full gate's time as a trend and first-time quality by
 batch size (docs/proposals/gate-speed.md §3.1), the share of commits verified by their `Verified:`
 line (§3.8), and, beside the cost, the time and cost per agent step by role
-(docs/proposals/harness-independence.md §3.9), and the defects that escaped review (§3.12). No
+(docs/proposals/harness-independence.md §3.9), and the defects that escaped review (§3.12); after the
+signals, the runs of `discipline run` with their scope, duration, cost and outcome
+(docs/proposals/dag-runner.md §3.8, `runstatus.report_rows`). No
 JavaScript, no external URL, nothing fetched: the file reads offline and can be attached to a pull
 request. Each section has a title, its charts, one line on what it is computed from and one on the
 action it points at, and says so when there is no data.
@@ -24,7 +26,7 @@ import html
 import sys
 from pathlib import Path
 
-from . import review, signals
+from . import eta, review, runs, runstatus, signals
 
 WEEKS_SHOWN = 26  # the trend charts show the latest half year of weeks
 ROWS_SHOWN = 20   # bar charts show at most this many rows, and say so when they leave rows out
@@ -499,9 +501,37 @@ def section(name: str, sig: dict, ids: Ids, pairs: list[dict] | None = None, now
     return "\n".join(out)
 
 
-def render(data: dict, pairs: list[dict] | None = None) -> str:
+RUNS_TITLE = "Runs of the DAG runner"
+
+
+def runs_section(rows: list[dict]) -> str:
+    """The runs of `discipline run` (`runstatus.report_rows`): each with its scope, when it was made, how long
+    it took, its cost and its outcome; the empty state when there are none."""
+    out = ['<section id="sig-runs" aria-labelledby="h-runs">', f'<h2 id="h-runs">{esc(RUNS_TITLE)}</h2>']
+    if not rows:
+        out.append(_p("No data: no run of <code>discipline run</code> in this checkout.", "empty"))
+    else:
+        out.append("<table><thead><tr><th>run</th><th>scope</th><th>made</th><th>duration</th><th>cost</th>"
+                   "<th>outcome</th></tr></thead><tbody>")
+        for r in rows:
+            cost = None if r.get("cost") is None else f"${r['cost']:.2f}"
+            scope = r.get("scope") or ""
+            if r.get("target"):
+                scope = f"{scope} → {r['target']}"
+            out.append(f"<tr><td>{esc(r.get('id'))}</td><td>{esc(scope)}</td><td>{esc(_day((r.get('created') or 0) * 1000))}</td>"
+                       f"<td>{esc(eta.duration(r.get('seconds')))}</td><td>{esc(cost)}</td><td>{esc(r.get('outcome'))}</td></tr>")
+        out.append("</tbody></table>")
+    out += [_p("Computed from: each run's folder in <code>.discipline/runs/</code> (its <code>run.json</code> and "
+               "events), which stays in the checkout that ran it.", "from"),
+            _p("Points at: a run that stopped or whose delivery waits: <code>discipline run status &lt;run&gt;</code> "
+               "says why and what a person does next.", "action"), "</section>"]
+    return "\n".join(out)
+
+
+def render(data: dict, pairs: list[dict] | None = None, runs: list[dict] | None = None) -> str:
     """The report for `data` (the shape `discipline retro --json` prints) and, for the coverage grid, every
-    (unit, lens) pair with its state and when it was last reviewed (`signals.coverage_pairs`)."""
+    (unit, lens) pair with its state and when it was last reviewed (`signals.coverage_pairs`); with `runs`
+    (`runstatus.report_rows`), a section of the DAG runner's runs after the signals."""
     ids = Ids()
     now = data.get("generated") or 0
     sigs = data.get("signals") or {}
@@ -510,6 +540,8 @@ def render(data: dict, pairs: list[dict] | None = None) -> str:
     escaped_window = (f"; escaped-defect window: {num(data['escapedDays'])} days"
                       if data.get("escapedDays") is not None else "")
     nav = "".join(f'<li><a href="#sig-{esc(n)}">{esc(s["title"])}</a></li>' for n, s in sigs.items())
+    if runs is not None:
+        nav += f'<li><a href="#sig-runs">{esc(RUNS_TITLE)}</a></li>'
     head = ['<!DOCTYPE html>', '<html lang="en">', "<head>", '<meta charset="utf-8">',
             '<meta name="viewport" content="width=device-width, initial-scale=1">',
             f"<title>discipline report{since}</title>", f"<style>\n{CSS}\n</style>", "</head>", "<body>",
@@ -521,6 +553,8 @@ def render(data: dict, pairs: list[dict] | None = None) -> str:
     parts = [section(n, s, ids, pairs, now) for n, s in sigs.items()]
     if not parts:
         parts = [_p("No signals.", "empty")]
+    if runs is not None:
+        parts.append(runs_section(runs))
     return "\n".join(head + parts + ["</main>", "</body>", "</html>"]) + "\n"
 
 
@@ -537,7 +571,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"discipline report: {e}", file=sys.stderr)
         return 2
     out = Path(a.out) if a.out else review.ROOT / ".claude" / "report.html"
-    text = render(signals.retro(a.since), signals.coverage_pairs())
+    since = signals.parse_date(a.since) / 1000 if a.since else None
+    try:
+        rows = runstatus.report_rows(review.ROOT, since=since)
+    except runs.RunError:
+        rows = []
+    text = render(signals.retro(a.since), signals.coverage_pairs(), rows)
     try:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text, encoding="utf-8")
