@@ -10,7 +10,10 @@
     discipline tasks built ID [--strict] [--no-tests REASON] [--json] [--no-cache] [--affected]
                                       mark a task built, after checking it: its acceptance tests exist
                                       and changed, code didn't change without a test (unless waived,
-                                      with the reason), and the project's gate passes; records the
+                                      with the reason), and the project's gate passes; first, the
+                                      files it added that no unit covers go into a unit (`discipline
+                                      review cover`; when the rule can't choose one it fails, naming
+                                      the command to run); records the
                                       units it changed, which the review loop then reviews (--json:
                                       with the lines of code it changed, for the build loop's batch
                                       limit); every gate
@@ -105,6 +108,7 @@ COMMENTS = {
     "tracker": "the issue in the team's tracker, if any (e.g. LIN-412)",
     "from": "the answered assumption it builds (docs/assumptions/…#aN): the answer approves it",
     "fixes": "the commits or tasks it fixes: its commit's `Fixes:` trailer",
+    "widened": "the paths the build loop added to `owns` (`discipline build widen`): once per task",
 }
 
 BODY = """
@@ -158,6 +162,7 @@ class Task:
     approved_by: str = ""    # who approved it
     approved_tree: str = ""  # the working tree approved: once its code changes, it needs approving again
     fixes: list[str] = field(default_factory=list)  # `fixes:` the commits or tasks it fixes (a `Fixes:` trailer)
+    widened: list[str] = field(default_factory=list)  # the paths `build widen` added to `owns`: once per task
     error: str = ""
 
     @property
@@ -192,7 +197,7 @@ def load(path: Path) -> Task:
                 _one(meta, "blocked-by"), _one(meta, "from"), built_tree=_one(meta, "built-tree"),
                 alone=_one(meta, "alone").lower() in ("yes", "true"), batch=lst("batch"),
                 approved=_one(meta, "approved"), approved_by=_one(meta, "approved-by"),
-                approved_tree=_one(meta, "approved-tree"), fixes=lst("fixes"))
+                approved_tree=_one(meta, "approved-tree"), fixes=lst("fixes"), widened=lst("widened"))
 
 
 def all_tasks(directory: Path | None = None) -> list[Task]:
@@ -452,14 +457,73 @@ def _prefix(path: str) -> str:
     return re.split(r"[*?\[]", path, maxsplit=1)[0].rstrip("/")
 
 
+def shared_path(a: list[str], b: list[str]) -> str:
+    """The first path two lists of owned paths share, as written in the list that owns the narrower one
+    (`src/billing/invoice.py` when the other owns `src/`), "" when they share none; a config file's two
+    names (`config.alike`) are one path, as in `owned`."""
+    for o in a:
+        for p in b:
+            for x in [_prefix(n) for n in config.alike(o)]:
+                for y in [_prefix(n) for n in config.alike(p)]:
+                    if x == y or not x or (y and y.startswith(x + "/")):
+                        return p
+                    if not y or x.startswith(y + "/"):
+                        return o
+    return ""
+
+
 def overlaps(a: list[str], b: list[str]) -> bool:
     """Whether two lists of owned paths share any path; a config file's two names (`config.alike`) are one
     path, as in `owned`."""
-    for x in [_prefix(n) for o in a for n in config.alike(o)]:
-        for y in [_prefix(n) for o in b for n in config.alike(o)]:
-            if not x or not y or x == y or x.startswith(y + "/") or y.startswith(x + "/"):
-                return True
-    return False
+    return bool(shared_path(a, b))
+
+
+def _before(by_id: dict[str, Task]) -> dict[str, set[str]]:
+    """Each task's dependencies, direct or through other tasks (a cycle ends where it closes)."""
+    memo: dict[str, set[str]] = {}
+
+    def deps(tid: str) -> set[str]:
+        if tid in memo:
+            return memo[tid]
+        memo[tid] = set()  # a cycle (reported by `problems` on its own) stops here
+        found: set[str] = set()
+        for d in by_id[tid].depends_on if tid in by_id else []:
+            found.add(d)
+            found |= deps(d)
+        memo[tid] = found
+        return found
+
+    for tid in by_id:
+        deps(tid)
+    return memo
+
+
+def unordered_overlaps(tasks: list[Task], rows: list[dict] | None = None) -> list[tuple[Task, Task, str]]:
+    """The pairs of unfinished tasks (neither done, `is_done`, nor dropped) of one proposal whose `owns`
+    overlap (a path equal to or under the other's: `shared_path`), where neither depends on the other,
+    directly or through other tasks (docs/proposals/tasks-cover-their-files.md §3.7): (a, b, the shared
+    path), a before b in the order given. Built side by side, two such tasks would edit the same file with
+    no order between them. Tasks of different proposals are left to the plan, which keeps overlapping tasks
+    apart."""
+    rows = ledger_rows() if rows is None else rows
+    valid = [t for t in tasks if not t.error]
+    before = _before({t.id: t for t in valid})
+    open_ = [t for t in valid if t.status != "dropped" and not is_done(t, rows)]
+    pairs = []
+    for i, a in enumerate(open_):
+        for b in open_[i + 1:]:
+            if a.proposal != b.proposal or a.id in before.get(b.id, ()) or b.id in before.get(a.id, ()):
+                continue
+            path = shared_path(a.owns, b.owns)
+            if path:
+                pairs.append((a, b, path))
+    return pairs
+
+
+def overlap_problem(a: Task, b: Task, path: str) -> str:
+    """How `discipline check` and the slicing name an unordered pair: both tasks, the path, the fix."""
+    return (f"tasks {a.id} and {b.id} of one proposal both own {path} with no order between them: "
+            f"add `depends-on: [{a.id}]` to {b.rel()} (or the other way round)")
 
 
 def owned(path: str, owns: list[str]) -> bool:
@@ -678,10 +742,11 @@ def problems(tasks: list[Task] | None = None) -> tuple[list[str], list[str]]:
         for b in building[i + 1:]:
             if overlaps(a.owns, b.owns):
                 errs.append(f"tasks {a.id} and {b.id} are both building and own overlapping paths")
+    rows = ledger_rows()
+    errs.extend(overlap_problem(a, b, path) for a, b, path in unordered_overlaps(tasks, rows))
     blocked = [f"{t.id} ({t.blocked_by})" for t in tasks if t.status == "blocked" and t.blocked_by]
     if blocked:
         warns.append(f"blocked tasks waiting for a person: {', '.join(blocked)}")
-    rows = ledger_rows()
     waiting = [f"{t.id} ({', '.join(units)})" for t in tasks if not t.error and t.status == "built" and is_done(t, rows)
                and (a := approval_of(t))[0] == "approval" and (units := a[1])]
     if waiting:
@@ -699,6 +764,12 @@ def problems(tasks: list[Task] | None = None) -> tuple[list[str], list[str]]:
         if active and all(state(t, rows) == "done" for t in active) and status in APPROVED:
             warns.append(f"{prop}: every task is done; set its status to `built`")
     return errs, warns
+
+
+def cycle(by_id: dict[str, Task]) -> list[str]:
+    """A dependency cycle among the tasks `by_id` (their ids, the first repeated at the end), [] when there is
+    none: the check `discipline check` runs, for a caller trying an order before writing it (`build widen`)."""
+    return _cycle(by_id)
 
 
 def _cycle(by_id: dict[str, Task]) -> list[str]:
@@ -1218,27 +1289,110 @@ def may_own_of(t: Task) -> list[str]:
     return list(dict.fromkeys(t.owns + [o for tid in t.batch if tid in by_id for o in by_id[tid].owns]))
 
 
+def with_built(content: str, lines: list[str]) -> str:
+    """`content` (a task file) with `lines` as bullets at the end of its "## Built" section, found outside code
+    blocks; the section is made at the end when there is none. The file's line endings are kept."""
+    nl = "\r\n" if "\r\n" in content else "\n"
+    bullets = [f"- {line}{nl}" for line in lines]
+    rows = content.splitlines(keepends=True)
+    fenced, start, end = False, None, len(rows)
+    for i, row in enumerate(rows):
+        if frontmatter.FENCE.match(row):
+            fenced = not fenced
+            continue
+        if fenced or not row.startswith("## "):
+            continue
+        if start is None and row.rstrip("\r\n").rstrip() == "## Built":
+            start = i
+        elif start is not None:
+            end = i
+            break
+    if start is None:
+        head = content.rstrip("\r\n")
+        return (head + nl + nl if head else "") + f"## Built{nl}{nl}" + "".join(bullets)
+    body = rows[start + 1:end]
+    while body and not body[0].strip():
+        body.pop(0)
+    while body and not body[-1].strip():
+        body.pop()
+    if body and not body[-1].endswith("\n"):
+        body[-1] += nl
+    section = [rows[start] if rows[start].endswith("\n") else rows[start] + nl]
+    section += ([nl] + body if body else []) + [nl] + bullets + ([nl] if end < len(rows) else [])
+    return "".join(rows[:start] + section + rows[end:])
+
+
+def append_built(tid: str, lines: list[str]) -> None:
+    """Add bullets to the end of a task's Built section (made at the end when the file has none)."""
+    t = find(tid)
+    content = t.path.read_bytes().decode("utf-8")
+    t.path.write_bytes(with_built(content, lines).encode("utf-8"))
+
+
+def cover_new_files(t: Task, changed: list[str]) -> list[dict]:
+    """Put the files task `t` added (in `changed`, absent from its base) that no unit covers into a unit
+    (`review.cover`, docs/proposals/tasks-cover-their-files.md §3.4), so the gate's coverage check passes
+    and the units change is one `units_change_refusal` accepts (it only adds paths for the task's new
+    files). Returns [{path: the file, unit, why: what decided it, include: the path added}], [] when
+    nothing was uncovered or the project has no units file; each is also noted in the task's Built
+    section. TaskError, the task left building, when the rule can't choose a unit for a file (naming the
+    candidates and `discipline review cover <file> --unit <id>`), or the units file can't be edited."""
+    if not changed or not config.exists("units", review.ROOT):
+        return []
+    base_files = set(review._git("ls-tree", "-r", "-z", "--name-only", "--full-tree", t.base).decode().split("\0"))
+    present = set(review.repo_files())
+    todo = review.uncovered([f for f in changed if f not in base_files and f in present])
+    if not todo:
+        return []
+    try:
+        result = review.cover(todo)
+    except config.ConfigError as e:
+        raise TaskError(f"{t.id} isn't built yet: the files it added are in no review unit ({', '.join(todo[:10])}), "
+                        f"and they can't be added: {e}") from e
+    covered = [{"path": r["file"], "unit": r["unit"], "why": r["reason"], "include": r["path"]} for r in result["added"]]
+    if result["written"] and covered:
+        append_built(t.id, [f"`{c['path']}` added to review unit {c['unit']} as `{c['include']}` ({c['why']}; "
+                            "by `discipline tasks built`)" for c in covered])
+    if result["refused"]:
+        raise TaskError(f"{t.id} isn't built yet: the files it added can't be put in a review unit:\n- "
+                        + "\n- ".join(f"{r['file'] or 'units'}: {r['reason']}" for r in result["refused"]))
+    if result["open"]:
+        lines = [f"{o['file']}: {o['reason']}" + (f" (candidates: {', '.join(o['candidates'])})" if o["candidates"] else "")
+                 + f"; run `{o['command']}`" for o in result["open"]]
+        done = f"\n(added meanwhile: {', '.join(c['path'] + ' to ' + c['unit'] for c in covered)})" if covered else ""
+        raise TaskError(f"{t.id} isn't built yet: no review unit could be chosen for files it added; choose one for "
+                        "each:\n- " + "\n- ".join(lines) + done)
+    return covered
+
+
 def built(tid: str, strict: bool = False, no_tests: str = "", gate: bool = True,
-          cache: bool = True, affected: bool = False) -> tuple[Task, list[str], GateRun | None, SmokeRun | None]:
+          cache: bool = True, affected: bool = False
+          ) -> tuple[Task, list[str], GateRun | None, SmokeRun | None, list[dict]]:
     """Mark a task built, once it is verified: its acceptance tests exist and changed, code didn't
     change without a test (unless `no_tests` gives the reason), with `strict` nothing changed outside
     what it owns (`not_allowed`: docs/ and the branch work files aside, and no review state for its own
     units; for a task of a reopened batch, what its batch-mates own too: `may_own_of`), and the project's gate passes (not run again when it already passed on this code, unless
     `cache` is off: `gate.gate_run`); with `affected`, the affected gate over the files changed since the
-    task's base, in place of the full one (the full gate when the project has none); with `strict` and
+    task's base, in place of the full one (the full gate when the project has none). Before all that, with
+    or without `strict`, the files the task added that no unit covers go into a unit (`cover_new_files`),
+    and the tree is taken again, so the units change is part of what is checked; with `strict` and
     `gate`, then the project's smoke command when it has one (`run_smoke`, never reused). The gate
     commands are those of the task's base (`checks_from`): a task that edits them is judged by the old
     ones. Returns the task, the files it changed outside what it owns (the records under docs/, .agents/
-    and .claude/review/ aside), the gate's run (None without `gate`) and the smoke command's (None when
-    none ran). On a failed check the task stays building; TaskError says why."""
+    and .claude/review/ aside), the gate's run (None without `gate`), the smoke command's (None when
+    none ran) and the files put into a unit (`cover_new_files`). On a failed check the task stays
+    building; TaskError says why."""
     t = find_valid(tid)
     if t.status != "building":
         raise TaskError(f"{tid} is {t.status}, not building (`discipline tasks start` it first)")
-    now, run, smoke = "", None, None
+    now, run, smoke, covered = "", None, None, []
     may_own = may_own_of(t)
     if t.base and review.tree_exists(t.base):
         now = review.snapshot_tree()
         changed = changed_since(t.base, now)
+        if covered := cover_new_files(t, changed):
+            now = review.snapshot_tree()  # the units change is part of what is verified
+            changed = changed_since(t.base, now)
         units = sorted(review.units_touched(changed))
         outside = [f for f in changed if not owned(f, may_own) and not f.startswith(RECORDS)]
     else:
@@ -1268,7 +1422,7 @@ def built(tid: str, strict: bool = False, no_tests: str = "", gate: bool = True,
     if no_tests.strip():
         fields["tests-waived"] = no_tests.strip()
     write(t, **fields)
-    return find(tid), outside, run, smoke
+    return find(tid), outside, run, smoke, covered
 
 
 def set_status(tid: str, status: str, reason: str = "") -> Task:
@@ -1361,13 +1515,16 @@ def main(argv: list[str] | None = None) -> int:
             t = start(a.id)
             print(f"building {t.id}: {t.title} (owns {', '.join(t.owns)})")
         elif a.cmd == "built":
-            t, outside, run, smoke = built(a.id, a.strict, a.no_tests, cache=not a.no_cache, affected=a.affected)
+            t, outside, run, smoke, covered = built(a.id, a.strict, a.no_tests, cache=not a.no_cache, affected=a.affected)
             reused = run.reused if run else ""
             if a.json:
                 print(json.dumps({**as_json(t), "outside": outside, "gateReused": reused, "lines": task_lines(t),
+                                  "covered": covered,
                                   "gateScope": run.scope if run else "", "gateNote": run.note if run else "",
                                   "smoke": smoke.as_json() if smoke else None}))
                 return 0
+            for c in covered:
+                print(f"{c['path']}: added to review unit {c['unit']} as {c['include']} ({c['why']})")
             if run and run.note:
                 print(run.note)
             if reused:

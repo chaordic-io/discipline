@@ -68,8 +68,12 @@ discipline tasks new "<title>" --proposal <name> --owns <paths> [--depends-on <i
 
 - `--owns` names the paths the task changes (files or folders); tasks whose paths don't overlap can be
   built at the same time. Include the tests it adds or changes. A task may also update `docs/`.
-- `--depends-on` only where a task builds on another's code: it then waits until that one is built and
-  reviewed, which is right for parallel builders and needless between tasks one builder does in order.
+- `--depends-on` in two cases: where a task builds on another's code, and between tasks of one proposal
+  that own the same path (or one a folder of the other's path). The task then waits until the other is
+  built and reviewed; elsewhere that is needless between tasks one builder does in order. Tasks of one
+  proposal that share a path must be ordered, directly or through another task: `discipline check`
+  reports an unordered pair, and the build loop refuses a slicing that leaves one. Tasks of different
+  proposals are left to the plan, which keeps overlapping tasks apart.
 - `--spec` the `docs/SPEC.md` sections it rests on; `--acceptance` the tests (or spec rules) that show it
   works, which must exist and change with the task.
 - `--exclusive` marks one that must run alone (a rename across the code, a dependency upgrade);

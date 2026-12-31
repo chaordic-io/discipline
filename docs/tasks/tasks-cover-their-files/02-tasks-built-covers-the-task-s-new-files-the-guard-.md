@@ -1,13 +1,19 @@
 ---
 title: 'tasks built covers the task''s new files; the guard allows review cover; the builder and repairer prompts'
 proposal: docs/proposals/tasks-cover-their-files.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/tasks.py, plugins/discipline/tests/test_tasks.py, plugins/discipline/hooks/readonly_guard.py, plugins/discipline/tests/test_guard.py, plugins/discipline/src/discipline/prompt.py, plugins/discipline/tests/test_prompt.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [tasks-cover-their-files/01] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [6.1, 6.3, 6.6]        # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_tasks.py, plugins/discipline/tests/test_guard.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-30T22:44:34.511Z'
+base: e5f0142e16e766be2d981a16e08c0e1ba4acd627
+built: '2026-12-30T22:57:28.879Z'
+built-tree: 0892047f7406dca9f35950b196742d1f7e51638a
+units: [records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -59,3 +65,12 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- `tasks.cover_new_files` runs `review.cover` for the task's new uncovered files; `tasks.built` takes
+  the snapshot again after it and returns the covered files as a fifth value. SPEC §6.1 updated.
+- Assumed (reported to the workflow): when the rule places some files and leaves others open, the
+  placed ones are written and the failure names them ("added meanwhile"), as `review cover` does.
+- Assumed: the Built-section note is written when the units are edited, so it stays when a later check
+  fails and the retry has nothing left to cover.
+- Assumed: each `covered` entry also carries `include` (the path added, e.g. `tests/cases/**`).
+- Assumed: a slicing agent may run `discipline review cover --dry-run` (it writes nothing).

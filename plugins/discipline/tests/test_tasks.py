@@ -4,6 +4,7 @@ repositories, through the `discipline` command."""
 import copy
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -15,7 +16,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discipline import config, frontmatter, gate, tasks, yamlconf  # noqa: E402
-from test_team import Repo, clean_env, write_config_file  # noqa: E402
+from test_team import DISCIPLINE, Repo, clean_env, write_config_file  # noqa: E402
 
 PROPOSAL = "---\ntitle: Invoicing\nstatus: {status}             # proposal | accepted | building | built | dropped\ndate: 2026-12-01\narea: [invoicing]\ndecisions: []\n---\n\n## Summary\n"
 
@@ -787,6 +788,209 @@ class NewFilesInUnitsTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
 
 
+class TasksCoverTheirFilesTest(unittest.TestCase):
+    """docs/proposals/tasks-cover-their-files.md §3.4 (task 02): `tasks built` puts the files a task added
+    that no unit covers into a unit (`discipline review cover`'s rule) before the checks and the gate, so
+    the gate's coverage check (`discipline check`, the gate here) passes with no person involved; where the
+    rule can't choose, it fails naming the command. Units name their files one by one, as this
+    repository's do, so a new file is covered by nothing until it is added."""
+
+    TASK = "docs/tasks/invoicing/01-feed.md"
+
+    def setUp(self):
+        self.repo = r = TaskRepo()
+        units = r.read_config("units")
+        lenses = list(units["lenses"])
+        units["roots"] = ["src/", "tests/"]
+        units["units"] = [{"id": "records", "include": ["src/pkg/a.py", "src/pkg/b.py", "tests/test_a.py", "tests/test_b.py"],
+                           "lenses": lenses},
+                          {"id": "cli", "include": ["src/pkg/c.py", "tests/test_c.py", "src/billing/**"], "lenses": lenses},
+                          {"id": "core", "include": ["src/a.py", "src/b.py"], "lenses": lenses}]  # Repo's own files
+        r.write_config("units", units)
+        for rel in ("src/pkg/a.py", "src/pkg/b.py", "src/pkg/c.py", "tests/test_a.py", "tests/test_b.py", "tests/test_c.py"):
+            r.write(rel, "x = 1\n")
+        project = r.read_config("project")
+        project["gate"] = f"{shlex.quote(DISCIPLINE)} check"  # fails on files no unit covers, as the stops did
+        r.write_config("project", project)
+        r.commit("files in units by path, and a gate that checks coverage")
+        self.units_file = config.path("units", r.root)
+
+    def tearDown(self):
+        self.repo.close()
+
+    def start(self, *owns: str) -> None:
+        self.repo.ok("tasks", "new", "Feed", "--proposal", "invoicing", "--owns", *owns, "--acceptance", "tests/test_feed.py")
+        self.repo.ok("tasks", "start", "invoicing/01")
+
+    def built(self, *extra: str) -> subprocess.CompletedProcess:
+        return self.repo.run("tasks", "built", "invoicing/01", "--strict", *extra)
+
+    def test_the_configs_in_yaml_01_shape_is_covered_and_verified_with_no_person(self):
+        """Regression (runs wf_e821512e-7cf, wf_fe326a16-3d0): a new module, its test and a new folder of
+        test cases stopped the loop, the gate failing on them and the units file outside the task."""
+        r = self.repo
+        self.start("src/pkg/feed.py", "tests/test_feed.py", "tests/cases/")
+        r.write("src/pkg/feed.py", "feed = 1\n")
+        r.write("tests/test_feed.py", "def test_feed(): pass\n")
+        r.write("tests/cases/one.yaml", "a: 1\n")
+        r.write("tests/cases/deep/two.yaml", "b: 2\n")
+        before = self.units_file.read_text()
+        out = self.built("--json")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        result = json.loads(out.stdout)
+        self.assertEqual(result["status"], "built")
+        self.assertEqual([(c["path"], c["unit"], c["include"]) for c in result["covered"]],
+                         [("src/pkg/feed.py", "records", "src/pkg/feed.py"),
+                          ("tests/cases/deep/two.yaml", "records", "tests/cases/**"),
+                          ("tests/cases/one.yaml", "records", "tests/cases/**"),
+                          ("tests/test_feed.py", "records", "tests/test_feed.py")])
+        self.assertIn("2 of 3 covered files in src/pkg/ are in records", result["covered"][0]["why"])
+        self.assertEqual(result["outside"], [])  # the units file is review state, not reported as outside
+        units = r.read_config("units")["units"]
+        self.assertEqual(units[0]["include"][4:], ["src/pkg/feed.py", "tests/cases/**", "tests/test_feed.py"])
+        self.assertEqual(units[1]["include"], ["src/pkg/c.py", "tests/test_c.py", "src/billing/**"])
+        self.assertNotEqual(self.units_file.read_text(), before)  # edited in place (bytes kept: test_review's cover tests)
+        self.assertEqual(r.run("check").returncode, 0)
+        # Its Built section says what was added, for whoever reads the task.
+        body = (r.root / self.TASK).read_text()
+        built_section = body.split("## Built", 1)[1]
+        self.assertIn("`src/pkg/feed.py` added to review unit records as `src/pkg/feed.py` (2 of 3 covered files in "
+                      "src/pkg/ are in records; by `discipline tasks built`)", built_section)
+        self.assertIn("`tests/cases/one.yaml` added to review unit records as `tests/cases/**`", built_section)
+        # The units change is part of the tree it verified.
+        tree = r.meta(self.TASK)["built-tree"]
+        self.assertIn("tests/cases/**", r.git("show", f"{tree}:{config.rel('units', r.root)}"))
+
+    def test_the_text_output_names_each_path_and_the_change_passes_units_change_refusal(self):
+        r = self.repo
+        self.start("src/pkg/", "tests/test_feed.py")
+        r.write("src/pkg/feed.py", "feed = 1\n")
+        r.write("tests/test_feed.py", "def test_feed(): pass\n")
+        out = self.built()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("src/pkg/feed.py: added to review unit records as src/pkg/feed.py (2 of 3 covered files in "
+                      "src/pkg/ are in records)\n", out.stdout)
+        self.assertIn("tests/test_feed.py: added to review unit records as tests/test_feed.py", out.stdout)
+        base = r.meta(self.TASK)["base"]
+        with mock.patch.object(tasks.review, "ROOT", r.root):
+            changed = ["src/pkg/feed.py", "tests/test_feed.py", config.rel("units", r.root)]
+            self.assertEqual(tasks.units_change_refusal(base, changed), "")
+
+    def test_without_strict_too(self):
+        r = self.repo
+        self.start("src/pkg/", "tests/test_feed.py")
+        r.write("src/pkg/feed.py", "feed = 1\n")
+        r.write("tests/test_feed.py", "def test_feed(): pass\n")
+        out = r.run("tasks", "built", "invoicing/01")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("src/pkg/feed.py", r.read_config("units")["units"][0]["include"])
+
+    def test_nothing_to_cover_leaves_the_units_and_the_built_section_alone(self):
+        r = self.repo
+        units = r.read_config("units")
+        units["units"][1]["include"].append("tests/test_feed.py")  # named before the file exists
+        r.write_config("units", units)
+        r.commit("the test's path in a unit")
+        self.start("src/billing/", "tests/")
+        r.write("src/billing/feed.py", "feed = 1\n")  # under src/billing/**
+        r.write("tests/test_c.py", "x = 2\n")  # changed, not added
+        r.write("tests/test_feed.py", "def test_feed(): pass\n")
+        before = self.units_file.read_bytes()
+        out = self.built("--json")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout)["covered"], [])
+        self.assertEqual(self.units_file.read_bytes(), before)
+        self.assertNotIn("added to review unit", (r.root / self.TASK).read_text())
+
+    def test_a_new_file_with_no_clear_unit_fails_naming_the_command_then_passes_once_it_runs(self):
+        r = self.repo
+        units = r.read_config("units")
+        units["units"][1]["include"].append("src/pkg/d.py")
+        r.write_config("units", units)
+        r.write("src/pkg/d.py", "d = 1\n")
+        r.commit("a tie in src/pkg/: two files each")
+        self.start("src/pkg/feed.py", "tests/test_feed.py")
+        r.write("src/pkg/feed.py", "feed = 1\n")
+        r.write("tests/test_feed.py", "def test_feed(): pass\n")
+        out = self.built()
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn("no review unit could be chosen for files it added", out.stderr)
+        self.assertIn("src/pkg/feed.py: a tie in src/pkg/", out.stderr)
+        self.assertIn("(candidates: records, cli); run `discipline review cover src/pkg/feed.py --unit <records|cli>`",
+                      out.stderr)
+        self.assertIn("(added meanwhile: tests/test_feed.py to records)", out.stderr)  # the file the rule could place
+        self.assertEqual(r.meta(self.TASK)["status"], "building")
+        # The repairer runs the command it names (the guard allows it: test_guard), and verification passes.
+        r.ok("review", "cover", "src/pkg/feed.py", "--unit", "cli")
+        out = self.built("--json")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout)["covered"], [])  # nothing left to cover
+        self.assertEqual(r.meta(self.TASK)["status"], "built")
+        self.assertIn("src/pkg/feed.py", r.read_config("units")["units"][1]["include"])
+
+    def test_a_units_file_in_the_older_json_format_is_covered_too(self):
+        r = self.repo
+        if self.units_file.suffix != ".json":
+            data = r.read_config("units")
+            self.units_file.unlink()
+            self.units_file = r.root / ".claude/review/units.json"
+            self.units_file.write_text(json.dumps(data, indent=2) + "\n")
+            r.commit("units in the older JSON")
+        self.start("src/pkg/feed.py", "tests/test_feed.py")
+        r.write("src/pkg/feed.py", "feed = 1\n")
+        r.write("tests/test_feed.py", "def test_feed(): pass\n")
+        out = self.built()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("src/pkg/feed.py", json.loads(self.units_file.read_text())["units"][0]["include"])
+
+
+class WithBuiltTest(unittest.TestCase):
+    """`tasks.with_built`: bullets at the end of a task file's Built section, which `append_built` writes."""
+
+    def test_a_file_without_a_built_section_gets_one_at_the_end(self):
+        self.assertEqual(tasks.with_built("# T\n\nbody\n\n", ["b"]), "# T\n\nbody\n\n## Built\n\n- b\n")
+        self.assertEqual(tasks.with_built("", ["b"]), "## Built\n\n- b\n")
+
+    def test_an_empty_built_section_gets_the_bullets_after_one_blank_line(self):
+        self.assertEqual(tasks.with_built("x\n## Built\n", ["b", "c"]), "x\n## Built\n\n- b\n- c\n")
+        self.assertEqual(tasks.with_built("x\n## Built\n\n\n", ["b"]), "x\n## Built\n\n- b\n")
+
+    def test_the_bullets_go_before_a_section_after_built(self):
+        self.assertEqual(tasks.with_built("x\n## Built\n\n- a\n\n## Notes\n\nn\n", ["b"]),
+                         "x\n## Built\n\n- a\n\n- b\n\n## Notes\n\nn\n")
+
+    def test_headings_inside_code_blocks_are_not_sections(self):
+        fenced = "x\n## Built\n\n```\n## not\n```\n"
+        self.assertEqual(tasks.with_built(fenced, ["b"]), fenced + "\n- b\n")
+        # a "## Built" inside a code block above the real one is not it either
+        text = "x\n~~~\n## Built\n~~~\n\n## Built\n\n- a\n"
+        self.assertEqual(tasks.with_built(text, ["b"]), text + "\n- b\n")
+
+    def test_the_fence_pattern_is_the_one_the_proposals_use(self):
+        # Review finding open#1: tasks and proposals each had a copy of the fence pattern, so a fix to one
+        # would make `append_built` and `proposals return` disagree on where a section is. One pattern now.
+        from discipline import proposals  # noqa: PLC0415
+        self.assertFalse(hasattr(tasks, "_FENCE"))
+        self.assertFalse(hasattr(proposals, "_FENCE"))
+        for line in ("```", "~~~", "  ```python", "\t~~~"):
+            self.assertTrue(frontmatter.FENCE.match(line), line)
+        for line in ("`` x", "text ```", "~~ x"):
+            self.assertIsNone(frontmatter.FENCE.match(line), line)
+
+    def test_crlf_files_keep_their_line_endings_and_their_one_section(self):
+        self.assertEqual(tasks.with_built("x\r\n## Built\r\n\r\n- a\r\n", ["b"]), "x\r\n## Built\r\n\r\n- a\r\n\r\n- b\r\n")
+
+    def test_a_last_line_without_a_newline(self):
+        self.assertEqual(tasks.with_built("x\n## Built\n\n- a", ["b"]), "x\n## Built\n\n- a\n\n- b\n")
+
+    def test_a_round_trip_through_the_parser_reads_every_bullet(self):
+        text = tasks.with_built(tasks.with_built("x\n## Built\n\n```\n## not\n```\n## After\n", ["b"]), ["c"])
+        self.assertEqual(text.count("## Built"), 1)
+        built = text.split("## Built", 1)[1].split("## After", 1)[0]
+        self.assertIn("- b\n\n- c\n", built)
+        self.assertTrue(text.endswith("\n## After\n"))
+
+
 class GateTest(unittest.TestCase):
     def setUp(self):
         self.repo = TaskRepo()
@@ -1000,6 +1204,106 @@ class AssumptionTest(unittest.TestCase):
         agent = r.ok("decisions", "new", "Y", "--kind", "product", "--by", "agent").strip()
         r.ok("decisions", "confirm", Path(agent).name, "--people", "Bob")
         self.assertEqual(r.meta(agent)["decided-by"], "together")
+
+
+class UnorderedOverlapTest(unittest.TestCase):
+    """docs/proposals/tasks-cover-their-files.md §3.7, task 03: tasks of one proposal that own the same path
+    must be ordered (the configs-in-yaml/03 and /04 gap: both owned a test file, with no order)."""
+
+    def task(self, tid: str, owns, deps=(), status="ready", proposal="") -> tasks.Task:
+        name = tid.split("/")[0]
+        return tasks.Task(tid, Path(f"docs/tasks/{tid}.md"), proposal=proposal or f"docs/proposals/{name}.md",
+                          status=status, owns=list(owns), depends_on=list(deps))
+
+    def pairs(self, *ts: tasks.Task) -> list[tuple[str, str, str]]:
+        return [(a.id, b.id, path) for a, b, path in tasks.unordered_overlaps(list(ts), rows=[])]
+
+    def test_two_unordered_tasks_owning_the_same_path_are_reported(self):
+        self.assertEqual(self.pairs(self.task("p/01", ["tests/test_x.py", "src/a.py"]), self.task("p/02", ["tests/test_x.py"])),
+                         [("p/01", "p/02", "tests/test_x.py")])
+
+    def test_a_parent_folder_of_the_others_path_is_reported_with_the_narrower_path(self):
+        self.assertEqual(self.pairs(self.task("p/01", ["src/"]), self.task("p/02", ["src/billing/x.py"])),
+                         [("p/01", "p/02", "src/billing/x.py")])
+        self.assertEqual(self.pairs(self.task("p/01", ["src/billing/x.py"]), self.task("p/02", ["src/**"])),
+                         [("p/01", "p/02", "src/billing/x.py")])
+        self.assertEqual(self.pairs(self.task("p/01", ["src/bill"]), self.task("p/02", ["src/billing/"])), [])  # siblings
+
+    def test_a_direct_dependency_and_order_through_a_third_task_count_as_order(self):
+        self.assertEqual(self.pairs(self.task("p/01", ["src/a.py"]), self.task("p/02", ["src/a.py"], deps=["p/01"])), [])
+        self.assertEqual(self.pairs(self.task("p/01", ["src/a.py"], deps=["p/02"]), self.task("p/02", ["src/a.py"])), [])
+        third = (self.task("p/01", ["src/a.py"]), self.task("p/02", ["src/b.py"], deps=["p/01"]),
+                 self.task("p/03", ["src/a.py"], deps=["p/02"]))
+        self.assertEqual(self.pairs(*third), [])
+        # a dropped task in between still orders them: the order is in the files, whatever its status
+        self.assertEqual(self.pairs(third[0], self.task("p/02", ["src/b.py"], deps=["p/01"], status="dropped"), third[2]), [])
+        # a dependency on a task that doesn't exist, or a cycle, orders nothing else and doesn't hang
+        self.assertEqual(self.pairs(self.task("p/01", ["src/a.py"], deps=["p/09"]), self.task("p/02", ["src/a.py"], deps=["p/03"]),
+                                    self.task("p/03", ["src/c.py"], deps=["p/02"])), [("p/01", "p/02", "src/a.py")])
+
+    def test_dropped_tasks_tasks_of_other_proposals_and_broken_files_are_not_reported(self):
+        self.assertEqual(self.pairs(self.task("p/01", ["src/a.py"], status="dropped"), self.task("p/02", ["src/a.py"])), [])
+        self.assertEqual(self.pairs(self.task("p/01", ["src/a.py"]), self.task("q/01", ["src/a.py"])), [])
+        broken = self.task("p/01", ["src/a.py"])
+        broken.error = "front matter doesn't read"
+        self.assertEqual(self.pairs(broken, self.task("p/02", ["src/a.py"])), [])
+
+    def test_drafts_and_building_tasks_are_unfinished(self):
+        self.assertEqual(len(self.pairs(self.task("p/01", ["src/a.py"], status="draft"), self.task("p/02", ["src/a.py"], status="building"))), 1)
+
+    def test_a_config_files_two_names_count_as_one_path(self):
+        self.assertEqual(self.pairs(self.task("p/01", [".claude/review/units.yaml"]), self.task("p/02", [".claude/review/units.json"])),
+                         [("p/01", "p/02", ".claude/review/units.json")])
+
+    def test_the_problem_names_both_tasks_the_path_and_the_fix(self):
+        a, b = self.task("p/01", ["src/a.py"]), self.task("p/02", ["src/a.py"])
+        self.assertEqual(tasks.overlap_problem(a, b, "src/a.py"),
+                         "tasks p/01 and p/02 of one proposal both own src/a.py with no order between them: "
+                         "add `depends-on: [p/01]` to docs/tasks/p/02.md (or the other way round)")
+
+    def test_shared_path_agrees_with_overlaps(self):
+        paths = ["src/", "src/a.py", "src/a.pyc", "src/*.py", "src/b/**", "src/b/c.py", "docs/", "*", "",
+                 ".claude/review/units.json", ".claude/review/units.yaml", ".claude/review/"]
+        for x in paths:
+            for y in paths:
+                found = tasks.shared_path([x], [y])
+                self.assertEqual(bool(found), tasks.overlaps([x], [y]), (x, y))
+                self.assertIn(found, ("", x, y), (x, y))
+
+
+class UnorderedOverlapCheckTest(unittest.TestCase):
+    """The same rule through `discipline check`, in a real repository: done tasks are left out."""
+
+    def setUp(self):
+        self.repo = TaskRepo()
+
+    def tearDown(self):
+        self.repo.close()
+
+    def problems(self) -> list[str]:
+        out = json.loads(self.repo.run("check", "--json").stdout)
+        return [p for p in out["problems"] if "no order between them" in p]
+
+    def test_check_reports_an_unordered_pair_and_stops_once_it_is_ordered(self):
+        r = self.repo
+        r.ok("tasks", "new", "A", "--proposal", "invoicing", "--owns", "src/billing/")
+        b = r.ok("tasks", "new", "B", "--proposal", "invoicing", "--owns", "src/billing/invoice.py").strip()
+        [problem] = self.problems()
+        self.assertIn("tasks invoicing/01 and invoicing/02 of one proposal both own src/billing/invoice.py", problem)
+        self.assertIn(f"add `depends-on: [invoicing/01]` to {b}", problem)
+        r.write(b, (r.root / b).read_text().replace("depends-on: []", "depends-on: [invoicing/01]"))
+        self.assertEqual(self.problems(), [])
+
+    def test_a_done_task_is_not_reported_but_a_built_one_awaiting_review_is(self):
+        r = self.repo
+        r.ok("tasks", "new", "A", "--proposal", "invoicing", "--owns", "src/billing/")
+        r.ok("tasks", "start", "invoicing/01")
+        r.write("src/billing/x.py", "x = 1\n")
+        r.ok("tasks", "built", "invoicing/01", "--no-tests", "fixture code; these tests are about the ordering rule")
+        r.ok("tasks", "new", "B", "--proposal", "invoicing", "--owns", "src/billing/x.py")
+        self.assertEqual(len(self.problems()), 1)  # built, its review pending: it may still change
+        r.review_all()
+        self.assertEqual(self.problems(), [])
 
 
 class PathAndCycleTest(unittest.TestCase):

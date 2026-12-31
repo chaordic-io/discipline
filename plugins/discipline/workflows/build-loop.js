@@ -5,7 +5,7 @@ export const meta = {
   phases: [
     { title: 'Plan', detail: 'process answered assumptions; write the tasks of accepted proposals without them (or return a thin proposal), committed on their own; review and commit tasks built earlier and awaiting review; pick the tasks that can start, or close the open batch' },
     { title: 'Build', detail: 'one builder per task, inside its paths; in parallel worktrees when concurrency > 1 and no batch is open' },
-    { title: 'Verify', detail: 'bring the work back, then `discipline tasks built --strict` (with `--affected` in batches): acceptance tests, tests with code, the gate, then the smoke command when the project has one; one repair attempt' },
+    { title: 'Verify', detail: 'bring the work back, then `discipline tasks built --strict` (with `--affected` in batches): acceptance tests, tests with code, the gate, then the smoke command when the project has one; one repair attempt; when a builder or repairer can\'t finish inside the task\'s paths (`needsPaths`), one widening of them (`discipline build widen`, listed as an assumption) and one more build' },
     { title: 'Review', detail: 'the review loop over the units the batch built, once' },
     { title: 'Commit', detail: 'when agents commit: the full gate (and the smoke command, if any), then one commit with every task’s Task and Proposal trailers and a Verified line saying what ran; one repair over the batch when that gate fails; the branch pushed after it when agents push. A task in a unit that always needs a person waits for their approval (`discipline build approve`), and the loop goes on with the other tasks' },
     { title: 'Record', detail: 'log the run in .claude/review/runs.jsonl (`discipline build record`)' },
@@ -74,6 +74,12 @@ export const meta = {
 //   the others. Once approved, the plan lists it in `approval` with `approved`, and the loop commits it
 //   (already reviewed) before building anything new, with the `Approved-by:` trailer `build commit` writes.
 // - A builder that reports it didn't finish gets the repair attempt with its own problems as the brief.
+// - Widening (docs/proposals/tasks-cover-their-files.md §3.6): a builder or repairer that can't finish inside the
+//   task's paths names the files it must change (`needsPaths`, {path, why} each). The loop runs `discipline build
+//   widen` (it checks the paths, adds them to `owns`, orders the proposal's not-started tasks owning them after
+//   this one, and lists the widening as an assumption), then builds the task once more (`rebuild:<id>`, the
+//   repairer's prompt with `widened` in its input), and verifies it as after a repair. Once per task: a refused
+//   widening, or a second request, stops the loop with the reason, the task staying building.
 // - A failure stops the loop rather than being worked around: a task that can't be verified after one
 //   repair stays `building`, for a person or the next session, and the result says why.
 // - Accepted proposals without tasks (docs/proposals/accept-to-build.md §3.2, §3.3, §3.5; decision
@@ -192,16 +198,22 @@ const BUILT = {
     assumptions: { type: 'array', items: ASSUMPTION },
     summary: { type: 'string', description: 'what you changed and the tests you added, in a few lines' },
     problems: { type: 'array', items: { type: 'string' }, description: 'anything you could not finish or verify' },
+    needsPaths: {
+      type: 'array',
+      description: 'only after trying inside the task\'s paths: the files it must change and does not own, each with why (then finished=false)',
+      items: { type: 'object', properties: { path: { type: 'string' }, why: { type: 'string' } }, required: ['path', 'why'] },
+    },
     promptHash: PROMPT_HASH,
   },
   required: ['finished', 'assumptions', 'summary', 'problems'],
 }
 // The batch repair works for several tasks at once: each assumption names the task it belongs to, so it is
-// listed under that task's proposal.
+// listed under that task's proposal. It widens no task's paths (`needsPaths` is the builder's and repairer's).
+const BATCH_PROPERTIES = Object.fromEntries(Object.entries(BUILT.properties).filter(([k]) => k !== 'needsPaths'))
 const BATCH_BUILT = {
   ...BUILT,
   properties: {
-    ...BUILT.properties,
+    ...BATCH_PROPERTIES,
     assumptions: { type: 'array', items: { ...ASSUMPTION, properties: { ...ASSUMPTION.properties, task: { type: 'string', description: 'the id of the batch\'s task it belongs to' } } } },
   },
 }
@@ -510,6 +522,112 @@ const sliceProposal = async (s) => {
   return ''
 }
 
+// ---------------------------------------------------------------- Verifying one task, its repair and widening
+// What a builder or repairer said it must change outside the task's paths (`needsPaths`): the items with a path.
+const needsOf = (r) => (r && Array.isArray(r.needsPaths)
+  ? r.needsPaths.filter((x) => x && typeof x.path === 'string' && x.path.trim()).map((x) => ({ path: x.path.trim(), why: String(x.why || '').trim() || 'no reason given' }))
+  : [])
+const pathsOf = (needs) => needs.map((x) => x.path).join(', ')
+// `discipline build widen` for them: one reason naming each path's own, as one `--why=` token (it starts with the
+// first path, and a value starting with `-h` would be read as an option), then the paths after `--`, so a path an
+// agent reported that looks like an option (`--help`) is read as a path, and refused as one, not run as a flag.
+const widenCommand = (task, needs) => `${RP} build widen ${task.id} --why=${sh(needs.map((x) => `${x.path}: ${x.why}`).join('; '))} -- ${needs.map((x) => sh(x.path)).join(' ')}`
+// The builds of an integrated task after its first: the repair (once), and the build after a widening of its
+// paths (once), each with its own steps.
+const AGAIN = {
+  repair: { resume: 'resume', agent: 'repair', check: 'built-again', release: 'release' },
+  rebuild: { resume: 'resume-widened', agent: 'rebuild', check: 'built-widened', release: 'release-widened' },
+}
+// One more build of an integrated task, in the repository, confined to it again (`build prepare --resume`
+// writes its task file, with its paths as they are now): `data` is the repairer's input ({fixing}, and
+// {widened} after a widening). {confined: false, output} when the confinement failed, else {confined, result}.
+const buildAgain = async (task, kind, data) => {
+  const s = AGAIN[kind]
+  const input = inputFile(`${s.agent}:${task.id}`)
+  const resumed = await runWith(`${s.resume}:${task.id}`, 'Verify', `${RP} build prepare ${task.id} --resume`, input, data)
+  if (!resumed || !resumed.ok) return { confined: false, output: resumed ? resumed.output : 'the step failed' }
+  repairs += 1
+  const result = await spawn(fromCli(`${RP} prompt repairer ${task.id} --input ${input}`), { label: `${s.agent}:${task.id}`, phase: 'Verify', schema: BUILT, agentType: BUILDER },
+    { role: 'repairer', inputs: { task: task.id, input } })
+  return { confined: true, result }
+}
+// Clear the task file a resume wrote when no integrate follows (integrate does, for a task built in place), so a
+// builder used by hand later isn't confined to this task.
+const release = (task, kind) => run(`${AGAIN[kind].release}:${task.id}`, 'Verify', `${RP} build integrate ${task.id}`)
+const notDone = (who, r) => {
+  const p = ((r && r.problems) || []).filter(Boolean)
+  return `${who} stopped before finishing. What it reported as not done:\n${p.map((x) => `- ${x}`).join('\n') || '- (nothing said; check the brief against what was built)'}`
+}
+
+// Verify an integrated task (`first`: its builder's result): `tasks built --strict`, with one repair when that
+// fails or the builder didn't finish. When a builder or repairer reports files it must change outside the
+// task's paths (`needsPaths`, docs/proposals/tasks-cover-their-files.md §3.6), the loop widens the task's paths
+// by them (`discipline build widen`: checked, recorded as an assumption) and builds it once more, the brief
+// saying what was widened and why. That happens once per task: a refused widening, or a second request, stops
+// the loop with the reason, as a failed verification does. Returns {ok: true, check} or {ok: false, why, halt}.
+const verifyTask = async (task, first, scope) => {
+  const stays = `${task.id} failed verification and stays building`
+  let cur = first
+  let kind = 'build' // who gave `cur`: the builder, the repair or the build after the widening
+  let repaired = false
+  let widened = false
+  let lastCheck = null
+  for (;;) {
+    const needs = needsOf(cur)
+    if (needs.length) {
+      if (widened) {
+        await release(task, kind)
+        const why = `asked to widen its paths a second time (${pathsOf(needs)}): one widening per task`
+        return { ok: false, why, halt: `${task.id} ${why}; a person decides (a task of its own, or its paths by hand), and it stays building` }
+      }
+      const w = await run(`widen:${task.id}`, 'Verify', widenCommand(task, needs))
+      if (!w || !w.ok) {
+        if (kind !== 'build') await release(task, kind)
+        const out = w ? String(w.output || '').slice(-600) : 'the step failed'
+        return { ok: false, why: `its paths could not be widened by ${pathsOf(needs)}: ${out}`, halt: `${task.id} could not widen its paths (${out.slice(-300)}) and stays building` }
+      }
+      widened = true
+      results.widened = (results.widened || []).concat({ id: task.id, paths: needs.map((x) => x.path) })
+      log(`${task.id} could not be finished inside its paths: widened by ${pathsOf(needs)} (listed as an assumption for a person to confirm); building it once more`)
+      const said = ((cur && cur.problems) || []).filter(Boolean)
+      const again = await buildAgain(task, 'rebuild', { fixing: said.length ? said.map((x) => `- ${x}`).join('\n') : '- (nothing else reported)', widened: needs })
+      if (!again.confined) return { ok: false, why: `verification failed: could not confine the build after widening to the task: ${again.output}`, halt: stays }
+      if (!again.result) {
+        await release(task, 'rebuild')
+        return { ok: false, why: 'verification failed: the build after widening its paths failed', halt: stays }
+      }
+      cur = again.result
+      kind = 'rebuild'
+      continue
+    }
+    let check
+    if (cur.finished === false) {
+      check = { ok: false, output: kind === 'build' ? notDone('The builder', cur) : kind === 'repair'
+        ? `the repair did not finish either: ${(cur.problems || []).join('; ')}` : notDone('The build after widening its paths', cur) }
+    } else {
+      check = kind === 'build'
+        ? await run(`built:${task.id}`, 'Verify', `${RP} tasks built ${task.id} --strict${scope} --json`)
+        : await run(`${AGAIN[kind].check}:${task.id}`, 'Verify', `${RP} build integrate ${task.id} && ${RP} tasks built ${task.id} --strict${scope} --json`)
+    }
+    if (check && check.ok) return { ok: true, check }
+    const integrated = cur.finished !== false // a build after the first was integrated (its task file cleared) by its check
+    if (!check || repaired) {
+      if (kind !== 'build' && !integrated) await release(task, kind)
+      return { ok: false, why: `verification failed: ${check ? String(check.output || '').slice(-600) : 'the step failed'}`, halt: stays }
+    }
+    repaired = true
+    lastCheck = check
+    const again = await buildAgain(task, 'repair', { fixing: check.output })
+    if (!again.confined) return { ok: false, why: `verification failed: could not confine the repair to the task: ${again.output}`, halt: stays }
+    if (!again.result) {
+      await release(task, 'repair')
+      return { ok: false, why: `verification failed: ${String(lastCheck.output || '').slice(-600)}`, halt: stays }
+    }
+    cur = again.result
+    kind = 'repair'
+  }
+}
+
 // The review-pending tasks the current round left to a live review run: whatever stops the loop in that
 // round, the result names them (`reviewHeld`), as they are built and uncommitted.
 let heldThisRound = []
@@ -679,31 +797,16 @@ for (let round = 1; ; round++) {
     // From here its changes are in the tree: until it verifies, nothing is committed beside it.
     const problems = (r.b.problems || []).filter(Boolean)
     if (problems.length) results.problems.push({ id: task.id, finished: r.b.finished !== false, problems })
-    let check = r.b.finished === false
-      ? { ok: false, output: `The builder stopped before finishing. What it reported as not done:\n${problems.map((x) => `- ${x}`).join('\n') || '- (nothing said; check the brief against what was built)'}` }
-      : await run(`built:${task.id}`, 'Verify', `${RP} tasks built ${task.id} --strict${scope} --json`)
-    if (check && !check.ok) {
-      // One repair, in the repository itself (the work is integrated by now), confined to the task again.
-      const input = inputFile(`repair:${task.id}`)
-      const resumed = await runWith(`resume:${task.id}`, 'Verify', `${RP} build prepare ${task.id} --resume`, input, { fixing: check.output })
-      if (resumed && resumed.ok) repairs += 1
-      const repair = resumed && resumed.ok
-        ? await spawn(fromCli(`${RP} prompt repairer ${task.id} --input ${input}`), { label: `repair:${task.id}`, phase: 'Verify', schema: BUILT, agentType: BUILDER },
-          { role: 'repairer', inputs: { task: task.id, input } })
-        : null
-      if (repair && repair.finished !== false) check = await run(`built-again:${task.id}`, 'Verify', `${RP} build integrate ${task.id} && ${RP} tasks built ${task.id} --strict${scope} --json`)
-      else if (repair) check = { ok: false, output: `the repair did not finish either: ${(repair.problems || []).join('; ')}` }
-      else if (!resumed || !resumed.ok) check = { ok: false, output: `could not confine the repair to the task: ${resumed ? resumed.output : 'the step failed'}` }
-      // Resumed but not integrated again: clear the task file the resume wrote (integrate does, for a task
-      // built in place), so a builder used by hand later isn't confined to this task.
-      if (resumed && resumed.ok && !(repair && repair.finished !== false)) await run(`release:${task.id}`, 'Verify', `${RP} build integrate ${task.id}`)
-    }
-    if (!check || !check.ok) {
-      results.failures.push({ id: task.id, why: `verification failed: ${check ? check.output.slice(-600) : 'the step failed'}` })
-      halt = halt || `${task.id} failed verification and stays building`
+    // Verified, with one repair (in the repository itself: the work is integrated by now, confined to the task
+    // again) and, when the task can't be finished inside its paths, one widening of them (`verifyTask`).
+    const v = await verifyTask(task, r.b, scope)
+    if (!v.ok) {
+      results.failures.push({ id: task.id, why: v.why })
+      halt = halt || v.halt
       unverified.push(task.id)
       continue
     }
+    const check = v.check
     // The units `tasks built` recorded (what the task really changed, docs/ included), not the plan's guess.
     const rec = builtJson(check.output)
     // `approval`: the units of it that need a person before it is committed (`tasks built --json`).

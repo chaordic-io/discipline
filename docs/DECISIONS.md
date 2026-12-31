@@ -8,9 +8,11 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
+| 2026-12-31 | [A new file goes to the unit with most files in its nearest folder, and tasks cover their files, widen their paths and are ordered](decisions/2026-12-31-a-new-file-goes-to-the-unit-with-most-files-in-its-nearest-f.md) | product | people (maintainer) | build |  |
 | 2026-12-30 | [yamlconf refuses tabs in leading whitespace and multi-line scalars, and takes golden cases from the yaml-test-suite](decisions/2026-12-30-yamlconf-refuses-tabs-in-leading-whitespace-and-multi-line-s.md) | technical | agent | method |  |
 | 2026-12-30 | [The harness-independence subsection is appended as SPEC section 6.8](decisions/2026-12-30-the-harness-independence-subsection-is-appended-as-spec-sect.md) | product | people (maintainer) | method |  |
 | 2026-12-30 | [The CHANGELOG says in one line that overrides.rules may be replaced before 0.9.0](decisions/2026-12-30-the-changelog-says-in-one-line-that-overrides-rules-may-be-r.md) | product | people (maintainer) | method |  |
+| 2026-12-30 | [The build after a widening is the repairer's prompt with what was widened, and the one repair still follows](decisions/2026-12-30-the-build-after-a-widening-is-the-repairer-s-prompt-with-wha.md) | technical | agent | build |  |
 | 2026-12-30 | [STATUS marks a phase done in the change that completes it](decisions/2026-12-30-status-marks-a-phase-done-in-the-change-that-completes-it.md) | product | people (maintainer) | method |  |
 | 2026-12-30 | [SPEC section 0's users line stays as it is until after harness-independence phase 2](decisions/2026-12-30-spec-section-0-s-users-line-stays-as-it-is-until-after-harne.md) | product | people (maintainer) | method |  |
 | 2026-12-30 | [review cover appends to a unit's include by a text insert, not by rewriting the list](decisions/2026-12-30-review-cover-appends-to-a-unit-s-include-by-a-text-insert-no.md) | technical | agent | review, build |  |

@@ -377,7 +377,65 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   `lenses` (no `exclude` or `context`), and its `lenses` must be every lens units.yaml lists; an added
   path may not move a new file out of the unit that covered it at the task's base; a path matching none of the task's new files, and a rewrite
   that adds no path, are refused; the allowance applies to verifying a task, not to `build integrate`'s
-  check of what changed meanwhile.
+  check of what changed meanwhile. `discipline tasks built` (with and without `--strict`) makes that
+  change itself (docs/proposals/tasks-cover-their-files.md §3.4): before its checks and the gate, the
+  files the task added (changed since its base and absent from it) that no unit covers go into a unit
+  by `discipline review cover`'s rule, the working tree is taken again so the units change is part of
+  what is verified, and the change then goes through the rule above. It prints a line per file added
+  (the file, the unit, the path added and what decided it), lists them in `covered` (`{path, unit,
+  why, include}`) with `--json`, and notes each in the task's Built section. Where the rule can't
+  choose (a tie, or nothing covered up to the root) it fails, the task staying building, naming each
+  file, the candidate units and `discipline review cover <file> --unit <id>`; the builder's guard lets
+  builders and repairers run that command (not a slicing agent, which may run only its `--dry-run`),
+  and their prompts say so; editing the units file itself still needs the task to own it.
+- **Which unit covers a new file** (docs/proposals/tasks-cover-their-files.md §3.1-§3.3, task
+  tasks-cover-their-files/01; decision
+  docs/decisions/2026-12-31-a-new-file-goes-to-the-unit-with-most-files-in-its-nearest-f.md):
+  `discipline review cover [FILE ...] [--unit ID] [--dry-run] [--json]` puts files under the `roots`
+  that no unit covers (with no files, every one `discipline check` reports uncovered) into a unit. The
+  rule: the unit that covers most of the covered files in the file's own folder; a folder with no
+  covered files defers to its parent, up to the folder of the file's `roots` entry. A tie, nothing
+  covered up to there, or a chosen unit whose `exclude` leaves the file out chooses nothing: the file is
+  left open, with the candidate units and the command to run with `--unit`. `--unit` chooses for every
+  file named, overriding the rule. What is added is the file's exact path, appended at the end of the
+  unit's `include`, or `<folder>/**` once for the outermost new folder whose files are all being covered
+  and all go to the same unit, so no added path matches a file the change didn't add. The units file
+  (units.yaml, or units.json while that is read, §5) is edited in place, every other line kept; a second
+  run changes nothing. It prints a line per file (the file, the path added, the unit and what decided
+  it, such as "3 of 4 covered files in src/ are in records"), `--dry-run` writes nothing, and it exits 1
+  when a file is left open. It refuses, writing nothing, exit 2: a file already in a unit, outside the
+  roots, left out by `globalExclude`, missing or ignored by git, and an unknown `--unit`. `discipline
+  tasks built` runs it for the task's new files (above).
+- **Tasks that share a path are ordered** (docs/proposals/tasks-cover-their-files.md §3.7, task
+  tasks-cover-their-files/03): two unfinished tasks (neither done nor dropped; drafts count) of one
+  proposal whose `owns` overlap (a path equal to or under the other's, a config file's two names being
+  one path) must be ordered by `depends-on`, directly or through other tasks. `discipline check`
+  reports each unordered pair as a problem, naming both tasks, the shared path and the `depends-on` that
+  orders them; the build loop refuses a slicing that leaves one (§6.5). Tasks of different proposals are
+  left to the plan, which keeps overlapping tasks apart. (The function is `tasks.unordered_overlaps`,
+  as `tasks.overlaps` already compares two lists of paths; a pair is a failing problem, not a warning:
+  assumed 2026-12-30, not confirmed; docs/assumptions/tasks-cover-their-files.md.)
+- **Widening a task's paths** (docs/proposals/tasks-cover-their-files.md §3.6, task
+  tasks-cover-their-files/04): the builder's and repairer's results may name `needsPaths`, `[{path,
+  why}]`, the files the task must change and doesn't own; their prompts ask for it only after trying
+  inside the task's paths, and say the loop runs the command. The build loop then runs `discipline
+  build widen <id> --why=TEXT -- <path>...` (the reason as one token and the paths after `--`, so a
+  reported path that looks like an option is read as a path, and refused as one), which adds the paths to a building task's `owns` and records
+  them (`widened:`), once per task. It refuses, writing nothing, with the reason: a second widening;
+  the gate's own definition (the checks of §6.3: the units, profile and project configs under both
+  their names, `.agents/overlays/`, `.agents/review-context.md`, the profile's project lens
+  checklists); the loop's state (`.claude/review/`, `.claude/build/`); `docs/`, open to every builder
+  already; a path outside the roots, or one the task owns already; a path a task that is building, or
+  built and not yet reviewed, owns. The tasks of the same proposal not started yet (draft, ready,
+  blocked) that own a widened path get the task in their `depends-on`, refused when that would make a
+  cycle. Each widening is an assumption in `docs/assumptions/<proposal>.md` naming the task, the paths
+  and the reason, with the options "confirmed" (built), "should have been a task of its own" and
+  other, and a line in the task's Built section. The loop then builds the task once more (the
+  repairer's prompt with what was widened and why), verified as after a repair, and the one repair
+  still follows when that verification fails. A refused widening, or a second request, stops the loop
+  with the reason, the task staying building. The batch repair widens nothing. (Blocked tasks ordered
+  too, docs/ and owned paths refused, and the build after a widening counted among `repairs`: assumed
+  2026-12-30, not confirmed; docs/assumptions/tasks-cover-their-files.md.)
 - **`Verified:` on every commit** (docs/proposals/gate-speed.md §3.8; decision
   docs/decisions/2026-12-14-the-verified-line-is-worked-out-from-the-records-never-from-.md): every commit says how it was
   verified in a `Verified:` line, what actually ran on the committed tree: `gate` (`gate (cached)` when
@@ -825,7 +883,8 @@ writes its tasks and builds them.
   slicing of it was prepared or its task file or start tree is gone, since what the slicing changed
   can't be told. It refuses,
   committing nothing, when the slicing left neither tasks nor a return, both, task files that don't read,
-  or changed files outside the two paths since it started (loop state under `.claude/review/` and
+  tasks of the proposal that share a path with no order between them (§6.1, "Tasks that share a path are
+  ordered"; the reason names each pair and the `depends-on` that orders it), or changed files outside the two paths since it started (loop state under `.claude/review/` and
   `.claude/build/` aside), and with `--failed`; only these refusals turn the ready tasks the slicing
   wrote into drafts, so nothing is built from a half-written set. A return is logged with its reasons
   and the loop goes on with the other proposals; a slicing agent that fails or doesn't finish, a confinement
@@ -889,7 +948,7 @@ and docs/decisions/2026-12-28-the-loops-agents-get-their-prompts-from-discipline
   prompt from the plan of the run it names: the reviewer's `--run <plan.run>`, an input's `run`; with
   neither, the latest plan. What only the loop has (a failed
   check's output, the findings to verify or fix, the delta reviewer's lenses and lists) is a JSON file
-  (`--input`): `{"fixing"}`, `{"output"}`, `{"scope", "findings"}`, `{"findings", "assume", "waiting"}`,
+  (`--input`): `{"fixing"}` (with `"widened"`, `[{path, why}]`, for the build after a widening, §6.1), `{"output"}`, `{"scope", "findings"}`, `{"findings", "assume", "waiting"}`,
   `{"units", "lenses", "fixedUnits", "built", "raised"}`, with the run it was written for (`run`).
 - **In the workflows:** every agent's prompt is a pointer to run that command first and follow what it
   prints; an agent whose command fails changes nothing and says so (a reviewer or delta reviewer with a

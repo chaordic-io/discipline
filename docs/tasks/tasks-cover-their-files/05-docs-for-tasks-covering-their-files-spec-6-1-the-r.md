@@ -1,13 +1,19 @@
 ---
 title: 'Docs for tasks covering their files: SPEC 6.1, the READMEs'' command tables, CHANGELOG, a decision'
 proposal: docs/proposals/tasks-cover-their-files.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [README.md, plugins/discipline/README.md, CHANGELOG.md, plugins/discipline/tests/test_plugin.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [tasks-cover-their-files/04] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [6.1]                  # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_plugin.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-31T00:08:34.386Z'
+base: 99dcbcd8baa9cd922856cf21c580801db5d5d807
+built: '2026-12-31T00:15:28.825Z'
+built-tree: 02ca781a2b2801b2877f9dbde29db0fc6d68ee9f
+units: [cli, feedback, gate, method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief

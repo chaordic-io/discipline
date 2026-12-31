@@ -159,8 +159,9 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
   `discipline tasks plan` names the next task that can start (`--max N` for several at once, with
   paths that don't overlap): its proposal is accepted, every task it depends on is done, no blocking
   assumption holds it, no other task or branch owns its paths, and no review run is working on its units.
-  Link a dependency only where a task builds on another's code: it then waits until that one is
-  reviewed, which is right for parallel builders and needless between tasks one builder does in order.
+  Link a dependency where a task builds on another's code, and between tasks of one proposal that own
+  the same path (`discipline check` reports an unordered pair): it then waits until that one is
+  reviewed; elsewhere that is needless between tasks one builder does in order.
 - **Building one:** `discipline tasks start <id>` (it snapshots the tree, and moves the proposal to
   `building`), build it with tests, then `discipline tasks built <id>`. That checks it before marking it
   built: its acceptance tests exist and changed, code didn't change without a test (`--no-tests

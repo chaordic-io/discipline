@@ -1,13 +1,19 @@
 ---
 title: 'Widening a task''s paths: needsPaths, the widen command, the loop''s second build, the assumption'
 proposal: docs/proposals/tasks-cover-their-files.md
-status: ready                # draft | ready | building | built | blocked | dropped
-owns: [plugins/discipline/src/discipline/build.py, plugins/discipline/tests/test_build.py, plugins/discipline/workflows/build-loop.js, plugins/discipline/tests/run_workflow.js, plugins/discipline/tests/test_build_loop.py, plugins/discipline/src/discipline/prompt.py, plugins/discipline/tests/test_prompt.py, plugins/discipline/src/discipline/tasks.py, plugins/discipline/tests/test_tasks.py] # the paths this task changes; nobody else edits them meanwhile
+status: built                # draft | ready | building | built | blocked | dropped
+owns: [plugins/discipline/src/discipline/build.py, plugins/discipline/tests/test_build.py, plugins/discipline/workflows/build-loop.js, plugins/discipline/tests/run_workflow.js, plugins/discipline/tests/test_build_loop.py, plugins/discipline/src/discipline/prompt.py, plugins/discipline/tests/test_prompt.py, plugins/discipline/src/discipline/tasks.py, plugins/discipline/tests/test_tasks.py, plugins/discipline/src/discipline/cli.py, README.md] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [tasks-cover-their-files/03] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [6.1, 6.3, 6.6]        # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_build.py, plugins/discipline/tests/test_build_loop.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-30T23:11:00.076Z'
+base: cd2e6a1115abcb82a981ac680548b7a8f9897a1c
+built: '2026-12-31T00:08:08.340Z'
+built-tree: 1166fdf0490025dd226d78c3add206ec10a18119
+units: [cli, method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -58,3 +64,11 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- The build after a widening is the repairer's prompt with `widened` in its input, and the one repair
+  still follows it: docs/decisions/2026-12-30-the-build-after-a-widening-is-the-repairer-s-prompt-with-wha.md.
+- Assumptions reported to the loop: blocked tasks are ordered too; docs/ and paths the task owns already
+  are refused; the Makefile (what the gate command runs) is not part of "the gate's own definition".
+- Not done inside the task's paths: `discipline --help` (plugins/discipline/src/discipline/cli.py) and
+  README.md's command table must name `build widen` for tests/test_plugin.py's claims tests; cli.py is in
+  no task's paths, README.md in task 05's.

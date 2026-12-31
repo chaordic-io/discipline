@@ -73,6 +73,30 @@ adapters are later phases, each a proposal of its own.
   changed answer whose change is a proposal of its own is settled with no task; its Settled line ends
   `(via docs/proposals/<name>.md)`, and the proposal's acceptance approves the work. Refused for a
   confirmed answer, with `--owns`, or when the proposal doesn't exist. Backward compatible: nothing to do.
+- **Tasks cover their own files** (docs/proposals/tasks-cover-their-files.md; docs/SPEC.md §6.1). Three
+  stops that only a person could clear no longer stop the build loop:
+  - **`discipline review cover [FILE ...] [--unit ID] [--dry-run] [--json]`** puts files that no unit
+    covers into a unit (with no files, every uncovered one): the unit covering most files in the
+    file's nearest folder that has any. It appends the exact path, or `<folder>/**` for a new folder,
+    to the unit's `include` in place, every other line kept. It exits 1 when a file is left open (a
+    tie, no unit found, or the chosen unit's `exclude` leaves it out), naming the command to run with
+    `--unit`. It refuses with exit 2, writing nothing: a file already covered, outside the roots, left
+    out by `globalExclude`, missing or ignored by git, and an unknown `--unit`.
+  - **`discipline tasks built` covers the task's new files** with it before its checks and the gate,
+    and prints and records what it added (`covered` in `--json`). Where the rule can't choose, it fails
+    naming `discipline review cover <file> --unit <id>`, which the guard lets builders and repairers
+    run.
+  - **`needsPaths` and `discipline build widen`.** The builder's and repairer's results may name
+    `needsPaths` (`[{path, why}]`), the files the task must change and doesn't own. The build loop then
+    runs `discipline build widen <id> --why=TEXT -- <path>...`, once per task, and builds the task
+    again. The widening adds the paths to the task's `owns` (`widened:` records them) and orders the
+    proposal's tasks not started yet that own them after it. Each widening is listed as an assumption
+    in `docs/assumptions/<proposal>.md`. It refuses, stopping the loop: the gate's own definition,
+    the loop's state, `docs/`, a path outside the roots, a path a task being built or awaiting review
+    owns, a second widening, and an order that would make a cycle.
+  - **A new `discipline check` problem:** two unfinished tasks of one proposal that own the same path
+    (or one a folder of the other's path) with no `depends-on` between them, directly or through other
+    tasks. The build loop refuses a slicing that leaves such a pair.
 
 ### Migration
 
@@ -109,6 +133,12 @@ adapters are later phases, each a proposal of its own.
   one you don't want. A project's own copy of a workflow keeps working: the workflows get the settings
   from the CLI (`discipline review plan`, `discipline build plan`), never from the files. Since the
   checks compare configs by value, the migration alone makes no unit stale.
+- **Tasks that share a path.** A repository with unfinished tasks of one proposal (draft, ready,
+  building, built and not yet reviewed, or blocked) that own the same path with no order between them
+  fails `discipline check` until a `depends-on` orders them. The problem names both tasks, the path and
+  the line to add (`depends-on: [<id>]` in the later task's file). Order them in the order they should
+  be built. Done and dropped tasks, and tasks of different proposals, are not compared. Nothing else
+  to do: `review cover`, the covering in `tasks built` and the widening need no setting.
 - `/discipline:upgrade` applies the template merges above (step 3) and the configs' migration (step 4),
   and changes nothing else for this release.
 

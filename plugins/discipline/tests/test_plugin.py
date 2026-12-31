@@ -1723,7 +1723,7 @@ class ConfigsInYamlDocsTest(unittest.TestCase):
             self.assertNotIn('"human": true', text)
 
     def test_the_unreleased_notes_name_the_migration_and_the_command_exists(self) -> None:
-        unreleased = " ".join(self.CHANGELOG.split("\n## Unreleased\n", 1)[1].split("\n## ", 1)[0].split())
+        unreleased = release_notes(self, self.CHANGELOG, "**Configs in YAML**")
         migration = unreleased.split("### Migration", 1)[1]
         configs = migration.split("**Configs in YAML.**", 1)[1].split(" - ", 1)[0]
         for claim in ("`discipline config migrate --dry-run`", "`discipline config migrate`", "until 1.0",
@@ -1747,6 +1747,119 @@ class ConfigsInYamlDocsTest(unittest.TestCase):
                       "two sources of truth", "`discipline config migrate [--dry-run]`", "until 1.0", "edits"):
             self.assertIn(claim, part, claim)
         proposal = (REPO / "docs/proposals/configs-in-yaml.md").read_text().split("\n---\n", 1)[0]
+        self.assertIn(self.DECISION, proposal)
+
+
+def release_notes(test: unittest.TestCase, changelog: str, marker: str) -> str:
+    """The one CHANGELOG section that says `marker`, whitespace collapsed, found by what only it says, not by a
+    literal `## Unreleased` heading, so releasing it (the dated `## <version> (YYYY-MM-DD)` heading
+    `.github/release.py` asks for) keeps the gate green, as HarnessIndependenceDocsTest.notes_in does."""
+    found = [FeedbackLoopDocsTest.section(test, changelog, heading)
+             for heading in re.findall(r"^## (?:Unreleased\b|\d+\.\d+\.\d+\b).*$", changelog, re.M)]
+    found = [section for section in found if marker in section]
+    test.assertEqual(len(found), 1, f"one CHANGELOG section says {marker}")
+    return " ".join(found[0].split("\n", 2)[2].split())
+
+
+class ReleaseNotesTest(unittest.TestCase):
+    """`release_notes` finds a feature's notes before and after their release (review finding cli#1)."""
+
+    CHANGELOG = (REPO / "CHANGELOG.md").read_text()
+
+    def test_releasing_the_notes_keeps_them_found(self) -> None:
+        # Regression: the notes were found only under a literal `## Unreleased`, so the release commit,
+        # which dates that heading, raised IndexError and turned the gate red.
+        released = re.sub(r"^## Unreleased$", "## 9.9.0 (2027-01-05)", self.CHANGELOG, count=1, flags=re.M)
+        self.assertNotIn("\n## Unreleased\n", released)
+        for marker in ("**Tasks cover their own files**", "**Configs in YAML**"):
+            self.assertEqual(release_notes(self, released, marker), release_notes(self, self.CHANGELOG, marker))
+        newer = released.replace("\n## 9.9.0 (2027-01-05)\n", "\n## Unreleased\n\nSomething newer.\n\n## 9.9.0 (2027-01-05)\n", 1)
+        self.assertEqual(release_notes(self, newer, "**Tasks cover their own files**"),
+                         release_notes(self, self.CHANGELOG, "**Tasks cover their own files**"))
+        with self.assertRaisesRegex(AssertionError, "one CHANGELOG section says"):
+            release_notes(self, self.CHANGELOG, "**No such feature**")
+
+
+class TasksCoverTheirFilesDocsTest(unittest.TestCase):
+    """docs/proposals/tasks-cover-their-files.md §6 step 5 (task tasks-cover-their-files/05; E10, "claims match
+    the code"): the README's command table and the plugin README's command list name only commands the CLI
+    has, and name `review cover` and `build widen`; the release notes name what was built, with the
+    migration for tasks that share a path; the spec describes it and links the maintainer's decision."""
+
+    README = (REPO / "README.md").read_text()
+    PLUGIN_README = (PLUGIN / "README.md").read_text()
+    CHANGELOG = (REPO / "CHANGELOG.md").read_text()
+    SPEC = (REPO / "docs/SPEC.md").read_text()
+    DECISION = "docs/decisions/2026-12-31-a-new-file-goes-to-the-unit-with-most-files-in-its-nearest-f.md"
+
+    def table_rows(self) -> dict[str, str]:
+        """The README's command table: {the first cell, the row}."""
+        table = FeedbackLoopDocsTest.section(self, self.README, "## The `discipline` command")
+        return {row.split(" | ", 1)[0]: row for row in table.splitlines() if row.startswith("| `discipline")}
+
+    def subcommands(self, command: str) -> set[str]:
+        usage = subprocess.run([DISCIPLINE, command, "--help"], capture_output=True, text=True).stdout
+        return cli_subcommands(usage) or set()
+
+    def test_the_readme_table_names_review_cover_and_build_widen_as_the_cli_has_them(self) -> None:
+        self.assertIn("cover", self.subcommands("review"))
+        self.assertIn("widen", self.subcommands("build"))
+        rows = self.table_rows()
+        cover = [first for first in rows if first.startswith("| `discipline review cover")]
+        self.assertEqual(len(cover), 1, "one row for `discipline review cover`")
+        span = re.search(r"`(discipline review cover[^`]*)`", cover[0]).group(1)
+        self.assertIsNone(command_span_error(span))
+        for flag in ("--unit", "--dry-run", "--json"):  # every flag the command has, in its row
+            self.assertIn(flag, span, flag)
+        build = [first for first in rows if first.startswith("| `discipline build ")]
+        self.assertEqual(len(build), 1)
+        self.assertRegex(build[0], r"(?<![\w-])widen(?![\w-])")
+        self.assertIn("`widen <id> --why <text> -- <path>...`", rows[build[0]])
+        self.assertIn("listed as an assumption", rows[build[0]])
+
+    def test_the_plugin_readme_lists_exactly_the_cli_s_commands(self) -> None:
+        from discipline import cli  # noqa: PLC0415
+        listed = " ".join(self.PLUGIN_README.split("`discipline help` lists the commands:", 1)[1].split("\n\n", 1)[0].split())
+        names = {item.split()[0] for item in re.findall(r"`([^`]+)`", listed)}
+        self.assertEqual(names, set(cli.COMMANDS))
+        for grouped in ("`review …`", "`build …`"):  # where `review cover` and `build widen` live
+            self.assertIn(grouped, listed)
+
+    def test_the_unreleased_notes_name_what_was_built_and_the_migration(self) -> None:
+        unreleased = release_notes(self, self.CHANGELOG, "**Tasks cover their own files**")
+        changes, migration = unreleased.split("### Migration", 1)
+        entry = changes.split("**Tasks cover their own files**", 1)[1]
+        for claim in ("`discipline review cover [FILE ...] [--unit ID] [--dry-run] [--json]`",
+                      "**`discipline tasks built` covers the task's new files**", "`covered`",
+                      "`needsPaths`", "`discipline build widen <id> --why=TEXT -- <path>...`", "once per task",
+                      "`docs/assumptions/<proposal>.md`", "**A new `discipline check` problem:**",
+                      # the exit codes and refusals as docs/SPEC.md §6.1 and review.cmd_cover have them (gate#1)
+                      "exits 1 when a file is left open", "It refuses with exit 2, writing nothing",
+                      "missing or ignored by git", "an unknown `--unit`"):
+            self.assertIn(claim, entry, claim)
+        for span in sorted(set(re.findall(r"`(discipline [^`]+)`", entry))):
+            self.assertIsNone(command_span_error(span), span)
+        shared = migration.split("**Tasks that share a path.**", 1)[1].split(" - ", 1)[0]
+        for claim in ("fails `discipline check`", "until a `depends-on` orders them", "`depends-on: [<id>]`"):
+            self.assertIn(claim, shared, claim)
+        # The fix the migration names is the one the problem prints.
+        first = tasks.Task(id="p/01", path=REPO / "docs/tasks/p/01-a.md", proposal="docs/proposals/p.md", status="ready")
+        second = tasks.Task(id="p/02", path=REPO / "docs/tasks/p/02-b.md", proposal="docs/proposals/p.md", status="ready")
+        self.assertIn("`depends-on: [p/01]`", tasks.overlap_problem(first, second, "src/x.py"))
+
+    def test_the_spec_describes_covering_widening_and_ordering_and_links_the_decision(self) -> None:
+        part = self.SPEC.split("- **New files and units.yaml**", 1)[1].split("- **`Verified:` on every commit**", 1)[0]
+        part = " ".join(part.split())
+        for claim in ("**Which unit covers a new file**", "`discipline review cover [FILE ...] [--unit ID] [--dry-run] [--json]`",
+                      "most of the covered files in the file's own folder", "`<folder>/**`", "exits 1",
+                      "exit 2", "**Tasks that share a path are ordered**", "**Widening a task's paths**",
+                      "`needsPaths`", "once per task", "`discipline tasks built` (with and without `--strict`)"):
+            self.assertIn(claim, part, claim)
+        self.assertIn(self.DECISION, part)
+        decision = (REPO / self.DECISION).read_text()
+        for claim in ("decided-by: people", "people: [maintainer]", "Q1 (a)", "Q2 (b)", "## Alternatives turned down"):
+            self.assertIn(claim, decision, claim)
+        proposal = (REPO / "docs/proposals/tasks-cover-their-files.md").read_text().split("\n---\n", 1)[0]
         self.assertIn(self.DECISION, proposal)
 
 

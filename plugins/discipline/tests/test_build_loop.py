@@ -11,6 +11,8 @@ SCRIPT = str(PLUGIN / "workflows" / "build-loop.js")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_prompt import command_of, follow  # noqa: E402
 from test_tasks import PROPOSAL, TaskRepo  # noqa: E402
+from test_proposals import FILLED as PROPOSAL_TEXT  # noqa: E402
+from test_team import Repo  # noqa: E402
 
 
 class LoopRepo(TaskRepo):
@@ -303,6 +305,156 @@ class BuildLoopTest(unittest.TestCase):
         # a repair that could not be confined wrote no task file: nothing to clear
         out = self.run_loop(self.happy(**{"built:invoicing/01": fail, "resume:invoicing/01": {"ok": False, "output": "x"}}))
         self.assertNotIn("release:invoicing/01", out["prompts"])
+
+    # docs/proposals/tasks-cover-their-files.md §3.6 (task 04): a builder or repairer that can't finish inside the
+    # task's paths names them (`needsPaths`); the loop widens them once and builds the task once more.
+    NEEDS = [{"path": "tests/test_init.py", "why": "pins the old template"}, {"path": "README.md", "why": "links the renamed file"}]
+    FAIL = {"ok": False, "output": "tests/test_init.py fails: it pins the old template"}
+
+    def test_a_repair_reporting_needs_paths_leads_to_a_widening_and_a_second_build(self):
+        stuck = {**BUILT, "finished": False, "problems": ["tests/test_init.py pins the old template"], "needsPaths": self.NEEDS}
+        out = self.run_loop(self.happy(**{"built:invoicing/01": self.FAIL, "resume:invoicing/01": OK, "repair:invoicing/01": stuck,
+                                          "widen:invoicing/01": OK, "resume-widened:invoicing/01": OK,
+                                          "rebuild:invoicing/01": BUILT, "built-widened:invoicing/01": OK}))
+        r, p = out["result"], out["prompts"]
+        self.assertEqual((r["built"], r["committed"], r["stopped"]), (["invoicing/01"], ["invoicing/01"], "nothing left to build"))
+        self.assertEqual(r["widened"], [{"id": "invoicing/01", "paths": ["tests/test_init.py", "README.md"]}])
+        self.assertEqual(r["run"]["repairs"], 2)  # the repair, and the build after the widening
+        self.assertIn("run exactly `discipline build widen invoicing/01 --why='tests/test_init.py: pins the old template; "
+                      "README.md: links the renamed file' -- tests/test_init.py README.md`", p["widen:invoicing/01"])
+        self.assertIn("discipline build prepare invoicing/01 --resume`", p["resume-widened:invoicing/01"])
+        self.assertEqual(json.loads(p["resume-widened:invoicing/01"].rsplit("\n", 1)[1]),
+                         {"fixing": "- tests/test_init.py pins the old template", "widened": self.NEEDS})
+        self.assertEqual(command_of(p["rebuild:invoicing/01"]),
+                         ["repairer", "invoicing/01", "--input", ".claude/build/prompts/rebuild-invoicing-01.json"])
+        self.assertEqual(out["types"]["rebuild:invoicing/01"], "discipline:builder")
+        self.assertIn("The loop widened the task's paths for what could not be done inside them: tests/test_init.py (pins the "
+                      "old template); README.md (links the renamed file).", rendered(out, "rebuild:invoicing/01"))
+        self.assertIn("build integrate invoicing/01 && discipline tasks built invoicing/01 --strict", p["built-widened:invoicing/01"])
+        self.assertNotIn("built-again:invoicing/01", p)  # the repair asked for paths: it isn't verified as if finished
+        self.assertNotIn("release:invoicing/01", p)  # the resume after the widening writes the task file again
+        self.assertTrue(any("widened by tests/test_init.py, README.md" in line for line in out["logs"]))
+        by = {s["label"]: s for s in r["steps"]}
+        self.assertEqual((by["rebuild:invoicing/01"]["role"], by["rebuild:invoicing/01"]["result"]), ("repairer", "finished"))
+
+    def test_a_builder_reporting_needs_paths_is_widened_and_built_once_more(self):
+        stuck = {**BUILT, "finished": False, "problems": [], "needsPaths": self.NEEDS[:1]}
+        out = self.run_loop(self.happy(**{"build:invoicing/01": stuck, "widen:invoicing/01": OK, "resume-widened:invoicing/01": OK,
+                                          "rebuild:invoicing/01": BUILT, "built-widened:invoicing/01": OK}))
+        r, p = out["result"], out["prompts"]
+        self.assertEqual((r["built"], r["committed"]), (["invoicing/01"], ["invoicing/01"]))
+        self.assertNotIn("built:invoicing/01", p)  # not verified as if it were finished
+        self.assertNotIn("repair:invoicing/01", p)
+        self.assertEqual(json.loads(p["resume-widened:invoicing/01"].rsplit("\n", 1)[1]),
+                         {"fixing": "- (nothing else reported)", "widened": self.NEEDS[:1]})
+        # the build after the widening fails verification: it still gets the one repair
+        out = self.run_loop(self.happy(**{"build:invoicing/01": stuck, "widen:invoicing/01": OK, "resume-widened:invoicing/01": OK,
+                                          "rebuild:invoicing/01": BUILT, "built-widened:invoicing/01": self.FAIL,
+                                          "resume:invoicing/01": OK, "repair:invoicing/01": BUILT, "built-again:invoicing/01": OK}))
+        self.assertEqual(out["result"]["committed"], ["invoicing/01"])
+        self.assertIn("pins the old template", rendered(out, "repair:invoicing/01"))
+
+    def test_paths_that_look_like_options_are_passed_after_a_double_dash(self):
+        # a reported path such as `--help` would otherwise be read as `build widen`'s own flag (usage, exit 0)
+        stuck = {**BUILT, "finished": False, "needsPaths": [{"path": "--help", "why": "x"}, {"path": "-h", "why": "y"}]}
+        out = self.run_loop(self.happy(**{"build:invoicing/01": stuck, "widen:invoicing/01": {"ok": False, "output": "not a repository path"}}))
+        self.assertIn("run exactly `discipline build widen invoicing/01 --why='--help: x; -h: y' -- --help -h`",
+                      out["prompts"]["widen:invoicing/01"])
+        self.assertIn("could not widen its paths", out["result"]["stopped"])
+
+    def test_a_reason_starting_with_dash_h_is_one_token(self):
+        # the reason starts with the first path: `--why '-h: y'` would read `-h: y` as the help option (exit 2)
+        stuck = {**BUILT, "finished": False, "needsPaths": [{"path": "-h", "why": "y"}, {"path": "--help", "why": "x"}]}
+        out = self.run_loop(self.happy(**{"build:invoicing/01": stuck, "widen:invoicing/01": {"ok": False, "output": "not a repository path"}}))
+        self.assertIn("run exactly `discipline build widen invoicing/01 --why='-h: y; --help: x' -- -h --help`",
+                      out["prompts"]["widen:invoicing/01"])
+        self.assertIn("could not widen its paths", out["result"]["stopped"])
+
+    def test_a_failed_resume_after_the_widening_stops_without_a_rebuild(self):
+        stuck = {**BUILT, "finished": False, "needsPaths": self.NEEDS[:1]}
+        out = self.run_loop(self.happy(**{"build:invoicing/01": stuck, "widen:invoicing/01": OK,
+                                          "resume-widened:invoicing/01": {"ok": False, "output": "another task file is in place"}}))
+        r, p = out["result"], out["prompts"]
+        self.assertEqual((r["built"], r["committed"]), ([], []))
+        self.assertNotIn("rebuild:invoicing/01", p)
+        self.assertNotIn("release-widened:invoicing/01", p)  # the resume wrote no task file: nothing to clear
+        self.assertIn("could not confine the build after widening to the task: another task file is in place", r["failures"][0]["why"])
+        self.assertIn("failed verification and stays building", r["stopped"])
+
+    def test_a_rebuild_that_returns_nothing_clears_its_task_file_and_stops(self):
+        stuck = {**BUILT, "finished": False, "needsPaths": self.NEEDS[:1]}
+        out = self.run_loop(self.happy(**{"build:invoicing/01": stuck, "widen:invoicing/01": OK, "resume-widened:invoicing/01": OK,
+                                          "rebuild:invoicing/01": None, "release-widened:invoicing/01": OK}))
+        r, p = out["result"], out["prompts"]
+        self.assertEqual((r["built"], r["committed"]), ([], []))
+        self.assertIn("discipline build integrate invoicing/01`", p["release-widened:invoicing/01"])
+        self.assertNotIn("built-widened:invoicing/01", p)
+        self.assertNotIn("repair:invoicing/01", p)
+        self.assertIn("the build after widening its paths failed", r["failures"][0]["why"])
+        self.assertIn("failed verification and stays building", r["stopped"])
+
+    def test_an_unfinished_rebuild_gets_the_one_repair(self):
+        stuck = {**BUILT, "finished": False, "needsPaths": self.NEEDS[:1]}
+        unfinished = {**BUILT, "finished": False, "problems": ["the README link is still broken"]}
+        out = self.run_loop(self.happy(**{"build:invoicing/01": stuck, "widen:invoicing/01": OK, "resume-widened:invoicing/01": OK,
+                                          "rebuild:invoicing/01": unfinished, "resume:invoicing/01": OK,
+                                          "repair:invoicing/01": BUILT, "built-again:invoicing/01": OK}))
+        r, p = out["result"], out["prompts"]
+        self.assertEqual((r["built"], r["committed"]), (["invoicing/01"], ["invoicing/01"]))
+        self.assertNotIn("built-widened:invoicing/01", p)  # not verified as if it were finished
+        self.assertNotIn("release-widened:invoicing/01", p)  # the repair's resume writes the task file again
+        self.assertIn("The build after widening its paths stopped before finishing", rendered(out, "repair:invoicing/01"))
+        self.assertIn("the README link is still broken", rendered(out, "repair:invoicing/01"))
+        self.assertIn("built-again:invoicing/01", p)
+        self.assertEqual(r["run"]["repairs"], 2)
+
+    def test_a_second_request_for_paths_stops_the_loop(self):
+        stuck = {**BUILT, "finished": False, "needsPaths": self.NEEDS[:1]}
+        again = {**BUILT, "finished": False, "needsPaths": [{"path": "src/other.py", "why": "imports it too"}]}
+        out = self.run_loop(self.happy(**{"build:invoicing/01": stuck, "widen:invoicing/01": OK, "resume-widened:invoicing/01": OK,
+                                          "rebuild:invoicing/01": again, "release-widened:invoicing/01": OK,
+                                          "plan:2": plan([task("invoicing/02")])}))
+        r, p = out["result"], out["prompts"]
+        self.assertEqual((r["built"], r["committed"]), ([], []))
+        self.assertIn("invoicing/01 asked to widen its paths a second time (src/other.py): one widening per task; a person "
+                      "decides", r["stopped"])
+        self.assertIn("asked to widen its paths a second time", r["failures"][0]["why"])
+        self.assertEqual(sum(1 for label in p if label.startswith("widen:")), 1)  # the command runs once
+        self.assertIn("discipline build integrate invoicing/01`", p["release-widened:invoicing/01"])
+        self.assertNotIn("built-widened:invoicing/01", p)
+        self.assertNotIn("prepare:invoicing/02", p)  # the loop stopped
+        self.assertNotIn("commit:1", p)
+
+    def test_a_refused_widening_stops_the_loop_with_the_reason(self):
+        refused = {"ok": False, "output": "invoicing/01's paths are not widened: tests/test_init.py: invoicing/02, which is building, owns tests/"}
+        stuck = {**BUILT, "finished": False, "needsPaths": self.NEEDS[:1]}
+        out = self.run_loop(self.happy(**{"built:invoicing/01": self.FAIL, "resume:invoicing/01": OK, "repair:invoicing/01": stuck,
+                                          "widen:invoicing/01": refused, "release:invoicing/01": OK}))
+        r, p = out["result"], out["prompts"]
+        self.assertEqual((r["built"], r["committed"]), ([], []))
+        self.assertIn("invoicing/01 could not widen its paths", r["stopped"])
+        self.assertIn("invoicing/02, which is building, owns tests/", r["stopped"])
+        self.assertIn("its paths could not be widened by tests/test_init.py", r["failures"][0]["why"])
+        self.assertNotIn("resume-widened:invoicing/01", p)
+        self.assertNotIn("widened", r)
+        # the repair's task file is cleared: nothing integrates after it
+        self.assertIn("discipline build integrate invoicing/01`", p["release:invoicing/01"])
+        # a builder's refused request: its work was integrated already, no task file to clear
+        out = self.run_loop(self.happy(**{"build:invoicing/01": stuck, "widen:invoicing/01": refused}))
+        self.assertNotIn("release:invoicing/01", out["prompts"])
+        self.assertIn("could not widen its paths", out["result"]["stopped"])
+
+    def test_the_builder_and_repairer_results_have_needs_paths_and_the_batch_repairer_s_not(self):
+        out = self.run_loop(self.happy(**{"built:invoicing/01": self.FAIL, "resume:invoicing/01": OK, "repair:invoicing/01": BUILT,
+                                          "built-again:invoicing/01": OK}))
+        for label in ("build:invoicing/01", "repair:invoicing/01"):
+            needs = out["schemas"][label]["properties"]["needsPaths"]
+            self.assertEqual((needs["type"], needs["items"]["required"]), ("array", ["path", "why"]), label)
+            self.assertNotIn("needsPaths", out["schemas"][label]["required"])  # optional: most builds need none
+        fixed = {**BUILT, "assumptions": []}
+        out = self.run_loop(self.batch_of_two(**{"commit:3": self.GATE_FAILED, "confine:3": OK, "batch-repair:3": fixed,
+                                                 "unconfine:3": OK, "commit-again:3": OK}))
+        self.assertNotIn("needsPaths", out["schemas"]["batch-repair:3"]["properties"])
 
     def test_the_review_covers_the_units_the_task_changed_and_the_commit_needs_them_reviewed(self):
         recorded = {"ok": True, "output": 'built\n' + json.dumps({"id": "invoicing/01", "units": ["billing", "docs"]})}
@@ -1086,6 +1238,68 @@ class SlicingTest(unittest.TestCase):
         self.assertEqual(out["result"]["skipped"], skipped)
         self.assertNotIn("confine-slice:billing", out["prompts"])
 
+
+
+class OverlappingSliceTest(unittest.TestCase):
+    """docs/proposals/tasks-cover-their-files.md §3.7, task 03: the loop's `build integrate --slice` refuses a
+    slicing whose tasks share a path with no order between them, and holds them back as drafts; ordered,
+    it is accepted. Real git repositories (the step the loop runs after its slicing agent)."""
+
+    def setUp(self):
+        self.repo = Repo()
+        self.repo.write("docs/proposals/invoicing.md", PROPOSAL_TEXT)
+        self.repo.commit("propose invoicing")
+        self.assertEqual(self.repo.run("proposals", "accept", "invoicing", "--by", "maintainer").returncode, 0)
+        self.repo.git("add", "-A")
+        self.repo.git("commit", "-q", "-m", "Accept invoicing\n\nProposal: invoicing\nAccepted-by: maintainer")
+
+    def tearDown(self):
+        self.repo.close()
+
+    def ok(self, *args: str) -> str:
+        r = self.repo.run(*args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def status_of(self, rel: str) -> str:
+        line = next(l for l in (self.repo.root / rel).read_text().splitlines() if l.startswith("status:"))
+        return line.split(":", 1)[1].split("#")[0].strip()
+
+    def test_two_overlapping_unordered_tasks_are_refused_and_held_back_as_drafts(self):
+        before = self.repo.git("rev-parse", "HEAD")
+        self.ok("build", "prepare", "--slice", "invoicing")
+        a = self.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/", "tests/test_billing.py").strip()
+        b = self.ok("tasks", "new", "Pages", "--proposal", "invoicing", "--owns", "src/pages/", "tests/test_billing.py").strip()
+        r = self.repo.run("build", "integrate", "--slice", "invoicing", "--commit")
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("the tasks of invoicing are not written: tasks that share a path must be ordered: tasks invoicing/01 "
+                      "and invoicing/02 of one proposal both own tests/test_billing.py with no order between them: "
+                      f"add `depends-on: [invoicing/01]` to {b}", r.stderr)
+        self.assertIn("held back as drafts: invoicing/01, invoicing/02", r.stderr)
+        self.assertEqual((self.status_of(a), self.status_of(b)), ("draft", "draft"))
+        self.assertEqual(self.repo.git("rev-parse", "HEAD"), before)  # nothing committed
+        self.assertFalse((self.repo.root / ".claude/build/task.json").exists())  # the guard is released
+
+    def test_ordered_they_are_accepted_and_committed(self):
+        self.ok("build", "prepare", "--slice", "invoicing")
+        self.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/", "tests/test_billing.py")
+        self.ok("tasks", "new", "Totals", "--proposal", "invoicing", "--owns", "src/billing/totals.py")  # under 01's folder
+        self.ok("tasks", "new", "Pages", "--proposal", "invoicing", "--owns", "tests/test_billing.py", "--depends-on", "invoicing/02")
+        self.repo.write("docs/tasks/invoicing/02-totals.md", (self.repo.root / "docs/tasks/invoicing/02-totals.md").read_text()
+                        .replace("depends-on: []", "depends-on: [invoicing/01]"))
+        done = json.loads(self.ok("build", "integrate", "--slice", "invoicing", "--commit").strip().splitlines()[-1])
+        self.assertEqual((done["outcome"], done["tasks"], done["drafts"]), ("tasks", ["invoicing/01", "invoicing/02", "invoicing/03"], []))
+        self.assertTrue(done["committed"])
+        self.assertEqual(self.status_of("docs/tasks/invoicing/03-pages.md"), "ready")
+
+    def test_the_slicer_is_told_to_order_them(self):
+        r = LoopRepo(plan([])["settings"])
+        try:
+            text = r.ok("prompt", "slicer", "invoicing")
+        finally:
+            r.close()
+        self.assertIn("tasks that own the same path, or one a folder of the other's path, must be ordered with "
+                      "`--depends-on`, or the loop refuses the slicing", text)
 
 if __name__ == "__main__":
     unittest.main()

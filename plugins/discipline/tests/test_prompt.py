@@ -149,6 +149,49 @@ class BuildRolesTest(unittest.TestCase):
         self.assertIn("Work in the repository root.", text)
         self.assertIn(BLOCKING_BAR, text)
 
+    def test_the_builder_and_repairer_name_review_cover_and_the_command_exists(self):
+        """docs/proposals/tasks-cover-their-files.md §3.5 and E10 (claims match the code): both prompts say new
+        files are covered when the task is verified and name the command to run when verification asks for a
+        unit; that command, with the flag it shows, is one the CLI has."""
+        r = self.repo
+        for text in (r.prompt("builder", "invoicing/01"),
+                     r.prompt("repairer", "invoicing/01", "--input", r.input({"fixing": "x"}, "cover.json"))):
+            self.assertIn("New files are put in review units when the task is verified; when verification asks for a "
+                          "unit, run the command it names (`discipline review cover <file> --unit <id>`).", text)
+        named = re.findall(r"`discipline review cover ([^`]*)`", prompt.COVER)
+        self.assertEqual(named, ["<file> --unit <id>"])
+        help_text = r.run("review", "cover", "--help")
+        self.assertEqual(help_text.returncode, 0, help_text.stderr)
+        self.assertIn("--unit", help_text.stdout)
+        self.assertIn("[files ...]", help_text.stdout)
+
+    def test_the_builder_and_repairer_ask_for_needs_paths_and_the_command_they_name_exists(self):
+        """docs/proposals/tasks-cover-their-files.md §3.6 and E10: both prompts ask for `needsPaths` only after
+        trying inside the task's paths, say the loop (not the agent) runs `discipline build widen`, and that
+        command, with the flag the loop gives it, is one the CLI has."""
+        r = self.repo
+        for text in (r.prompt("builder", "invoicing/01"),
+                     r.prompt("repairer", "invoicing/01", "--input", r.input({"fixing": "x"}, "needs.json"))):
+            self.assertIn(prompt.NEEDS_PATHS, text)
+        self.assertIn("If, after trying inside those paths,", prompt.NEEDS_PATHS)
+        self.assertIn("`discipline build widen`, which the loop runs, not you", prompt.NEEDS_PATHS)
+        help_text = r.run("build", "widen", "--help")
+        self.assertEqual(help_text.returncode, 0, help_text.stderr)
+        self.assertIn("--why TEXT", help_text.stdout)
+        self.assertIn("PATH [PATH ...]", help_text.stdout)
+
+    def test_the_build_after_a_widening_is_told_what_was_widened_and_why(self):
+        r = self.repo
+        widened = [{"path": "tests/test_init.py", "why": "pins the old template"}, {"path": "README.md", "why": ""}]
+        text = r.prompt("repairer", "invoicing/01", "--input", r.input({"fixing": "- the tests fail", "widened": widened}))
+        self.assertIn("The loop widened the task's paths for what could not be done inside them: tests/test_init.py "
+                      "(pins the old template); README.md (no reason given). They are in the paths above now. Build the "
+                      "task once more with them; that was its one widening: if it still needs others, return them under "
+                      "`needsPaths` and the loop stops for a person.", text)
+        self.assertNotIn("The loop widened", r.prompt("repairer", "invoicing/01", "--input", r.input({"fixing": "x"})))
+        for bad in ({"fixing": "x", "widened": "tests/"}, {"fixing": "x", "widened": [{"why": "no path"}]}):
+            self.assertIn("`widened`", r.fails("repairer", "invoicing/01", "--input", r.input(bad, "bad.json")))
+
     def test_the_batch_repairer_gets_every_brief_their_joint_paths_and_the_failure(self):
         r = self.repo
         gate = r.input({"output": "nothing committed: the gate (`true`) fails:\nFAIL test_x"})
@@ -171,6 +214,9 @@ class BuildRolesTest(unittest.TestCase):
                                         "(docs/proposals/invoicing.md) inside the build-loop workflow."), text[:200])
         self.assertIn('`discipline tasks new "<title>" --proposal invoicing ...`', text)
         self.assertIn("Change only docs/tasks/invoicing/ and, for a return, docs/proposals/invoicing.md", text)
+        # tasks-cover-their-files/03: tasks of one proposal that share a path must be ordered
+        self.assertIn("tasks that own the same path, or one a folder of the other's path, must be ordered with "
+                      "`--depends-on`, or the loop refuses the slicing", text)
         self.assertIn("no proposal docs/proposals/nope.md", self.repo.fails("slicer", "nope"))
 
 
@@ -386,7 +432,17 @@ class TemplateTest(unittest.TestCase):
             "owns": ["src/billing/", "src/x.py"], "brief": "---\ntitle: x\n---\n## Brief\nBuild it.\n"}
     BUILDER = ('You are building task invoicing/01 ("Numbers "quoted"") of an accepted proposal.\nWork in the repository root.\n\n'
                "The task file (docs/tasks/invoicing/01-numbers.md), your brief:\n-----\n---\ntitle: x\n---\n## Brief\nBuild it.\n\n"
-               "-----\n\nIt owns: src/billing/, src/x.py (and you may update docs/). Stay inside those paths.\n\nFollow the builder's "
+               # The sentence on new files was added by docs/proposals/tasks-cover-their-files.md §3.5 (task 02).
+               "-----\n\nIt owns: src/billing/, src/x.py (and you may update docs/). Stay inside those paths. New files are "
+               "put in review units when the task is verified; when verification asks for a unit, run the command it names "
+               "(`discipline review cover <file> --unit <id>`). "
+               # The request for `needsPaths` was added by docs/proposals/tasks-cover-their-files.md §3.6 (task 04).
+               "If, after trying inside those paths, the task can't be finished without changing files it doesn't own "
+               "(a test that pins the old behaviour, a link to a renamed file), don't change them: return them under "
+               "`needsPaths` (each {path, why}) with finished=false. The loop then adds them to the task's paths, once "
+               "per task (`discipline build widen`, which the loop runs, not you; listed as an assumption for people to "
+               "confirm), and builds the task again; it never widens into the gate's own definition, the review state or "
+               "the paths of a task being built.\n\nFollow the builder's "
                "rules (CLAUDE.md and /discipline:working: spec first, tests in the same change, assumptions built on and reported, "
                "never commit). While iterating run targeted checks (one module); before you finish, run the fast gate: make lint. "
                "The loop runs the full gate (make check) itself.\nReturn finished=true only when the task is built and your fast "

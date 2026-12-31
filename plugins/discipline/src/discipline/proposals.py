@@ -74,7 +74,6 @@ REFUSALS = {
 }
 
 _COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
-_FENCE = re.compile(r"^\s*(```|~~~)")
 _NUMBERED = re.compile(r"^\s*\d+[.)]\s+\S")
 _QUESTION = re.compile(r"^(\d+)[.)]\s+\S")
 _RANGE = re.compile(r"\bQ(\d+)\s*(?:to|-|–|—)\s*Q?(\d+)\b")
@@ -93,7 +92,7 @@ def sections(body: str) -> list[tuple[str, str]]:
     out: list[tuple[str, list[str]]] = []
     fenced = False
     for line in body.splitlines(keepends=True):
-        if _FENCE.match(line):
+        if frontmatter.FENCE.match(line):
             fenced = not fenced
         if not fenced and line.startswith("## "):
             out.append((line[3:].strip(), []))
@@ -365,7 +364,7 @@ def _add_answer(text: str, line: str) -> str:
     lines = text.splitlines(keepends=True)
     fenced, heads = False, []
     for i, l in enumerate(lines):
-        if _FENCE.match(l):
+        if frontmatter.FENCE.match(l):
             fenced = not fenced
         if not fenced and l.startswith("## "):
             heads.append((i, l[3:].strip()))
@@ -482,7 +481,7 @@ def _insert_section(text: str, section: str) -> str:
     lines = text.splitlines(keepends=True)
     fenced, at = False, len(lines)
     for i, l in enumerate(lines):
-        if _FENCE.match(l):
+        if frontmatter.FENCE.match(l):
             fenced = not fenced
         if not fenced and l.startswith("## ") and l[3:].strip().lower().startswith("built"):
             at = i

@@ -1979,5 +1979,177 @@ class SlicingTest(unittest.TestCase):
         self.assertEqual(self.repo.git("status", "--porcelain"), "")
 
 
+class WidenTest(unittest.TestCase):
+    """`discipline build widen` (docs/proposals/tasks-cover-their-files.md §3.6, task 04): a building task's
+    paths are widened once, by paths checked first; refused with the reason and nothing written; the
+    not-started tasks of its proposal owning them are ordered after it; the widening is an assumption. Real git
+    repositories in temporary folders."""
+
+    NUMBERS = "docs/tasks/invoicing/01-numbers.md"
+    PAGES = "docs/tasks/invoicing/02-pages.md"
+    LIST = "docs/assumptions/invoicing.md"
+
+    def setUp(self):
+        self.repo = r = TaskRepo()
+        r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/", "tests/billing/")
+        r.ok("tasks", "new", "Pages", "--proposal", "invoicing", "--owns", "src/pages/", "tests/pages/",
+             "--depends-on", "invoicing/01")
+        units = r.read_config("units")
+        units["roots"] = ["src/", "tests/"]
+        r.write_config("units", units)
+        r.commit("tasks")
+        r.ok("tasks", "start", "invoicing/01")
+
+    def tearDown(self):
+        self.repo.close()
+
+    def widen(self, *args: str, why: str = "pins the old numbers") -> subprocess.CompletedProcess:
+        return self.repo.run("build", "widen", "invoicing/01", *args, "--why", why)
+
+    def records(self) -> dict:
+        r = self.repo
+        return {rel: (r.root / rel).read_text() if (r.root / rel).exists() else None for rel in (self.NUMBERS, self.PAGES, self.LIST)}
+
+    def refused(self, *paths: str, why: str = "pins the old numbers") -> str:
+        before = self.records()
+        out = self.widen(*paths, why=why)
+        self.assertEqual(out.returncode, 2, (paths, out.stdout))
+        self.assertNotIn("Traceback", out.stderr)
+        self.assertEqual(self.records(), before, paths)  # nothing written
+        return out.stderr
+
+    def test_a_widening_adds_the_paths_records_them_and_lists_the_assumption(self):
+        r = self.repo
+        out = self.widen("src/core/totals.py", "src/core/test_totals.py", why="src/core/test_totals.py: pins the old totals")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        done = json.loads(out.stdout.strip().splitlines()[-1])
+        self.assertEqual(done, {"id": "invoicing/01", "widened": ["src/core/totals.py", "src/core/test_totals.py"],
+                                "owns": ["src/billing/", "tests/billing/", "src/core/totals.py", "src/core/test_totals.py"],
+                                "ordered": [], "assumption": "docs/assumptions/invoicing.md#a1"})
+        meta = r.meta(self.NUMBERS)
+        self.assertEqual(meta["owns"], done["owns"])
+        self.assertEqual(meta["widened"], ["src/core/totals.py", "src/core/test_totals.py"])
+        self.assertEqual(meta["status"], "building")
+        text = (r.root / self.LIST).read_text()
+        self.assertIn("**A1. Task invoicing/01 could not be finished inside its paths: the build loop widened them by "
+                      "src/core/totals.py, src/core/test_totals.py. Does the widening stand?** — built (task invoicing/01 · "
+                      "src/core/totals.py, src/core/test_totals.py)", text)
+        self.assertIn("Why: src/core/test_totals.py: pins the old totals", text)
+        self.assertIn("- [x] Confirmed: the task needed these paths, and the widening stands _(recommended, built)_", text)
+        self.assertIn("- [ ] It should have been a task of its own\n", text)
+        self.assertIn("- [ ] Other:", text)
+        self.assertIn("Paths widened by the build loop: src/core/totals.py, src/core/test_totals.py", (r.root / self.NUMBERS).read_text())
+        # the widened paths are the task's now: `tasks built --strict` accepts a change to them
+        r.write("src/core/totals.py", "t = 0\n")
+        r.write("src/core/test_totals.py", "def test_t():\n    pass\n")
+        r.write("src/billing/test_n.py", "def test_n():\n    pass\n")
+        built = r.run("tasks", "built", "invoicing/01", "--strict")
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+
+    def test_the_form_the_build_loop_sends_reads_the_paths_after_a_double_dash(self):
+        # the loop sends `build widen <id> --why=TEXT -- <path>...` (docs/SPEC.md §6.1): paths that look like
+        # options are read as paths and refused as such, writing nothing
+        r = self.repo
+        before = self.records()
+        out = r.run("build", "widen", "invoicing/01", "--why=-h: y; --help: x", "--", "--help", "-h")
+        self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+        self.assertIn("not a repository path", out.stderr)
+        self.assertNotIn("usage:", out.stdout + out.stderr)
+        self.assertEqual(self.records(), before)  # nothing written
+        out = r.run("build", "widen", "invoicing/01", "--why", "x", "--", "src/core/totals.py")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout.strip().splitlines()[-1])["widened"], ["src/core/totals.py"])
+
+    def test_a_second_widening_is_refused(self):
+        self.assertEqual(self.widen("src/core/a.py").returncode, 0)
+        self.assertIn("invoicing/01 was widened once already (src/core/a.py): a second widening is a person's call",
+                      self.refused("src/core/b.py"))
+
+    def test_the_gates_own_definition_is_refused(self):
+        r = self.repo
+        profile = r.read_config("profile")
+        profile["customLenses"] = {"money": {"checklist": "src/lenses/money.md", "when": "always"}}
+        r.write_config("profile", profile)
+        for path, file in ((".claude/review/project.yaml", ".claude/review/project.yaml"),
+                           (".claude/review/units.json", ".claude/review/units.yaml"),  # one config, two names
+                           (".agents/profile.yaml", ".agents/profile.yaml"),
+                           (".agents/overlays/security.md", ".agents/overlays/security.md"),
+                           (".agents/overlays/", ".agents/overlays/"),
+                           (".agents/", ".agents/profile.yaml"),
+                           (".agents/review-context.md", ".agents/review-context.md"),
+                           ("src/lenses/money.md", "src/lenses/money.md"),
+                           ("src/lenses/", "src/lenses/money.md")):
+            self.assertIn(f"{path}: the gate's own definition ({file}) judges a change from before it (docs/SPEC.md §6.3)",
+                          self.refused("src/core/ok.py", path), path)
+
+    def test_the_review_state_docs_and_paths_outside_the_roots_are_refused(self):
+        err = self.refused(".claude/review/ledger.jsonl")
+        self.assertIn(".claude/review/ledger.jsonl: the loop's state (.claude/review/, .claude/build/)", err)
+        self.assertIn(".claude/build/task.json: the loop's state", self.refused(".claude/build/task.json"))
+        self.assertIn("docs/SPEC.md: docs/ is open to every builder already", self.refused("docs/SPEC.md"))
+        self.assertIn("lib/x.py: outside the repository's roots", self.refused("lib/x.py"))
+        self.assertIn("README.md: outside the repository's roots", self.refused("README.md"))
+        self.assertIn("src/billing/x.py: invoicing/01 owns it already", self.refused("src/billing/x.py"))
+        for bad in ("/etc/passwd", "../other/x.py", "src/../../x"):
+            self.assertIn("not a repository path", self.refused(bad), bad)
+        self.assertIn("say why", self.refused("src/core/a.py", why="  "))
+        # several paths: every refusal is named, and none of the paths is added
+        err = self.refused("src/core/ok.py", "lib/x.py", "docs/a.md")
+        self.assertIn("lib/x.py: outside", err)
+        self.assertIn("docs/a.md: docs/", err)
+
+    def test_a_path_a_building_or_built_unreviewed_task_owns_is_refused(self):
+        r = self.repo
+        r.ok("tasks", "new", "Totals", "--proposal", "invoicing", "--owns", "src/totals/")
+        r.ok("tasks", "start", "invoicing/03")
+        self.assertIn("src/totals/sum.py: invoicing/03, which is building, owns src/totals/", self.refused("src/totals/sum.py"))
+        self.assertIn("src/: invoicing/03, which is building, owns", self.refused("src/"))
+        r.write("src/totals/sum.py", "s = 0\n")
+        r.ok("tasks", "built", "invoicing/03", "--no-tests", "fixture code; these tests are about widening")
+        self.assertIn("src/totals/sum.py: invoicing/03, which is built and not yet reviewed, owns src/totals/",
+                      self.refused("src/totals/sum.py"))
+        r.review_all("core")
+        self.assertEqual(self.widen("src/totals/sum.py").returncode, 0)  # reviewed: done, and nobody's any more
+
+    def test_a_task_not_building_is_refused(self):
+        r = self.repo
+        out = r.run("build", "widen", "invoicing/02", "src/core/a.py", "--why", "x")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("invoicing/02 is ready, not building: only a task being built is widened", out.stderr)
+
+    def test_a_not_started_task_owning_a_widened_path_is_ordered_after_it(self):
+        r = self.repo
+        r.ok("tasks", "new", "Totals", "--proposal", "invoicing", "--owns", "src/totals/")
+        r.ok("tasks", "new", "Draft", "--proposal", "invoicing", "--owns", "src/drafts/x.py", "--draft")
+        out = self.widen("src/totals/sum.py", "src/drafts/")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        done = json.loads(out.stdout.strip().splitlines()[-1])
+        self.assertEqual(done["ordered"], ["invoicing/03", "invoicing/04"])
+        self.assertEqual(r.meta("docs/tasks/invoicing/03-totals.md")["depends-on"], ["invoicing/01"])
+        self.assertEqual(r.meta("docs/tasks/invoicing/04-draft.md")["depends-on"], ["invoicing/01"])
+        self.assertIn("Ordered after it: invoicing/03, invoicing/04", (r.root / self.LIST).read_text())
+        # the two now share a path, and they are ordered: `discipline check` reports no unordered pair
+        check = r.run("check")
+        self.assertNotIn("with no order between them", check.stdout + check.stderr)
+
+    def test_an_order_that_would_make_a_cycle_is_refused(self):
+        r = self.repo
+        r.ok("tasks", "new", "Totals", "--proposal", "invoicing", "--owns", "src/totals/")
+        # 01 depends on 03 (written after it started, by hand): ordering 03 after 01 would close a cycle
+        text = (r.root / self.NUMBERS).read_text().replace("depends-on: []", "depends-on: [invoicing/03]")
+        r.write(self.NUMBERS, text)
+        err = self.refused("src/totals/sum.py")
+        self.assertIn("ordering invoicing/03 after it would make a cycle", err)
+        self.assertIn("invoicing/01", err)
+
+    def test_the_guard_keeps_denying_agents_discipline_build(self):
+        """The loop runs the command, never a builder: the read-only guard's denial of `discipline build` stays."""
+        sys.path.insert(0, str(PLUGIN / "hooks"))
+        import readonly_guard  # noqa: E402,PLC0415 -- the hook is a script, importable only from its folder
+        event = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "agent_type": "discipline:builder",
+                 "tool_input": {"command": "discipline build widen invoicing/01 tests/x.py --why x"}}
+        self.assertIn("changes the build or review loop's state", readonly_guard.builder_reason(event) or "")
+
+
 if __name__ == "__main__":
     unittest.main()

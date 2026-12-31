@@ -32,7 +32,8 @@
                           Refused, committing nothing and holding nothing back, when no slicing of it
                           was prepared or its task file or start tree is gone. Refused, nothing
                           committed, when it left neither tasks nor a return, both, task files that
-                          don't read, or changes outside its paths, and with --failed (the slicing
+                          don't read, tasks that share a path with no order between them (a
+                          `depends-on` orders them), or changes outside its paths, and with --failed (the slicing
                           agent failed); these refusals turn the ready tasks it wrote into drafts, so
                           nothing is built from a half-written set
     discipline build repair ID ... | --end
@@ -44,6 +45,16 @@
                           put a batch whose gate still fails after its repair back to `building`; each
                           task records its batch-mates (`batch:`), whose paths `tasks built --strict`
                           then allows
+    discipline build widen ID PATH ... --why TEXT
+                          add PATHs to a building task's `owns` when its builder or repairer couldn't
+                          finish inside them (`needsPaths`), once per task (`widened:` records them);
+                          the not-started tasks (draft, ready, blocked) of its proposal that own one get
+                          it in their `depends-on`, and the widening is listed as an assumption in
+                          docs/assumptions/<proposal>.md; refused, nothing written, for the gate's own
+                          definition (docs/SPEC.md §6.3), the loop's state (.claude/review/,
+                          .claude/build/), docs/, a path outside the roots or owned already, one a task
+                          building (or built and not yet reviewed) owns, a second widening, and an order
+                          that would make a cycle; prints JSON {id, widened, owns, ordered, assumption}
     discipline build integrate ID
                           bring a worktree's changes into the repository as a patch, then remove the
                           worktree; without a worktree, just clear the task file
@@ -128,7 +139,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from . import config, gate as gates, overlays, proposals, review, tasks, trace, work
+from . import assumptions, config, gate as gates, overlays, proposals, review, tasks, trace, work
 
 STATE = review.ROOT / ".claude" / "build"
 WORKTREES = STATE / "worktrees"
@@ -791,6 +802,129 @@ def reopen(tids: list[str]) -> list[str]:
     return [t.id for t in ts]
 
 
+# ---- widening a task's paths (docs/proposals/tasks-cover-their-files.md §3.6) ----------------------------
+
+# The options of the assumption each widening is listed as: the one built first; `assumptions.render` adds
+# "Other:".
+WIDEN_OPTIONS = ("Confirmed: the task needed these paths, and the widening stands",
+                 "It should have been a task of its own")
+# Statuses of the tasks of the task's proposal that a widening orders after it (`depends-on`): not started.
+NOT_STARTED = ("draft", "ready", "blocked")
+
+
+def _widen_path(raw: str) -> str:
+    """A path as `owns` holds it: repository-relative, without a leading `./`; "" when it can't be one (empty,
+    absolute, an option, or climbing out with `..`)."""
+    p = str(raw or "").strip().replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    if not p or p.startswith(("/", "-")) or ".." in p.split("/") or "\n" in p:
+        return ""
+    return p
+
+
+def gate_definition() -> list[str]:
+    """The files whose earlier version judges a change (docs/SPEC.md §6.3, `tasks.checks_from`): the units
+    file, the profile, the project settings (each under both its names), the lens overlays, the review context
+    and the project's own lens checklists the profile names."""
+    out = [n for name in ("units", "profile", "project") for n in config.names(name)]
+    out += [review.OVERLAYS_REL + "/", review.REVIEW_CONTEXT_REL]
+    profile = review.value_at("", "profile") or {}
+    own = profile.get("customLenses") if isinstance(profile, dict) else None
+    if isinstance(own, dict):
+        out += sorted({e["checklist"] for e in own.values() if isinstance(e, dict) and isinstance(e.get("checklist"), str)})
+    return out
+
+
+def _in_roots(path: str) -> bool:
+    prefix = re.split(r"[*?\[]", path, maxsplit=1)[0].rstrip("/")
+    return bool(prefix) and (review.root_folder(prefix) is not None or review.root_folder(prefix + "/") is not None)
+
+
+def widen_refusals(t: tasks.Task, paths: list[str], by_id: dict[str, tasks.Task]) -> list[str]:
+    """Why each of `paths` may not be added to task `t`'s `owns` ([] when all may): the gate's own definition,
+    the loop's state (the review state, .claude/review/, and the build's, .claude/build/), docs/ (open to every
+    builder already), a path outside the repository's roots, one the task owns already, and one a task that is
+    building, or built and not yet reviewed, owns."""
+    gate_files = gate_definition()
+    rows = tasks.ledger_rows()
+    others = [o for o in by_id.values() if o.id != t.id and not o.error
+              and (o.status == "building" or (o.status == "built" and not tasks.is_done(o, rows)))]
+    out = []
+    for p in paths:
+        gate_file = tasks.shared_path([p], gate_files)
+        if gate_file:
+            out.append(f"{p}: the gate's own definition ({gate_file}) judges a change from before it (docs/SPEC.md §6.3)")
+        elif tasks.shared_path([p], list(LOOP_STATE)):
+            out.append(f"{p}: the loop's state ({', '.join(LOOP_STATE)}); new files get their unit through `tasks built`")
+        elif tasks.shared_path([p], ["docs/"]):
+            out.append(f"{p}: docs/ is open to every builder already")
+        elif not _in_roots(p):
+            out.append(f"{p}: outside the repository's roots (`roots` in {config.rel('units', review.ROOT)})")
+        elif tasks.owned(p, t.owns):
+            out.append(f"{p}: {t.id} owns it already")
+        else:
+            held = next((o for o in others if tasks.shared_path([p], o.owns)), None)
+            if held:
+                what = "is building" if held.status == "building" else "is built and not yet reviewed"
+                out.append(f"{p}: {held.id}, which {what}, owns {tasks.shared_path([p], held.owns)}")
+    return out
+
+
+def widen(tid: str, raw_paths: list[str], why: str) -> dict:
+    """Add `paths` to a building task's `owns`, once per task (`widened:` records them), when its builder or
+    repairer couldn't finish inside them (docs/proposals/tasks-cover-their-files.md §3.6). The tasks of its
+    proposal not started yet (draft, ready, blocked) that own one of them get it in their `depends-on`; the
+    widening is listed as an assumption in docs/assumptions/<proposal>.md and noted in the task's Built
+    section. Refused (BuildError, nothing written) for a task not building, one widened before, no reason,
+    a path `widen_refusals` refuses, and an order that would make a cycle. Returns {id, widened, owns,
+    ordered, assumption}."""
+    t = tasks.find_valid(tid)
+    if t.status != "building":
+        raise BuildError(f"{t.id} is {t.status or 'without a status'}, not building: only a task being built is widened")
+    if t.widened:
+        raise BuildError(f"{t.id} was widened once already ({', '.join(t.widened)}): a second widening is a person's "
+                         "call (a task of its own, or its paths changed by hand)")
+    why = " ".join(str(why or "").split())
+    if not why:
+        raise BuildError("say why the task needs the paths (--why)")
+    cleaned = [_widen_path(p) for p in raw_paths]
+    bad = [p for p, c in zip(raw_paths, cleaned) if not c]
+    if bad:
+        raise BuildError(f"not a repository path: {', '.join(repr(p) for p in bad)}")
+    paths = list(dict.fromkeys(cleaned))
+    if not paths:
+        raise BuildError("name the paths to add")
+    by_id = {x.id: x for x in tasks.all_tasks()}
+    refused = widen_refusals(t, paths, by_id)
+    if refused:
+        raise BuildError(f"{t.id}'s paths are not widened: " + "; ".join(refused))
+    later = [o for o in by_id.values() if o.id != t.id and not o.error and o.proposal == t.proposal
+             and o.status in NOT_STARTED and tasks.shared_path(paths, o.owns) and t.id not in o.depends_on]
+    trial = {k: v for k, v in by_id.items() if not v.error}
+    for o in later:
+        trial[o.id] = tasks.Task(o.id, o.path, depends_on=[*o.depends_on, t.id])
+    loop = tasks.cycle(trial)  # the order this would make, before anything is written
+    if loop:
+        raise BuildError(f"{t.id}'s paths are not widened: ordering {', '.join(o.id for o in later)} after it would make "
+                         f"a cycle ({' -> '.join(loop)})")
+    shown = ", ".join(paths)
+    ordered = [o.id for o in later]
+    context = f"Why: {why}" + (f" Ordered after it: {', '.join(ordered)} (their `depends-on`)." if ordered else "")
+    try:
+        item = assumptions.add(f"Task {t.id} could not be finished inside its paths: the build loop widened them by "
+                               f"{shown}. Does the widening stand?", list(WIDEN_OPTIONS), proposal=t.proposal,
+                               task=t.id, where=shown, context=context)
+    except assumptions.AssumptionError as e:
+        raise BuildError(f"{t.id}'s paths are not widened: the assumption can't be listed: {e}") from e
+    tasks.write(t, owns=[*t.owns, *paths], widened=paths)
+    for o in later:
+        tasks.write(o, **{"depends-on": [*o.depends_on, t.id]})
+    tasks.append_built(t.id, [f"Paths widened by the build loop: {shown} ({why}); listed as {item.ref}"
+                              + (f"; {', '.join(ordered)} ordered after it" if ordered else "") + "."])
+    return {"id": t.id, "widened": paths, "owns": [*t.owns, *paths], "ordered": ordered, "assumption": item.ref}
+
+
 # ---- writing an accepted proposal's tasks (docs/proposals/accept-to-build.md §3.3, §3.5) ----------------
 
 # What the commit of a slicing says ran on it: nothing, it changes records only.
@@ -843,7 +977,8 @@ def sliced(name: str, commit: bool = False, failed: bool = False) -> dict:
     the proposal's two paths (whatever else is staged stays out). Refused (BuildError, nothing committed,
     nothing held back) when no slicing of it was prepared, or its task file or start tree is gone. Refused
     (BuildError, nothing committed) when the slicing left neither tasks nor a return, both, task files that
-    don't read, or changes outside its paths; and with `failed` (the slicing agent failed). On one of these
+    don't read, tasks of it that share a path with no order between them (`tasks.unordered_overlaps`), or
+    changes outside its paths; and with `failed` (the slicing agent failed). On one of these
     refusals the ready tasks it wrote become drafts, so nothing is built from a half-written set."""
     path = proposals.resolve(name)
     name = path.stem
@@ -884,6 +1019,10 @@ def sliced(name: str, commit: bool = False, failed: bool = False) -> dict:
         raise refuse("it both returned the proposal and wrote tasks")
     if not returned and not written:
         raise refuse(f"it left neither tasks under {owns[0]} nor a return (the proposal is {p.status or 'without a status'})")
+    unordered = tasks.unordered_overlaps(written)
+    if unordered:
+        raise refuse("tasks that share a path must be ordered: "
+                     + "; ".join(tasks.overlap_problem(a, b, path) for a, b, path in unordered))
     out = {"proposal": name, "outcome": RETURNED if returned else TASKS_WRITTEN,
            "tasks": [t.id for t in written], "drafts": [t.id for t in written if t.status == "draft"],
            "reasons": [], "questions": 0, "committed": ""}
@@ -1112,6 +1251,10 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("ids", nargs="*")
     rp.add_argument("--end", action="store_true", help="remove the repair's task file")
     sub.add_parser("reopen").add_argument("ids", nargs="+")
+    wd = sub.add_parser("widen")
+    wd.add_argument("id")
+    wd.add_argument("paths", nargs="+", metavar="PATH")
+    wd.add_argument("--why", required=True, metavar="TEXT", help="why the task needs them (each path's reason)")
     ig = sub.add_parser("integrate")
     ig.add_argument("id", nargs="?", default="")
     ig.add_argument("--slice", default="", metavar="PROPOSAL",
@@ -1165,6 +1308,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(ended))  # the build loop reviews these units before the commit
             else:
                 print(json.dumps(repair(a.ids)))
+        elif a.cmd == "widen":
+            done = widen(a.id, a.paths, a.why)
+            ordered = f"; ordered after it: {', '.join(done['ordered'])}" if done["ordered"] else ""
+            print(f"{done['id']} widened by {', '.join(done['widened'])}{ordered}; listed as {done['assumption']}")
+            print(json.dumps(done))
         elif a.cmd == "reopen":
             print(f"building again, nothing committed: {', '.join(reopen(a.ids))}")
         elif a.cmd == "integrate":

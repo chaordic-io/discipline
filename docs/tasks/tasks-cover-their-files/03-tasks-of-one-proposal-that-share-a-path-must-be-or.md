@@ -1,13 +1,19 @@
 ---
 title: 'Tasks of one proposal that share a path must be ordered: reported by check, refused at slicing'
 proposal: docs/proposals/tasks-cover-their-files.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/tasks.py, plugins/discipline/tests/test_tasks.py, plugins/discipline/src/discipline/build.py, plugins/discipline/tests/test_build_loop.py, plugins/discipline/src/discipline/prompt.py, plugins/discipline/tests/test_prompt.py, plugins/discipline/skills/tasks/SKILL.md] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [tasks-cover-their-files/02] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [6.1, 6.5]             # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_tasks.py, plugins/discipline/tests/test_build_loop.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-30T22:58:07.520Z'
+base: cf78ff12f1615956f56e6c2259ae5c8d84e3be02
+built: '2026-12-30T23:10:35.493Z'
+built-tree: d7a608a637f8824a71a821997006fb613e09ed4b
+units: [method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -55,3 +61,16 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- Convention: the new function is `tasks.unordered_overlaps(tasks, rows)` (the proposal's
+  `tasks.overlaps(tasks)` name is taken by the two-list helper, which now rests on `tasks.shared_path`);
+  `tasks.overlap_problem` words a pair the same way for `discipline check` and the slicing refusal.
+- Assumed: an unordered pair is a failing problem of `discipline check`, not a warning (the proposal says
+  "a problem"); a user repository with such a pair fails the gate after upgrading until a `depends-on`
+  orders it, which needs a CHANGELOG migration note (CHANGELOG.md is outside this task's paths).
+- Assumed: "done" is `is_done` (built and reviewed); a built task whose review is pending, a draft and a
+  building task are unfinished. A dropped task still orders the tasks it sits between.
+- Assumed: the shared path named is the narrower of the two (`src/billing/x.py` when the other owns `src/`).
+- This repository's task files pass `discipline check`: no unordered pair is reported.
+- Not changed (outside the task's paths): skills/working/SKILL.md still says to link a dependency "only
+  where a task builds on another's code"; the tasks guide now adds the ordering rule.

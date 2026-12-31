@@ -10,7 +10,8 @@ first and follow what it prints; a runner gives the same text to any agent CLI.
                           worktree it builds in
     discipline prompt repairer TASK --input FILE
                           the builder's prompt again, with what is not verified yet: FILE holds
-                          {"fixing": the failed check's output, or what the builder left undone}
+                          {"fixing": the failed check's output, or what the builder left undone,
+                          "widened": the paths the loop added to the task, [{path, why}], optional}
     discipline prompt batch-repairer TASK ... --input FILE
                           the one repair of a batch whose full gate (or smoke command) fails: every
                           task's brief, their joint paths; FILE holds {"output": the commit's output}
@@ -117,6 +118,27 @@ LONG_GATE = ("`discipline gate --affected` (the checks affected by the files you
              "allows (600000 ms), never in the background, and wait for it to exit)")
 RULES = ("Follow the builder's rules (CLAUDE.md and /discipline:working: spec first, tests in the same change, "
          "assumptions built on and reported, never commit).")
+# The builder's and repairer's word on new files (docs/proposals/tasks-cover-their-files.md §3.5): the
+# verification puts them in review units; the one command it may name is `discipline review cover`.
+COVER = ("New files are put in review units when the task is verified; when verification asks for a unit, run "
+         "the command it names (`discipline review cover <file> --unit <id>`).")
+# The builder's and repairer's word on files outside the task's paths (docs/proposals/tasks-cover-their-files.md
+# §3.6): asked for only once the agent has tried inside them; the loop, not the agent, runs `discipline build widen`.
+NEEDS_PATHS = ("If, after trying inside those paths, the task can't be finished without changing files it doesn't own "
+               "(a test that pins the old behaviour, a link to a renamed file), don't change them: return them under "
+               "`needsPaths` (each {path, why}) with finished=false. The loop then adds them to the task's paths, once "
+               "per task (`discipline build widen`, which the loop runs, not you; listed as an assumption for people to "
+               "confirm), and builds the task again; it never widens into the gate's own definition, the review state or "
+               "the paths of a task being built.")
+
+
+def widened_text(widened: list[dict]) -> str:
+    """What a build after a widening is told: the paths added, each with its reason, and that it was the one."""
+    items = "; ".join(f"{js(get(w, 'path'))} ({js(get(w, 'why')) if truthy(get(w, 'why')) else 'no reason given'})"
+                      for w in widened)
+    return (f"\nThe loop widened the task's paths for what could not be done inside them: {items}. They are in the paths "
+            "above now. Build the task once more with them; that was its one widening: if it still needs others, "
+            "return them under `needsPaths` and the loop stops for a person.\n")
 
 
 def fast_gate(settings: dict) -> str:
@@ -133,19 +155,23 @@ def _or(value, default: str) -> str:
     return js(value) if truthy(value) else default
 
 
-def builder_prompt(task: dict, settings: dict, where: str | None = None, fixing: str | None = None) -> str:
-    """The builder's prompt (and the repairer's, with `fixing`): `task` has id, title, file, brief and owns."""
+def builder_prompt(task: dict, settings: dict, where: str | None = None, fixing: str | None = None,
+                   widened: list[dict] | None = None) -> str:
+    """The builder's prompt (and the repairer's, with `fixing`; after a widening of the task's paths, with
+    `widened`, its {path, why} items): `task` has id, title, file, brief and owns."""
     place = (f"Work in {where} (a git worktree of the repository): cd there first; every path below is relative to it."
              if where else "Work in the repository root.")
     fix = (f"\nThe task is not verified yet (`discipline tasks built --strict`, or the first builder stopped before "
            f"finishing). Finish or fix what is reported below, then stop:\n{fixing}\n") if fixing else ""
+    if widened:
+        fix += widened_text(widened)
     smoke = get(settings, "smoke")
     smoke_part = (f" and then the project's smoke command ({js(smoke)}), which starts the product and checks it from "
                   "outside,") if truthy(smoke) else ""
     return (f'You are building task {task["id"]} ("{task["title"]}") of an accepted proposal.\n'
             f"{place}\n\n"
             f"The task file ({task['file']}), your brief:\n-----\n{task['brief']}\n-----\n\n"
-            f"It owns: {', '.join(task['owns'])} (and you may update docs/). Stay inside those paths.\n"
+            f"It owns: {', '.join(task['owns'])} (and you may update docs/). Stay inside those paths. {COVER} {NEEDS_PATHS}\n"
             f"{fix}\n"
             f"{RULES} While iterating run targeted checks ({_or(get(settings, 'targetedChecks'), 'the tests of what you touched')}); "
             f"before you finish, run the fast gate: {fast_gate(settings)}. The loop runs the full gate "
@@ -200,7 +226,9 @@ def slice_prompt(s: dict) -> str:
             "Work in the repository root.\n\n"
             "Run `discipline doc tasks` and follow that guide for this proposal: read it and what it rests on, run its "
             f"substance check, then either write its tasks (`discipline tasks new \"<title>\" --proposal {name} ...`, "
-            "filling in each brief; a step you can't slice with confidence becomes a `--draft` task with the reason), or, "
+            "filling in each brief; a step you can't slice with confidence becomes a `--draft` task with the reason; "
+            "tasks that own the same path, or one a folder of the other's path, must be ordered with `--depends-on`, "
+            "or the loop refuses the slicing), or, "
             "when the proposal fails the check as a whole, return it (`discipline proposals return "
             f"{name} --reason ... --question ...`) and write no task.\n\n"
             f"Change only docs/tasks/{name}/ and, for a return, {s['file']}: the plugin's hook refuses edits anywhere "
@@ -645,7 +673,10 @@ def render(role: str, a: argparse.Namespace) -> str:
     if role == "repairer":
         data = read_input(a.input)
         fixing = _text(data, "fixing", a.input)
-        return builder_prompt(task_parts(a.task), loop_settings(), None, fixing)
+        widened = _items(data, "widened", a.input)
+        if any(not isinstance(w.get("path"), str) or not w["path"].strip() for w in widened):
+            raise PromptError(f"the input file {a.input}: each of `widened` needs a `path`")
+        return builder_prompt(task_parts(a.task), loop_settings(), None, fixing, widened)
     if role == "batch-repairer":
         data = read_input(a.input)
         output = _text(data, "output", a.input)

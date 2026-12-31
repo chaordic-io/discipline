@@ -3,15 +3,18 @@
 // (plan, review:<unit>, verify:<scope>, touched, fix, delta:1, ...) to its structured result, or to null
 // for an agent that failed. An unscripted record step succeeds; any other unscripted label fails.
 // `workflows` maps a nested workflow's name to its result. Prints {result, prompts, calls, logs} as JSON: the
-// script's return value, each agent's prompt by label, the nested workflow calls and the log lines.
+// script's return value, each agent's prompt by label, the nested workflow calls and the log lines; `types` and
+// `schemas` give each agent's type and result schema by label.
 const fs = require('fs')
 const input = JSON.parse(fs.readFileSync(0, 'utf8'))
 const body = fs.readFileSync(input.script, 'utf8').replace(/^export const meta/m, 'const meta')
 const prompts = {}
 const types = {}
+const schemas = {}
 const agent = async (prompt, opts) => {
   prompts[opts.label] = prompt
   if (opts.agentType) types[opts.label] = opts.agentType
+  if (opts.schema) schemas[opts.label] = opts.schema
   if (opts.label === 'record' && !(opts.label in input.responses)) return { ok: true, recorded: -1, status: '' }
   return opts.label in input.responses ? input.responses[opts.label] : null
 }
@@ -37,5 +40,5 @@ const workflow = async (name, a) => {
 }
 const logs = []
 run(agent, input.args || {}, (m) => logs.push(m), () => {}, parallel, pipeline, workflow, null, NoDate)()
-  .then((result) => process.stdout.write(JSON.stringify({ result, prompts, types, calls, logs })))
+  .then((result) => process.stdout.write(JSON.stringify({ result, prompts, types, schemas, calls, logs })))
   .catch((e) => { console.error(e.stack || String(e)); process.exit(1) })

@@ -13,7 +13,9 @@ For the builder (agent_type `discipline:builder`) it reads `.claude/build/task.j
 loop writes into the tree the builder works in (`discipline build prepare`, and `--resume` before a
 repair): file edits are allowed inside the task's `owns` and under `docs/`, and denied elsewhere,
 including `.agents/` and `.claude/`; commands that commit, move the branch or change the loop's state are
-denied. Other shell commands, redirections included, are not checked for builders. Without that file
+denied (`discipline review cover`, which adds a new file's path to a unit, is not: §3.5 of
+docs/proposals/tasks-cover-their-files.md). Other shell commands, redirections included, are not checked
+for builders. Without that file
 the builder is not restricted (it is being used by hand). A task file with `slice` (`discipline build
 prepare --slice`) confines a slicing agent, which writes an accepted proposal's tasks: file edits only
 inside its `owns` (the proposal's task folder and its file, not the rest of docs/), and of the commands
@@ -58,6 +60,11 @@ WRITING_BASH = [
 
 
 BUILDERS = {"discipline:builder"}
+# `discipline review cover` is left out of the builder's review commands on purpose: a builder or repairer
+# runs it when `tasks built` can't choose a unit for a file the task added and names the command
+# (docs/proposals/tasks-cover-their-files.md §3.5); `tasks built --strict` then accepts the units change only
+# when it adds paths covering files the task added. Its edit tools stay confined to `owns` (the units files
+# included); a slicer may not run it (SLICER_BASH).
 BUILDER_BASH = [
     (r"\bgit\s+(commit|push|reset|checkout|switch|stash|rebase|merge|cherry-pick|am|tag|branch\s+-[dDmM]|worktree|update-ref|clean)\b",
      "changes the repository's history, branch or worktrees"),
@@ -71,7 +78,8 @@ BUILD_ALLOWED = ("docs/",)
 # else that changes the records, the loop's state or the history.
 SLICER_BASH = [
     BUILDER_BASH[0],
-    (r"\bdiscipline\s+(tasks\s+(start|built|set)|review\s+(plan|record|mark|baseline|answer|requeue)|assumptions\s+(add|settle)"
+    (r"\bdiscipline\s+(tasks\s+(start|built|set)|review\s+(plan|record|mark|baseline|answer|requeue|cover(?![^|;&\n#`$]*--dry-run))"
+     r"|assumptions\s+(add|settle)"
      r"|decisions\s+(new|confirm|index|migrate)|proposals\s+accept|lenses\s+(apply|new)|config\s+migrate(?![^|;&\n#`$]*--dry-run)|build\b|init\b|work(?!\s+--list))",
      "changes the build or review loop's state or records outside the proposal's tasks, which the workflow does"),
 ]

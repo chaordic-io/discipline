@@ -25,6 +25,9 @@ Value = str | list[str]
 _BLOCK = re.compile(r"\A---[ \t]*\n(.*?)\n?---[ \t]*(?:\n|\Z)", re.S)
 _KEY = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):(?:[ \t]+(.*))?$")
 _ITEM = re.compile(r"^[ \t]+-[ \t]*(.*)$|^-[ \t]+(.*)$")
+# A line that opens or closes a Markdown code fence: the one pattern every scanner of `## ` headings in a
+# proposal or task file skips fenced lines by (proposals, tasks.with_built), so they agree on where a section is.
+FENCE = re.compile(r"^\s*(```|~~~)")
 
 
 class FrontMatterError(ValueError):

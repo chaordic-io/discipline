@@ -1,6 +1,7 @@
 """The read-only hook (hooks/readonly_guard.py): reviewers can't write; nobody else is affected."""
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import unittest
@@ -201,6 +202,26 @@ class BuilderGuardTest(unittest.TestCase):
         self.slicing()
         self.assertTrue(self.slicer("discipline config migrate"))
         self.assertFalse(self.slicer("discipline config migrate --dry-run"))
+
+    def test_review_cover_is_allowed_to_a_builder_and_a_repairer_but_not_to_a_slicing(self):
+        """docs/proposals/tasks-cover-their-files.md §3.5: `tasks built` names `discipline review cover <file>
+        --unit <id>` when it can't choose a unit for a file the task added, and the builder (or the repairer,
+        the same agent type resumed) runs it; no BUILDER_BASH pattern matches it. Editing the units files
+        themselves stays outside the task's paths, and a slicing writes tasks, never units."""
+        commands = ("discipline review cover", "discipline review cover src/billing/feed.py --unit billing",
+                    "plugins/discipline/bin/discipline review cover src/billing/feed.py --unit billing --json")
+        for command in commands:
+            self.assertFalse(self.denied(command), command)  # the builder, and the repairer resumed with --resume
+            self.assertFalse(any(re.search(p, command) for p, _ in guard.BUILDER_BASH), command)
+        for rel in (".claude/review/units.yaml", ".claude/review/units.json"):
+            for tool in ("Edit", "Write"):
+                out = self.edit(rel, tool)
+                self.assertIsNotNone(out, (rel, tool))
+                self.assertIn("outside what task invoicing/02 owns", out["hookSpecificOutput"]["permissionDecisionReason"])
+        self.slicing()
+        for command in (*commands, "discipline review cover # --dry-run", "discipline review cover\necho --dry-run"):
+            self.assertTrue(self.slicer(command), command)
+        self.assertFalse(self.slicer("discipline review cover --dry-run"))
 
     def denied(self, command: str) -> bool:
         out = guard.decide(bash(command, "discipline:builder"))

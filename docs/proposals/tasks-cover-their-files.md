@@ -5,7 +5,7 @@ date: 2026-12-30
 accepted-by: [maintainer]    # who accepted it (names or roles); set by `discipline proposals accept`
 accepted: 2026-12-30         # the date it was accepted
 area: [build]
-decisions: []                # the docs/decisions/ files this proposal led to
+decisions: [docs/decisions/2026-12-31-a-new-file-goes-to-the-unit-with-most-files-in-its-nearest-f.md] # the docs/decisions/ files this proposal led to
 ---
 
 > Points marked *(convention)* are settled here without asking. The
