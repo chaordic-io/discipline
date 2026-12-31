@@ -17,18 +17,15 @@ this file. Budget: 80 lines. -->
 ## Continuation point (start here)
 
 <!-- The next concrete step, precise enough that a fresh session can start on it without asking. -->
-2026-12-30. Released up to 0.8.1 (awaiting the maintainer's push); next release 0.9.0, no intermediate
-ones. Built this session: configs-in-yaml (01-07), settle-via-proposal/01, tasks-cover-their-files/01;
-fixes 32d3c3b (review: files a unit took in are read in full) and d5a7fb3 (commit takes along built
-tasks' trailers). f71d7b3 lacks Task: trailers for configs-in-yaml/03 and /07: maintainer said leave it.
-Run 9 committed cy/06, svp/01, tc/01 (bb7834a); tc/04 widened by cli.py, README.md and verified by hand; run 10 (wf_ea81e41b-a52) reviews and commits tc/02-04 and builds tc/05.
-docs/proposals/dag-runner.md (harness-independence phase 2) accepted 2026-12-30 (1d48e34); decision
-2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs; Antigravity added to phase 4.
-Run 11 sliced dag-runner (12 tasks), committed 01-03 (2cf559f); fix 2a3d55c (widen: a committed build holds no
-paths); 04 widened and verified by hand. Run 12 committed 04-06 (5666b8b, 370b9a0, af2980e), built 07-08; 09 widened by the READMEs and verified
-by hand (it also edited run_build.py/run_review.py, 07/08's); added 13 (`run build --proposal`) and 14 (fix
-worktrees.finish). Next: the build loop (maxTasks 20) builds the rest, restarted after each stop;
-then the full gate and one live `discipline run build --budget usd=3` (dag-runner §5, §Q-a 5), and report.
+2026-12-31. Released up to 0.8.1 (awaiting the maintainer's push); next release 0.9.0, no intermediate
+ones. Built since: configs-in-yaml, settle-via-proposal, tasks-cover-their-files, and dag-runner
+(harness-independence phase 2) 01-15, all done and committed; the gate passes (1494 tests).
+The phase's live run (dag-runner §5) done: run 20261231-112227-05da built, reviewed, committed and
+delivered dag-runner/15 (022a0a8) in 17 min for $2.06; two earlier attempts ($0.26) found fixes a366c4b
+(a run's target branch's work file held back its tasks) and 870ff41 (a denial the agent worked around
+failed its node; assumption dag-runner#a93, departs from the proposal's wording). New follow-ups in
+STATUS. Nothing pushed. Next: report to the maintainer; ~150 open assumptions to ask as multiple choice
+when they want (dag-runner#a93 first); then phase 3 (a proposal of its own, harness-independence §7).
 
 ## In progress
 

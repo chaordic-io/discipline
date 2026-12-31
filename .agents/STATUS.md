@@ -52,12 +52,12 @@ proposal and decisions, and who ordered it, with the date. -->
    1. phase 2: built (unreleased, into 0.9.0): `discipline run` (the DAG runner, its Claude Code adapter,
       a worktree and branch per run with claims and delivery by merge, `run status` with ETA),
       `discipline pipelines` and the pipeline files, the docs (SPEC §6.9; tasks
-      `docs/tasks/dag-runner/01`-`12`, `13` `run build --proposal` still to build;
-      `docs/proposals/dag-runner.md`); no sandbox awareness (decision
+      `docs/tasks/dag-runner/01`-`15`; `docs/proposals/dag-runner.md`); no sandbox awareness (decision
       2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs). The workflows stay the
-      default in a session. **Next:** the phase's live run (proposal §5, §Q-a 5): one `discipline run
-      build --budget usd=3` on this repository, or `discipline run review` of one unit when no task is
-      ready, its result, time and cost reported; then phase 3;
+      default in a session. The phase's live run (proposal §5, §Q-a 5) done 2026-12-31: `discipline run
+      build --proposal dag-runner --max 1` built, reviewed, committed and delivered dag-runner/15 (022a0a8)
+      in 17 min for $2.06; the two earlier attempts ($0.26) found the fixes a366c4b and 870ff41
+      (assumption dag-runner#a93). **Next:** phase 3;
    2. phase 3: the benchmark of the workflows against the runner, then the workflows deprecated;
    3. phase 4: the Codex, Copilot, Pi and Antigravity adapters, with their cost and billing per step;
    4. phase 5: worktrees for every node, rebase and squash delivery, PRs and merge queues, detect then ask;
@@ -128,6 +128,20 @@ review questions`). Answers become decisions in docs/decisions/. -->
   tree; it doesn't resume a task still building before committing others; a task's commit takes any new
   file under docs/ present at its verification (16d0326 took docs/proposals/dag-runner.md, written by
   the orchestrator meanwhile); 60a1d11 is labelled harness-independence/05 but holds settled answers.
+- `discipline tasks list` shows a committed task as `built`, not `done`, while another task's uncommitted
+  edits change its units (done-ness is read from the units' current content; `tasks.committed_reviewed`
+  reads the commit's). Seen during the dag-runner build; it clears once the edits are committed.
+- dag-runner 07 and 08 left some build-loop and review-loop scenarios unported to the fake runner (the
+  usage guard, heartbeats, among others: run 12's problems in `.claude/review/runs.jsonl`).
+- Claude Code caches a workflow script per session: a session keeps running the build-loop.js it
+  started with until `/reload-plugins`.
+- The guard's builder patterns match a command's whole text, so a heredoc that only names
+  `discipline run stop` in a string is denied (the first live run's builder). Harmless since 870ff41
+  (the agent works around it), but the guard could skip quoted text.
+- A run's delivery waits while the target's checkout has an uncommitted `.claude/review/runs.jsonl`
+  (the workflows' `build record` leaves it so) because the run's record commit changes it too;
+  `discipline run deliver` then merges. The workflows could commit their record, or delivery could
+  carry it over.
 - accept-to-build and harness-independence have every task done: set their status (a check warning).
 
 ## How to resume
