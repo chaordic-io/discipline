@@ -22,15 +22,10 @@ ones. Built this session: configs-in-yaml (01-07), settle-via-proposal/01, tasks
 fixes 32d3c3b (review: files a unit took in are read in full) and d5a7fb3 (commit takes along built
 tasks' trailers). f71d7b3 lacks Task: trailers for configs-in-yaml/03 and /07: maintainer said leave it.
 Run 9 committed cy/06, svp/01, tc/01 (bb7834a); tc/04 widened by cli.py, README.md and verified by hand; run 10 (wf_ea81e41b-a52) reviews and commits tc/02-04 and builds tc/05.
-docs/proposals/dag-runner.md (harness-independence phase 2) written 2026-12-30, §Q answered and accepted
-by the maintainer the same day (to build overnight). Next, after run 9 ends:
-1. commit the dag-runner proposal and its acceptance (`discipline proposals accept dag-runner --by maintainer`);
-2. decision: run worktrees in phase 2, no sandbox awareness (reverses harness-independence §Q 3);
-   harness-independence.md: Antigravity (`agy -p`, sources in this session) joins phase 4 with Codex,
-   Copilot, Pi; phase 5 keeps rebase/squash/PRs/node worktrees; §3.3 sandbox text superseded;
-3. settle harness-independence#a10 `--via-proposal project-owned-lenses`;
-4. build loop with maxTasks 20 until dag-runner is built; full gate; then one live
-   `discipline run build --budget usd=3` (dag-runner §5, §Q-a 5) and report.
+docs/proposals/dag-runner.md (harness-independence phase 2) accepted 2026-12-30 (1d48e34); decision
+2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs; Antigravity added to phase 4.
+Next: the build loop (maxTasks 20) slices and builds dag-runner overnight, restarted after each stop;
+then the full gate and one live `discipline run build --budget usd=3` (dag-runner §5, §Q-a 5), and report.
 
 ## In progress
 

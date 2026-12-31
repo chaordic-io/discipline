@@ -8,6 +8,7 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
+| 2026-12-31 | [Runs get their own worktrees in phase 2, and the runner needs no sandbox](decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs.md) | product | people (maintainer) | build, review |  |
 | 2026-12-31 | [A new file goes to the unit with most files in its nearest folder, and tasks cover their files, widen their paths and are ordered](decisions/2026-12-31-a-new-file-goes-to-the-unit-with-most-files-in-its-nearest-f.md) | product | people (maintainer) | build |  |
 | 2026-12-30 | [yamlconf refuses tabs in leading whitespace and multi-line scalars, and takes golden cases from the yaml-test-suite](decisions/2026-12-30-yamlconf-refuses-tabs-in-leading-whitespace-and-multi-line-s.md) | technical | agent | method |  |
 | 2026-12-30 | [The harness-independence subsection is appended as SPEC section 6.8](decisions/2026-12-30-the-harness-independence-subsection-is-appended-as-spec-sect.md) | product | people (maintainer) | method |  |

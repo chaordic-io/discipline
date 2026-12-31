@@ -125,6 +125,16 @@ scope; calling a model API or running an agent's tool loop is not.
   - Pi (the `pi` coding agent): its print and JSON or RPC modes, its providers and models, and whether
     it asks for permissions at all (as far as we know it has no permission prompts, which suits a
     sandbox that sets the limits) (https://github.com/badlogic/pi-mono) **(verify)**.
+  - Antigravity (Google's `agy` CLI; added by the maintainer 2026-12-30): `agy -p` with
+    `--output-format json|stream-json`, `--json-schema` (the answer in `structured_output`), `--model`,
+    `--conversation <id>` to continue a session; JSON with `status`, `response`, `conversation_id`,
+    `usage` (tokens, no cost); modes `default|accept-edits|auto|plan` and
+    `--dangerously-skip-permissions`; a tool it can't get approval for headless is skipped with a stderr
+    notice and exit 0, so the adapter must read stderr; `plan` is a prompt prefix, not a read-only
+    mode; reads `AGENTS.md` and `GEMINI.md`, and its own `.agents/` folder (rules, skills, agents,
+    hooks); signs in with a cached Google account or `GEMINI_API_KEY` with `modelProvider: gemini`
+    (https://antigravity.google/docs/cli/headless/, https://antigravity.google/docs/cli/modes/,
+    https://antigravity.google/docs/rules/) **(verify)**; terms on automated use **(verify)**.
 - **Instruction files:** `AGENTS.md` is read by Codex and by Copilot's coding agent; Claude Code reads
   `CLAUDE.md`, which can import another file with `@AGENTS.md` (https://agents.md,
   https://code.claude.com/docs/en/memory) **(verify)**.
@@ -222,8 +232,8 @@ prompts, and the evidence.
     full permissions in its harness (the harness's bypass mode **(verify per harness)**), and the
     sandbox sets the limits. The exceptions are stated per role: read-only roles also use the
     harness's read-only mode where it has one, on top of their pinned worktree and `review touched`.
-    The runner gives full permissions only inside a sandbox the project declares (`sandbox` in its
-    settings, e.g. `rig`); without one it refuses to start (§Q 3). What the sandbox must withhold is
+    *(Superseded 2026-12-30, §Q-a 11: discipline doesn't declare or require a sandbox.)* The runner
+    gave full permissions only inside a sandbox the project declares; without one it refused to start. What the sandbox must withhold is
     the project's to set and document in `ENVIRONMENT.md`: credentials that push or publish (pushing
     stays with whoever `commits.push` names), secrets beyond the model's own key, and network egress
     the work doesn't need.
@@ -459,10 +469,10 @@ Each gets a proposal of its own, built in this order, citing this one for its di
 
 | Phase | What | Depends on |
 |---|---|---|
-| 2 | The DAG runner, pipeline files, `run status` with ETA, the Claude Code adapter (parity with the workflows) | 1 |
+| 2 | The DAG runner, pipeline files, `run status` with ETA, the Claude Code adapter (parity with the workflows); a worktree and branch per run, claims, delivery by merge (docs/proposals/dag-runner.md) | 1 |
 | 3 | The benchmark of the workflows against the runner; then the workflows deprecated | 2 |
-| 4 | The Codex, Copilot and Pi adapters, roles mapped to runners, cost and billing per step | 2 |
-| 5 | Worktrees for every node and the run, run branches, delivery (merge, rebase, squash), detect then ask | 2 |
+| 4 | The Codex, Copilot, Pi and Antigravity adapters, roles mapped to runners, cost and billing per step | 2 |
+| 5 | Worktrees for every node, delivery by rebase and squash, pull requests and merge queues, detect then ask (run worktrees and merge moved to phase 2) | 2 |
 | 6 | `AGENTS.md` and `.discipline/`, with the migration | 2 |
 | 7 | The retro's triggers and self-sizing, loop-time signals, the shift-left ladder, autonomy levels | 1, 2 |
 | 8 | Starting on acceptance (local watcher, CI job); later, removing the workflows | 3, 5 |
@@ -513,6 +523,12 @@ The maintainer, 2026-12-28, in the conversation this proposal came from:
 10. **§Q 1-3:** recommendations accepted: phase 1 is built from this proposal and each later phase gets
     a proposal of its own; the phases in the order of §7; the runner refuses full permissions without a
     declared sandbox. Pi joins the harnesses to support, with Codex and Copilot in phase 4.
+11. **2026-12-30:** Antigravity (`agy`) joins the harnesses of phase 4. Answering phase 2's questions
+    (docs/proposals/dag-runner.md §Q-a), the maintainer moved a worktree and branch per run, claims and
+    delivery by merge into phase 2, and reversed §Q 3: discipline is not sandbox aware, agents run with
+    their harness's full permissions wherever it runs (decision
+    2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs). §3.3 "Permissions" and
+    §3.6 are read with that change.
 - Accepted by maintainer, 2026-12-28.
 
 ## Built

@@ -49,10 +49,13 @@ proposal and decisions, and who ordered it, with the date. -->
    Codex and/or Copilot; Pi added later); SPEC §0 changed (decision
    2026-12-28-discipline-orchestrates-any-agent-cli-and-builds-no-harness). The loops still run only on
    Claude Code. Next, each a proposal of its own, in this order (its §7):
-   1. phase 2: the DAG runner, pipeline files, `run status` with ETA, the Claude Code adapter;
+   1. phase 2: the DAG runner, pipeline files, `run status` with ETA, the Claude Code adapter, and (moved
+      from phase 5) a worktree and branch per run with claims and delivery by merge:
+      `docs/proposals/dag-runner.md`, accepted 2026-12-30, building; no sandbox awareness (decision
+      2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs);
    2. phase 3: the benchmark of the workflows against the runner, then the workflows deprecated;
-   3. phase 4: the Codex, Copilot and Pi adapters, roles mapped to runners, cost and billing per step;
-   4. phase 5: worktrees for every node and the run, run branches, delivery, detect then ask;
+   3. phase 4: the Codex, Copilot, Pi and Antigravity adapters, roles mapped to runners, cost and billing per step;
+   4. phase 5: worktrees for every node, rebase and squash delivery, PRs and merge queues, detect then ask;
    5. phase 6: `AGENTS.md` and `.discipline/`, with the migration;
    6. phase 7: the retro's triggers and self-sizing, loop-time signals, the shift-left ladder, autonomy;
    7. phase 8: starting on acceptance (local watcher, CI job); later, removing the workflows.
@@ -115,8 +118,12 @@ review questions`). Answers become decisions in docs/decisions/. -->
   wants it off.
 - SPEC §0's users line ("teams … using Claude Code"): the maintainer kept it on 2026-12-30 and asked to
   revisit it after harness-independence phase 2 (docs/assumptions/harness-independence.md#a20).
-- `discipline review plan` has no dry run: checking a plan holds its units for 3 h. `assumptions settle`
-  can't point a changed answer at a proposal instead of a task (harness-independence#a10 waits on it).
+- `discipline review plan` has no dry run: checking a plan holds its units for 3 h.
+- Build loop (2026-12-30): it reviews a closed batch while another task's unverified edits are in the
+  tree; it doesn't resume a task still building before committing others; a task's commit takes any new
+  file under docs/ present at its verification (16d0326 took docs/proposals/dag-runner.md, written by
+  the orchestrator meanwhile); 60a1d11 is labelled harness-independence/05 but holds settled answers.
+- accept-to-build and harness-independence have every task done: set their status (a check warning).
 
 ## How to resume
 
