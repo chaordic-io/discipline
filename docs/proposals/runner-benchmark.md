@@ -322,8 +322,9 @@ costs measured as API equivalents):
 
 1. **Margins:** none. The report gives the intervals and figures, and the maintainer judges whether they
    are roughly the same (§3.6).
-2. **darkbench's part:** built by this session, in a darkbench checkout outside this repository, as a
-   proposal there with its gate, committed there, never pushed.
+2. **darkbench's part:** built by this session, as a proposal there with its gate, committed there,
+   never pushed; the checkout is `/workspace/darkbench`, git-ignored here, pushed by the maintainer from
+   the host.
 3. **Pinning:** a commit SHA of `main` (§3.4), as recommended.
 4. **Graders:** the pilot split as it is, unvetted graders included, as recommended.
 5. **The review half:** 60 cases, stratified by lens, as recommended.
