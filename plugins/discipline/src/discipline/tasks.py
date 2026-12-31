@@ -604,14 +604,30 @@ def claimed_elsewhere() -> dict[str, dict[str, str]]:
         return {kind: {} for kind in worktrees.KINDS}
 
 
+def run_target() -> str:
+    """The branch the run this command works for delivers to (`worktrees.current_run`, its run.json's
+    `target`), "" outside a run or when it can't be read."""
+    run_id = worktrees.current_run()
+    if not run_id:
+        return ""
+    from . import runs  # noqa: PLC0415
+    try:
+        target = runs.Run.open(review.ROOT, run_id).info().get("target")
+    except (runs.RunError, OSError):
+        return ""
+    return target if isinstance(target, str) else ""
+
+
 def other_branches() -> list[tuple[str, list[str]]]:
-    """(branch, owned paths) of the other branches in flight, from their work files."""
+    """(branch, owned paths) of the other branches in flight, from their work files. In a run, the branch it
+    delivers to is not another one: the run's work is that branch's work (its worktree is on a branch of its
+    own, docs/proposals/dag-runner.md §3.6), so the target's work file holds nothing back from it."""
     from . import work  # noqa: PLC0415
-    here = work.current_branch()
+    mine = {work.current_branch(), run_target()} - {""}
     out = []
     for branch, _ref, header in work.in_flight():
         owns = [o.strip() for o in header.get("Owns", "").split(",") if o.strip() and o.strip() != "?"]
-        if branch != here and owns:
+        if branch not in mine and owns:
             out.append((branch, owns))
     return out
 
