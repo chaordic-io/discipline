@@ -58,8 +58,8 @@ docs/decisions/2026-12-30-configs-people-edit-are-yaml-read-by-our-own-strict-su
 people edit are YAML: the profile `.agents/profile.yaml`, the project's settings
 `.claude/review/project.yaml` and the review units `.claude/review/units.yaml` (project-owned lenses and
 the pipelines are to be YAML from the start), and the plugin's lens catalogue `lenses.yaml` (§6.7). What
-machines write stays JSON or JSONL: the ledger, history, runs and trees logs and the gate cache
-(`.claude/review/*.jsonl`), the run state `.claude/review/run.json`, a task's `task.json`, every
+machines write stays JSON or JSONL: the ledger, history, runs and trees logs
+(`.claude/review/*.jsonl`), the gate cache (in git's common directory, §6.1), the run state `.claude/review/run.json`, a task's `task.json`, every
 `--json` output, and the files whose format Claude Code fixes (`plugin.json`, `settings.json`). The
 paragraphs below are the whole of it: the YAML subset and its typing, writing a new file and editing one
 in place; the loader with its schema per file, the older JSON files read until 1.0 with a `discipline
@@ -237,19 +237,23 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
 - `discipline init` marks `runs.jsonl` for git's union merge, like the history.
 - **The gate cache** (docs/proposals/gate-speed.md §3.2; decision
   docs/decisions/2026-12-14-gate-cache-keyed-by-a-hash-of-the-code-entries-skipped-gates.md): every passing gate run is remembered in
-  `.claude/review/gate.jsonl` as `{tree, command, at}`, where `tree` is the code tree (the working tree
+  `discipline/gate.jsonl` in git's common directory (`git rev-parse --git-common-dir`, `.git/` in a
+  plain clone; since docs/proposals/dag-runner.md §3.6, task dag-runner/06), shared by every worktree of
+  the repository so a pass in one counts in all, as `{tree, command, at}`, where `tree` is the code tree (the working tree
   snapshotted before the run, with everything under `docs/`, `.agents/`, `.claude/review/` and
   `.claude/build/` left out) and `command` the gate command as run. When the same command already
   passed on the same code tree, `discipline tasks built` and `discipline build commit` don't run it
   again and say "the gate passed on this code at <at>"; `build commit` therefore reuses the pass of
   `tasks built` when the review changed no code. Only passes are kept; `--no-cache` on either command
   runs the gate anyway; a missing or unreadable file, or a line that isn't a row, means a run; a cache
-  that can't be written loses time, never decides the gate. The file is local (a pass on one machine
-  says nothing about another's environment): `discipline init` adds it to `.gitignore`, and in a
-  repository that doesn't ignore it yet it is never a task's change (`tasks built --strict`) nor part of
-  a commit. A cache git already tracks (committed before it was ignored) holds other clones' passes, so it
-  is treated as absent: neither read nor written, and its changes stay out of `build commit`'s commits
-  (confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md#a16). Conventions built (confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md, task
+  that can't be written loses time, never decides the gate; outside a git repository there is no cache.
+  The file is local (a pass on one machine says nothing about another's environment) and outside every
+  tree. Its earlier place, `.claude/review/gate.jsonl`, is read while the new file is missing, for one
+  release, and never written: `discipline init` still adds it to `.gitignore`, and in a repository that
+  doesn't ignore it yet it is never a task's change (`tasks built --strict`) nor part of a commit. An old
+  file git already tracks (committed before it was ignored) holds other clones' passes, so it is not read,
+  and its changes stay out of `build commit`'s commits (confirmed by the maintainer 2026-12-14;
+  docs/assumptions/gate-speed.md#a16); this machine's own passes, in the new file, still count. Conventions built (confirmed by the maintainer 2026-12-14; docs/assumptions/gate-speed.md, task
   gate-speed/03): a skipped gate is not logged in `runs.jsonl` (nothing ran, and a zero-second pass
   would skew gate time); the code tree is a SHA-256 over the snapshot's entries (mode, object, path)
   outside the records, not a git tree object; `tasks built --json` carries `gateReused` (the time of
@@ -1285,6 +1289,78 @@ makes it whole. Built so far:
   against the current default filled from the project settings, so a copy `init` wrote shows no
   difference until someone tunes it (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md);
   with no copy it says the default is in effect. Exit 0.
+
+#### Run worktrees, claims and delivery (task dag-runner/06, `worktrees.py`)
+
+What lets several runs go at once (the proposal's §3.6; decision
+docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs.md). The runner
+(tasks 07 to 09) calls these; nothing starts them on its own yet.
+- **A run's worktree and branch:** `discipline/run/<run>`, made from the target branch's head (by default
+  the branch the primary worktree has checked out) and checked out in `.discipline/worktrees/<run>/` of
+  the primary worktree. That folder holds a `.gitignore` of `*`, so run worktrees never show in the
+  person's `git status`, whatever the project's `.gitignore` says (assumed 2026-12-31, not confirmed;
+  docs/assumptions/dag-runner.md). A run id is letters, digits, `.`, `_` and `-`; a run whose worktree or
+  branch exists already is refused.
+- **`worktreeSetup`:** an optional command in the project settings (`.claude/review/project.yaml`; a
+  string or null, anything else a `discipline check` problem; backticks dropped, a `<...>` placeholder is none), run in the new run
+  worktree first, with the settings as the target has them. A failing setup stops the run with its
+  output (the last 40 lines) and removes the worktree and branch again, as nothing was built there
+  (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md).
+- **Task worktrees** for `build.concurrency` > 1 are made from the run's worktree by `discipline build
+  prepare <task> --worktree` run there, so they start from the run's commit.
+- **Claims** in `<git common dir>/discipline/claims/`, shared by every worktree: one file per claimed
+  task, unit and owned-path lock (`<kind>-<key, URL-quoted>.json`, a long key by its hash), naming its
+  run, its process (the pid and its start time) and when it was made, created with `O_CREAT|O_EXCL`. A
+  task is claimed with locks on its owned paths, all or none; a path lock is in the way of another run's
+  when the paths overlap (equal, or one a folder of the other). Every change to the claims happens under
+  an exclusive `flock` on the folder's `.mutex`, so finding a lapsed claim and taking its place is one
+  step. A claim lapses when its process is gone, checked by pid and start time (from `/proc/<pid>/stat`
+  on Linux, else `ps -o lstart=`), so a reused pid doesn't keep it; a claim file that can't be read (a
+  write cut short) is none. A run's own claim made by a process that is gone is taken over by the
+  run's new process (a resumed run). Claims are released when the run finishes or stops.
+- **Plans leave out other runs' claims:** `build plan` and `tasks plan` leave out the tasks another live
+  run claimed ("run R is building it"), the tasks whose paths overlap its path locks ("its paths overlap
+  those of run R") and the tasks in units it reviews ("run R is reviewing U"); `build plan` tags a
+  review-pending task whose units another run claimed as `reviewing`, as for a live review run;
+  `review plan` leaves out the units another live run claimed, and the open findings carried in them
+  (they are that run's to fix), and lists them as `claimed` (`{unit, run}`, with `open`, the number of
+  carried findings held back, when there are any), a key it prints only when there are any. The run a command works for is `DISCIPLINE_RUN`, set
+  by the runner for the commands it starts; its own claims are not left out, and a person's command
+  (none set) leaves out every live run's (assumed 2026-12-31, not confirmed;
+  docs/assumptions/dag-runner.md). With no claims the plans are what they were.
+- **Locks:** one holder at a time across runs and worktrees, `<git common dir>/discipline/locks/<name>.json`,
+  lapsing as claims do; a holder waits while another live process holds it. Delivery holds `delivery`.
+- **Delivery by merge,** under the delivery lock (waited for up to 30 minutes, then the delivery waits:
+  assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md), from the run's branch to a target
+  branch:
+  - the run's work is in the target already: nothing to do (`up to date`);
+  - the target hasn't moved (its head is an ancestor of the run's): it is fast-forwarded to the run's
+    commit; no gate runs, as that commit was gated when the run made it;
+  - it has: the target is merged (`--no-ff`) into a temporary worktree at the run's commit, the full gate
+    (`discipline gate`) runs on exactly that tree, and the merge is committed as "Deliver run <run>: merge
+    <target> into its work" with `Verified: gate` (`gate (cached)` when the gate cache had a pass on that
+    code), worked out from the gate that ran, as `build commit` does; the smoke command doesn't run there
+    (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md). The gate's own line in the runs
+    log goes in with the merge. The run's branch then moves to the merge commit, by fast-forward in its
+    worktree, so its next batch builds on it (assumed 2026-12-31, not confirmed;
+    docs/assumptions/dag-runner.md); then the target is fast-forwarded to it. The temporary worktree is
+    removed whatever happens;
+  - a target checked out in a worktree is fast-forwarded with `git merge --ff-only` there, which keeps a
+    person's uncommitted changes that don't conflict; when git refuses (they would be overwritten), the
+    delivery waits and nothing is lost; a target not checked out has its ref moved only if it is still
+    where the delivery found it, else the delivery waits;
+  - a merge that conflicts (the files named), or whose gate fails (its output's end), stops delivery for
+    that run; the target is never touched and the run's branch keeps the work.
+  Each outcome (`delivered`, `waiting`, `stopped`, with how, the commit and the reason) goes into the
+  run's `run.json` as `delivery`, for a retry. Nothing is pushed or forced. Rebase, squash and pull
+  requests are phase 5.
+- **Checked** (git 2.x, 2026-12-31, against real repositories in the tests): `git merge --ff-only` in a
+  worktree with uncommitted changes to other files fast-forwards and keeps them, untracked files
+  included; with uncommitted changes to a file the fast-forward changes, it refuses and changes nothing.
+- **The end of a run:** its claims are released; its worktree and branch are removed when the branch is
+  in the target and the worktree holds nothing uncommitted (assumed 2026-12-31, not confirmed;
+  docs/assumptions/dag-runner.md), and kept otherwise, with the reason in `run.json` as `kept`.
+- **The gate cache** is in git's common directory (§6.1), so a pass counts in every worktree.
 
 ## 7. Phases
 

@@ -256,4 +256,60 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] It should have been a task of its own
   - [ ] Other:
 
+- [ ] **A41. What happens to a new run worktree when `worktreeSetup` fails?** — built (task dag-runner/06 · plugins/discipline/src/discipline/worktrees.py create(); docs/SPEC.md §6.9 "Run worktrees, claims and delivery")
+  The brief says a failing setup stops the run with its output, but not whether the half-made worktree stays.
+  - [x] Remove the worktree and branch again (nothing was built there); the error carries the setup's output _(recommended, built)_
+  - [ ] Keep the worktree and branch so a person can look at the failed setup
+  - [ ] Other:
+
+- [ ] **A42. How does a CLI command know which run it works for, so it doesn't leave out its own claims?** — built (task dag-runner/06 · worktrees.current_run(); tasks.claimed_elsewhere(); review.claimed_elsewhere())
+  The brief says plans leave out what another live run claimed, but not how a plan identifies its own run.
+  - [x] The environment variable DISCIPLINE_RUN, set by the runner; with none set (a person's command), every live run's claims are left out _(recommended, built)_
+  - [ ] A --run flag on build plan, tasks plan and review plan
+  - [ ] Other:
+
+- [ ] **A43. Which plans leave out claims, and what does a claimed unit hold back?** — built (task dag-runner/06 · plugins/discipline/src/discipline/tasks.py plan(); build.py plan() reviewPending.reviewing; review.py cmd_plan)
+  build plan calls tasks.plan, so changing it there covers both, and holding units another run reviews matches how a live review run is treated today.
+  - [x] tasks plan and build plan (one shared queue) leave out claimed tasks and overlapping path locks, and hold back tasks in units another run reviews; review plan leaves out claimed units and lists them under `claimed` only when there are any _(recommended, built)_
+  - [ ] Only build plan and review plan, as the brief names them, and only claimed tasks and units
+  - [ ] Other:
+
+- [ ] **A44. What does the delivery merge commit's Verified: line name, and does the smoke command run there?** — built (task dag-runner/06 · worktrees._merge(); docs/SPEC.md §6.9)
+  The brief asks for a full gate on the merged tree and a Verified line worked out from the records as build commit does; it doesn't mention smoke.
+  - [x] Only the gate that ran on the merged tree (`gate` or `gate (cached)`); the smoke command doesn't run at delivery _(recommended, built)_
+  - [ ] Run the smoke command too and name it, as build commit does after its gate
+  - [ ] Use `discipline build stamp` in the temporary worktree, which can also name the review
+  - [ ] Other:
+
+- [ ] **A45. After a merge delivery, does the run's branch move to the merge commit?** — built (task dag-runner/06 · worktrees._advance())
+  The proposal doesn't say. Moving it also keeps the merge commit on a branch when fast-forwarding the target has to wait.
+  - [x] Yes: fast-forward the run's worktree to the merge, so its next batch builds on it and its next delivery is a fast-forward _(recommended, built)_
+  - [ ] No: leave the run's branch at its own commit; the next delivery merges again
+  - [ ] Other:
+
+- [ ] **A46. How long does a delivery wait for the delivery lock?** — built (task dag-runner/06 · worktrees.LOCK_TIMEOUT, deliver(lock_timeout=...))
+  The brief says one delivery at a time; another run's delivery can take as long as a full gate.
+  - [x] 30 minutes, then the delivery waits (recorded, for a later retry) _(recommended, built)_
+  - [ ] Indefinitely
+  - [ ] A run setting
+  - [ ] Other:
+
+- [ ] **A47. Is a delivered run's worktree removed when it still holds uncommitted changes?** — built (task dag-runner/06 · worktrees.finish())
+  Removing it would destroy work that can't be recovered; the brief only says delivered runs are removed and undelivered ones kept.
+  - [x] No: keep it, with the reason (its uncommitted files) in run.json as `kept` _(recommended, built)_
+  - [ ] Yes: remove it whenever the branch is in the target
+  - [ ] Other:
+
+- [ ] **A48. How are run worktrees kept out of the person's `git status` before task 11 adds the .gitignore lines?** — built (task dag-runner/06 · worktrees._ignore_worktrees())
+  Without it, the primary worktree sees the nested worktree as an embedded repository, which changes the code tree the gate cache keys a pass by (a test showed this).
+  - [x] Write `.discipline/worktrees/.gitignore` containing `*` when the first run worktree is made _(recommended, built)_
+  - [ ] Rely on task 11's .gitignore lines only
+  - [ ] Other:
+
+- [ ] **A49. Does an old .claude/review/gate.jsonl that git tracks still turn the gate cache off?** — built (task dag-runner/06 · gate._cache_lines(), gate_run(); tests/test_gate_cache.py test_an_old_cache_git_tracks_is_neither_trusted_nor_committed)
+  The new file is outside every tree, so it can never hold other clones' rows; the old reason to turn the cache off no longer applies to it.
+  - [x] No: it is not read (gate-speed.md#a16 still holds for it), but this machine's passes in the new file count, so `build commit` can reuse the verification's pass _(recommended, built)_
+  - [ ] Yes: keep ignoring the whole cache while the old file is tracked
+  - [ ] Other:
+
 ## Settled

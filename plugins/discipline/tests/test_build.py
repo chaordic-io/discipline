@@ -80,6 +80,39 @@ class BuildTest(unittest.TestCase):
         r.ok("review", "mark")
         self.assertEqual(self.json("build", "plan")["reviewPending"][0]["reviewing"], [])
 
+    def test_plan_leaves_out_another_live_runs_claimed_tasks(self):
+        """docs/proposals/dag-runner.md §3.6: claims in git's common directory, from another live run (this
+        test's process stands in for it), keep `build plan` off its tasks, its owned paths and the units it
+        reviews; the run's own claims don't, and nothing changes without claims."""
+        from discipline import worktrees  # noqa: PLC0415
+        r = self.repo
+        before = self.json("build", "plan", "--max", "2")
+        self.assertEqual([t["id"] for t in before["selected"]], ["invoicing/01", "invoicing/02"])
+        self.assertEqual(worktrees.claim_task(r.root, "other", "invoicing/01", ["src/billing/"]), [])
+        plan = self.json("build", "plan", "--max", "2")
+        self.assertEqual([t["id"] for t in plan["selected"]], ["invoicing/02"])
+        self.assertEqual(plan["waiting"], [{"id": "invoicing/01", "title": "Numbers", "reason": "run other is building it"}])
+        own = json.loads(subprocess.run([DISCIPLINE, "build", "plan", "--max", "2"], cwd=r.root, capture_output=True,
+                                        text=True, env={**clean_env(), "DISCIPLINE_RUN": "other"}).stdout)
+        self.assertEqual([t["id"] for t in own["selected"]], ["invoicing/01", "invoicing/02"], "the run's own claims")
+        worktrees.release(r.root, "other")
+        worktrees.claim(r.root, "other", [("path", "src/pages/index.py")])  # a path lock alone
+        plan = self.json("build", "plan", "--max", "2")
+        self.assertEqual(plan["waiting"], [{"id": "invoicing/02", "title": "Pages",
+                                            "reason": "its paths overlap those of run other"}])
+        worktrees.release(r.root, "other")
+        worktrees.claim_units(r.root, "other", ["billing"])
+        plan = self.json("build", "plan", "--max", "2")
+        self.assertEqual(plan["waiting"], [{"id": "invoicing/01", "title": "Numbers",
+                                            "reason": "run other is reviewing billing"}])
+        r.ok("tasks", "start", "invoicing/01")
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.ok("tasks", "built", "invoicing/01", "--no-tests", "fixture code; these tests are about the plan")
+        self.assertEqual(self.json("build", "plan")["reviewPending"][0]["reviewing"], ["billing"],
+                         "a unit another run reviews is held as a live review run's is")
+        worktrees.release(r.root, "other")
+        self.assertEqual(self.json("build", "plan")["reviewPending"][0]["reviewing"], [])
+
     def set_affected_gate(self, command) -> None:
         r = self.repo
         project = r.read_config("project")
@@ -605,8 +638,15 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(r.ok("build", "stamp").strip(), "Verified: gate")
         self.assertEqual(self.json("gate", "--affected", "--json")["scope"], "affected")
         self.assertEqual(r.ok("build", "stamp").strip(), "Verified: gate, affected")
-        r.git("add", "-f", ".claude/review/gate.jsonl")  # a tracked cache: no code tree is read
-        self.assertEqual(r.ok("build", "stamp").strip(), "Verified: none")
+        # The cache's place (docs/proposals/dag-runner.md §3.6): in git's common directory, outside the tree;
+        # only the old file under .claude/review/ can be one git tracks (other machines' passes), and it is
+        # read only while the new file is missing, never when git tracks it.
+        new, old = r.root / ".git/discipline/gate.jsonl", r.root / ".claude/review/gate.jsonl"
+        old.write_text(new.read_text())
+        new.unlink()
+        self.assertEqual(r.ok("build", "stamp").strip(), "Verified: gate, affected", "the old file, read while the new is missing")
+        r.git("add", "-f", ".claude/review/gate.jsonl")
+        self.assertEqual(r.ok("build", "stamp").strip(), "Verified: none", "a tracked old file is not read")
 
     def set_smoke(self, value, commit: bool = True) -> None:
         r = self.repo

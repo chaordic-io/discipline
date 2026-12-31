@@ -17,8 +17,8 @@ issue is one of three levels:
   the key, what was expected and, for YAML, what to write. Values are never coerced.
 - PROBLEM: a setting whose reader falls back on a malformed value and that `discipline check` has always
   failed on (`affectedGate`, `smoke`, `commits.by`, `commits.push`, `commits.pushDefault`, a unit's
-  `human` and `lenses`, the DAG runner's `runners` and `run`); the readers keep falling back, the check
-  fails.
+  `human` and `lenses`, the DAG runner's `runners`, `run` and `worktreeSetup`); the readers keep falling
+  back, the check fails.
 - WARNING: a setting whose reader falls back on a malformed value (the `build` and `retro` numbers,
   `testGlobs`, ...), and keys the schema doesn't know (keys starting with `_` are comments in the older
   JSON files, and are allowed); `discipline check` warns.
@@ -530,6 +530,8 @@ PROJECT = Field(("map",), section="project settings", keys={
     "gate": _s(ERROR, null=True),
     "affectedGate": Field(("any",), level=PROBLEM, check=_affected_gate),
     "smoke": Field(("any",), level=PROBLEM, check=_smoke),
+    # The command a new run worktree runs first (docs/proposals/dag-runner.md §3.6): optional, a string.
+    "worktreeSetup": _s(PROBLEM, null=True),
     "testGlobs": _strings(WARNING),
     "build": Field(("map",), level=WARNING, keys={
         "concurrency": _POSITIVE, "maxTasks": _POSITIVE,

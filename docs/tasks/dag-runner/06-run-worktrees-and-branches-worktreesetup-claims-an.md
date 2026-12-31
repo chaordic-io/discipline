@@ -1,7 +1,7 @@
 ---
 title: 'Run worktrees and branches, worktreeSetup, claims and locks in git''s common directory, the gate cache moved there, delivery by merge under a lock'
 proposal: docs/proposals/dag-runner.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/worktrees.py, plugins/discipline/tests/test_worktrees.py, plugins/discipline/src/discipline/gate.py, plugins/discipline/src/discipline/review.py, plugins/discipline/tests/test_gate_cache.py, plugins/discipline/src/discipline/build.py, plugins/discipline/src/discipline/tasks.py, plugins/discipline/tests/test_build.py, plugins/discipline/src/discipline/config.py, plugins/discipline/tests/test_config.py, plugins/discipline/skills/bootstrap/reference/review-loop.md] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [dag-runner/01, dag-runner/04] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
@@ -9,6 +9,12 @@ alone: yes                   # yes: committed in a batch of its own (migrations,
 spec: [6.1, 6.8]             # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_worktrees.py, plugins/discipline/tests/test_gate_cache.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-31T03:55:43.912Z'
+base: 3c3e8beeda1ccea1a41664722d655d4f4a3b8842
+built: '2026-12-31T04:28:09.740Z'
+built-tree: ac95fb1fe3cac98260db921191eda99104485986
+units: [method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief
@@ -79,3 +85,26 @@ All against real temporary git repositories (`tests/test_team.py` `Repo`), never
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- **(verify) checked:** `git merge --ff-only` in a worktree whose branch is the target fast-forwards and
+  keeps uncommitted changes to other files (tracked and untracked), and refuses, changing nothing, when an
+  uncommitted change is to a file the fast-forward changes (`tests/test_worktrees.py`
+  `test_a_checked_out_target_keeps_unrelated_uncommitted_changes`,
+  `test_a_checked_out_target_with_conflicting_changes_waits_and_loses_nothing`), as git-merge(1) says.
+- **Decisions:** docs/decisions/2026-12-31-claims-and-locks-are-o-excl-files-under-a-flock-in-git-s-com.md,
+  docs/decisions/2026-12-31-a-delivery-merges-in-a-temporary-worktree-and-gates-it-throu.md.
+- **Assumptions** (listed by the loop in docs/assumptions/dag-runner.md): a failing `worktreeSetup`
+  removes the new worktree and branch; the run a command works for is `DISCIPLINE_RUN`, and a person's
+  command leaves out every live run's claims; `tasks plan` leaves claims out as `build plan` does, and a
+  task in a unit another run reviews waits; the merge commit's `Verified:` names the gate only (no smoke
+  run at delivery); the run's branch moves to the merge commit; the delivery lock is waited for 30
+  minutes; a delivered run's worktree with uncommitted changes is kept; `.discipline/worktrees/` carries
+  its own `.gitignore` of `*`.
+- **Conventions:** an old `.claude/review/gate.jsonl` that git tracks is not read (gate-speed.md#a16), but
+  no longer turns the cache off: this machine's passes are in the new file. The gate cache outside a git
+  repository is none (nothing read from the new place, nothing written).
+- **Left for later tasks:** README.md still names `.claude/review/gate.jsonl` (task 12's paths, with the
+  CHANGELOG's migration note); `.gitignore` lines for `.discipline/` in users' repositories are task 11's.
+
+- `plugins/discipline/src/discipline/worktrees.py` added to review unit records as `plugins/discipline/src/discipline/worktrees.py` (16 of 33 covered files in plugins/discipline/src/discipline/ are in records; by `discipline tasks built`)
+- `plugins/discipline/tests/test_worktrees.py` added to review unit records as `plugins/discipline/tests/test_worktrees.py` (15 of 29 covered files in plugins/discipline/tests/ are in records; by `discipline tasks built`)

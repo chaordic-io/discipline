@@ -274,7 +274,8 @@ def plan(max_tasks: int | None = None, stop_at: float | None = None, stop_at_5h:
         # `reviewing`, the units of theirs a live review run holds: the loop leaves such a task to that
         # run this round, so two review loops never work on one unit (confirmed: gate-speed.md#a47).
         by_id = {t.id: t for t in loaded}
-        active = set(review.active_units())
+        # A unit another live run claimed (dag-runner.md §3.6) is held as a live review run's is.
+        active = set(review.active_units()) | set(review.claimed_elsewhere())
         for item in queue["reviewPending"]:
             t = by_id[item["id"]]
             mine = set(t.units or tasks.units_of(t.owns)) | {p.split(":", 1)[0] for p in item["pairs"]}
@@ -632,8 +633,8 @@ def new_files_for(ts: list[tasks.Task]) -> tuple[list[str], list[str]]:
     else's (a person's notes, another tool's files)."""
     owns = [o for t in ts for o in t.owns]
     seen = set().union(*(verified_new(t) for t in ts)) if ts else set()
-    # The local gate cache is nobody's work, even in a repository that doesn't ignore it yet.
-    new = [f for f in git("ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0") if f and f != gates.GATE_CACHE_FILE]
+    # The old gate cache file is nobody's work, even in a repository that doesn't ignore it yet.
+    new = [f for f in git("ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0") if f and f != gates.LEGACY_GATE_CACHE_FILE]
     keep = [f for f in new if tasks.owned(f, owns) or f.startswith(tasks.COMMIT_RECORDS) or f in seen]
     return keep, [f for f in new if f not in keep]
 
@@ -710,8 +711,8 @@ def _commit(ts: list[tasks.Task], text: str, gate: bool, reviewed: bool, cache: 
     if gate and runs_log not in keep and git("ls-files", "--others", "--exclude-standard", "--", runs_log).stdout.strip():
         keep.append(runs_log)
     git("add", "-u")
-    if gates.gate_cache_tracked():  # committed before it was ignored: its local rows stay out all the same
-        git("reset", "-q", "--", gates.GATE_CACHE_FILE, check=False)
+    if gates.legacy_cache_tracked():  # committed before it was ignored: its local rows stay out all the same
+        git("reset", "-q", "--", gates.LEGACY_GATE_CACHE_FILE, check=False)
     if keep:
         git("add", "--", *keep)
     if not set(git("diff", "--cached", "--name-only").stdout.splitlines()) - {runs_log, ""}:
@@ -759,9 +760,9 @@ LOOP_STATE = (".claude/review/", ".claude/build/")
 
 
 def _work_changed_since(before: str) -> list[str]:
-    """The files changed from the tree `before` to the tree now, the loop's state and the gate cache aside:
+    """The files changed from the tree `before` to the tree now, the loop's state and the old gate cache aside:
     what a repair or a slicing changed."""
-    return [f for f in tasks.changed_since(before) if not f.startswith(LOOP_STATE) and f != gates.GATE_CACHE_FILE]
+    return [f for f in tasks.changed_since(before) if not f.startswith(LOOP_STATE) and f != gates.LEGACY_GATE_CACHE_FILE]
 
 
 def end_repair() -> dict:
@@ -1094,7 +1095,7 @@ def stamp(reason: str = "") -> tuple[str, list[str]]:
     notes for the person: what the records don't show, and a reason given though checks ran (the records
     win: the line says what ran)."""
     tree = review.snapshot_tree()
-    code = "" if gates.gate_cache_tracked() else gates.code_tree(tree)
+    code = gates.code_tree(tree)
     gate_ok = bool(gates.gate_passed_at(gates.gate_command(), code, "full"))
     affected_ok = bool(gates.gate_passed_at(None, code, "affected"))
     smoke_command = tasks.smoke_command()

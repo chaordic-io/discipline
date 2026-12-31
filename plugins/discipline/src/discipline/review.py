@@ -112,7 +112,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-from . import config
+from . import config, worktrees
 
 
 def find_root() -> Path:
@@ -167,7 +167,9 @@ TREES = STATE / "trees.jsonl"    # {"unit", "tree", "at"}: the tree a fully curr
 RUNS = STATE / "runs.jsonl"      # one line per loop run (review or build), and one per gate run (`kind: gate`)
 GATE_KIND = "gate"               # the `kind` of a runs.jsonl line that records a gate run, not a loop run
 STEP_KIND = "step"               # the `kind` of a runs.jsonl line that records one agent step of a loop run
-GATE_CACHE = STATE / "gate.jsonl"  # local, never committed: {tree, command, at} for each passing gate run
+# The gate cache before dag-runner §3.6 ({tree, command, at} per passing gate run): read when the cache in
+# git's common directory (`gate.cache_file`) is missing, for one release, and never written.
+LEGACY_GATE_CACHE = STATE / "gate.jsonl"
 
 
 @lru_cache(maxsize=None)
@@ -918,6 +920,11 @@ def cmd_plan(a) -> None:
     if recovered:
         append_jsonl(TREES, [{"unit": uid, "tree": t, "at": now_ms()} for uid, t in recovered.items()])
         pin_trees(recorded_trees())
+    # Units another live run claimed are its to review (docs/proposals/dag-runner.md §3.6): left out here.
+    claimed = claimed_elsewhere()
+    held = [{"unit": p["unit"], "run": claimed[p["unit"]]} for p in pending if p["unit"] in claimed]
+    held_open: dict[str, int] = {}
+    pending = [p for p in pending if p["unit"] not in claimed]
     # Never-reviewed units first (in units.yaml priority order), then changed ones.
     pending.sort(key=lambda p: p["reason"] != "never reviewed")
     selected = pending[: a.max_units]
@@ -955,7 +962,17 @@ def cmd_plan(a) -> None:
     project = plan_project([e["unit"] for e in selected])
     run = {"tree": tree, "hashes": hashes, "selected": selected, "started": now_ms(), "checks": run_checks(review_set, bases),
            "project": project}
-    open_rows = carried()
+    # Open findings carried in a claimed unit are that run's to fix too: held back with the unit.
+    open_rows = []
+    for row in carried():
+        if row.get("unit") in claimed:
+            held_open[row["unit"]] = held_open.get(row["unit"], 0) + 1
+        else:
+            open_rows.append(row)
+    held += [{"unit": uid, "run": claimed[uid]} for uid in held_open if uid not in {h["unit"] for h in held}]
+    for h in held:
+        if held_open.get(h["unit"]):
+            h["open"] = held_open[h["unit"]]
     # Every lens a unit is reviewed under, the lenses its base's checks give included: a lens the change
     # drops from units.yaml still judges it, so the workflow's review schema must accept its findings.
     all_lenses = list(dict.fromkeys([*units_config()["lenses"], *(l for u in review_set for l in u["lenses"])]))
@@ -985,7 +1002,18 @@ def cmd_plan(a) -> None:
         "selected": selected,
         "remainingUnits": len(pending) - len(selected),
         "uncovered": uncovered(files)[:30],
+        **({"claimed": held} if held else {}),
     }))
+
+
+def claimed_elsewhere() -> dict[str, str]:
+    """{unit: run} of the units another live run claimed (`worktrees.held_elsewhere`, every live run's when
+    this command works for none): `review plan` leaves them out. Empty when there are no claims, or they
+    can't be read."""
+    try:
+        return worktrees.held_elsewhere(ROOT, worktrees.current_run())["unit"]
+    except (worktrees.WorktreeError, OSError):
+        return {}
 
 
 def plan_project(unit_ids: list[str]) -> dict:

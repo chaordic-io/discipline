@@ -1,11 +1,14 @@
-"""The gate cache (docs/proposals/gate-speed.md §3.2, §5): a passing gate is remembered in the local
-.claude/review/gate.jsonl against the code it ran on (the working tree with the records under docs/,
+"""The gate cache (docs/proposals/gate-speed.md §3.2, §5; its place, docs/proposals/dag-runner.md §3.6): a
+passing gate is remembered in the local <git common dir>/discipline/gate.jsonl, shared by every worktree,
+against the code it ran on (the working tree with the records under docs/,
 .agents/, .claude/review/ and .claude/build/ left out) and the command, so `tasks built` and `build
 commit` don't run it again on the same code; only passes are kept, `--no-cache` runs it anyway, and a
-missing or corrupt cache means a run. Real git repositories in temporary folders, through the
+missing or corrupt cache means a run. The old .claude/review/gate.jsonl is read while the new file is
+missing, for one release, and never written. Real git repositories in temporary folders, through the
 `discipline` command."""
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,9 +20,13 @@ sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discipline import gate, review, tasks  # noqa: E402
 from test_tasks import TaskRepo  # noqa: E402
+from test_team import clean_env  # noqa: E402
 
 REUSED = "the gate passed on this code at "
-CACHE = ".claude/review/gate.jsonl"
+# The cache's place: in git's common directory since docs/proposals/dag-runner.md §3.6 (a repository's own
+# `.git/` for its primary worktree); the old file under .claude/review/ is only read, for one release.
+CACHE = ".git/discipline/gate.jsonl"
+LEGACY = ".claude/review/gate.jsonl"
 
 
 class GateCacheTest(unittest.TestCase):
@@ -170,50 +177,105 @@ class GateCacheTest(unittest.TestCase):
         self.assertEqual([g["passed"] for g in self.gates()], [False, False])
         self.assertEqual(self.cache_rows(), [])
 
-    def test_the_cache_is_ignored_and_never_a_tasks_change_or_committed(self):
+    def test_the_old_cache_file_is_ignored_and_never_a_tasks_change_or_committed(self):
+        # The old file may still exist in repositories set up before docs/proposals/dag-runner.md §3.6.
         r = self.repo
-        self.assertEqual(r.try_git("check-ignore", "-q", CACHE).returncode, 0, "discipline init ignores it")
+        self.assertEqual(r.try_git("check-ignore", "-q", LEGACY).returncode, 0, "discipline init ignores it")
         # A repository set up before the cache existed doesn't ignore it yet.
-        r.write(".gitignore", (r.root / ".gitignore").read_text().replace(CACHE + "\n", ""))
+        r.write(".gitignore", (r.root / ".gitignore").read_text().replace(LEGACY + "\n", ""))
         r.commit("an older setup")
         r.ok("build", "prepare", "invoicing/01")
-        r.write(CACHE, json.dumps({"tree": "0" * 64, "command": "true", "at": "2026-12-01T00:00:00Z"}) + "\n")
+        r.write(LEGACY, json.dumps({"tree": "0" * 64, "command": "true", "at": "2026-12-01T00:00:00Z"}) + "\n")
         r.write("src/billing/numbers.py", "seq = 1\n")
         r.write("tests/billing/test_numbers.py", "def test(): pass\n")
         r.ok("build", "integrate", "invoicing/01")
-        r.ok("tasks", "built", "invoicing/01", "--strict")  # the cache changed since the task started
+        r.ok("tasks", "built", "invoicing/01", "--strict")  # the old file changed since the task started
         out = r.ok("build", "commit", "invoicing/01")
-        self.assertNotIn(CACHE, out)  # not named as left out either: it is nobody's work
-        self.assertNotIn(CACHE, r.git("show", "--name-only", "--format=", "HEAD"))
-        self.assertIn(CACHE, r.git("status", "--porcelain", "--untracked-files=all"))
+        self.assertNotIn(LEGACY, out)  # not named as left out either: it is nobody's work
+        self.assertNotIn(LEGACY, r.git("show", "--name-only", "--format=", "HEAD"))
+        self.assertIn(LEGACY, r.git("status", "--porcelain", "--untracked-files=all"))
+        self.assertEqual(len(self.cache_rows()), 1, "the pass went into the new file")
 
-    def test_a_cache_git_tracks_is_neither_trusted_nor_committed(self):
+    def test_an_old_cache_git_tracks_is_neither_trusted_nor_committed(self):
         # records#1: committed before .gitignore listed it, its rows come from other clones (the code
-        # tree is the same on every clone), so they must not skip this machine's gate.
+        # tree is the same on every clone), so they must not skip this machine's gate. Since
+        # docs/proposals/dag-runner.md §3.6 this machine's own passes are in git's common directory, so
+        # the commit reuses the verification's pass from there (before, a tracked cache turned the cache off).
         r = self.repo
-        r.write(".gitignore", (r.root / ".gitignore").read_text().replace(CACHE + "\n", ""))
-        r.write(CACHE, json.dumps({"tree": "0" * 64, "command": "true", "at": "2026-11-01T00:00:00Z"}) + "\n")
+        r.write(".gitignore", (r.root / ".gitignore").read_text().replace(LEGACY + "\n", ""))
+        r.write(LEGACY, json.dumps({"tree": "0" * 64, "command": "true", "at": "2026-11-01T00:00:00Z"}) + "\n")
         r.commit("an older setup, cache committed")
-        committed = (r.root / CACHE).read_text()
+        committed = (r.root / LEGACY).read_text()
         r.ok("build", "prepare", "invoicing/01")
         r.write("src/billing/numbers.py", "seq = 1\n")
         r.write("tests/billing/test_numbers.py", "def test(): pass\n")
         r.ok("build", "integrate", "invoicing/01")
-        with (r.root / CACHE).open("a") as fh:  # a teammate's pass on this very code, pulled in
+        with (r.root / LEGACY).open("a") as fh:  # a teammate's pass on this very code, pulled in
             fh.write(json.dumps({"tree": tasks_code_tree(r), "command": "true", "at": "2026-12-01T00:00:00Z"}) + "\n")
         out = json.loads(r.ok("tasks", "built", "invoicing/01", "--json", "--strict"))
-        self.assertEqual(out["gateReused"], "")
+        self.assertEqual(out["gateReused"], "", "the teammate's pass is not this machine's")
         self.assertEqual(len(self.gates()), 1)
-        self.assertNotIn(REUSED, r.ok("build", "commit", "invoicing/01"))
-        self.assertEqual(len(self.gates()), 2)
-        self.assertNotIn(CACHE, r.git("show", "--name-only", "--format=", "HEAD"))
-        self.assertEqual(r.git("show", f"HEAD:{CACHE}"), committed, "the commit carries none of its rows")
+        self.assertIn(REUSED, r.ok("build", "commit", "invoicing/01"), "this machine's pass, from the new file")
+        self.assertEqual(len(self.gates()), 1)
+        self.assertNotIn(LEGACY, r.git("show", "--name-only", "--format=", "HEAD"))
+        self.assertEqual(r.git("show", f"HEAD:{LEGACY}"), committed, "the commit carries none of its rows")
 
-    def test_the_cache_file_name_is_the_cache_and_the_ignored_line(self):
-        from discipline import init
-        self.assertEqual(gate.GATE_CACHE_FILE, CACHE)
-        self.assertEqual(review.ROOT / gate.GATE_CACHE_FILE, review.GATE_CACHE)
-        self.assertIn(gate.GATE_CACHE_FILE, init.GITIGNORE)
+    def test_the_old_file_is_read_while_the_new_one_is_missing_and_never_written(self):
+        """dag-runner.md §3.6: for one release the old .claude/review/gate.jsonl is read when the new file
+        is missing; only the new file is written, and once it exists the old one is not read."""
+        r = self.repo
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.write("tests/billing/test_numbers.py", "def test(): pass\n")
+        r.ok("build", "prepare", "invoicing/01")
+        r.ok("build", "integrate", "invoicing/01")
+        old = json.dumps({"tree": tasks_code_tree(r), "command": "true", "at": "2026-12-01T00:00:00Z"}) + "\n"
+        r.write(LEGACY, old)
+        self.assertFalse((r.root / CACHE).exists())
+        self.assertEqual(json.loads(r.ok("gate", "--json"))["reused"], "2026-12-01T00:00:00Z", "read from the old file")
+        r.write("src/billing/numbers.py", "seq = 2\n")
+        self.assertEqual(json.loads(r.ok("gate", "--json"))["reused"], "")
+        self.assertEqual((r.root / LEGACY).read_text(), old, "the old file is never written")
+        self.assertEqual(len(self.cache_rows()), 1, "the pass went into the new file")
+        r.write("src/billing/numbers.py", "seq = 1\n")  # the code the old file has a pass for
+        self.assertEqual(json.loads(r.ok("gate", "--json"))["reused"], "", "the new file exists: the old isn't read")
+
+    def test_a_pass_in_one_worktree_counts_in_another(self):
+        """dag-runner.md §3.6: the cache is in git's common directory, shared by every worktree."""
+        r = self.repo
+        r.write("src/billing/numbers.py", "seq = 1\n")
+        r.commit("code")
+        from discipline import worktrees
+        other = Path(worktrees.create(r.root, "other", "main")["path"])  # a run's worktree
+        try:
+            self.assertEqual(json.loads(r.ok("gate", "--json"))["reused"], "")
+            there = self.gate_in(other)
+            self.assertNotEqual(there["reused"], "", "the primary worktree's pass counts here")
+            self.assertFalse((other / LEGACY).exists())
+            (other / "src/billing/numbers.py").write_text("seq = 2\n")
+            self.assertEqual(self.gate_in(other)["reused"], "", "other code in the other worktree runs")
+            self.assertEqual(len(self.cache_rows()), 2, "and its pass is in the one shared file")
+            r.write("src/billing/numbers.py", "seq = 2\n")
+            self.assertNotEqual(json.loads(r.ok("gate", "--json"))["reused"], "", "the other worktree's pass counts here")
+        finally:
+            r.git("worktree", "remove", "--force", str(other))
+
+    def gate_in(self, where: Path) -> dict:
+        there = subprocess.run([str(PLUGIN / "bin" / "discipline"), "gate", "--json"], cwd=where,
+                               capture_output=True, text=True, env=clean_env())
+        self.assertEqual(there.returncode, 0, there.stderr)
+        return json.loads(there.stdout)
+
+    def test_the_cache_files_and_the_ignored_line(self):
+        from discipline import init, worktrees
+        self.assertEqual(gate.LEGACY_GATE_CACHE_FILE, LEGACY)
+        self.assertEqual(review.ROOT / gate.LEGACY_GATE_CACHE_FILE, review.LEGACY_GATE_CACHE)
+        self.assertIn(gate.LEGACY_GATE_CACHE_FILE, init.GITIGNORE, "kept: the old file may still exist")
+        self.assertEqual(worktrees.gate_cache_file(self.repo.root), (self.repo.root / CACHE).resolve())
+        outside = Path(tempfile.mkdtemp())
+        try:
+            self.assertIsNone(worktrees.gate_cache_file(outside), "outside a git repository there is none")
+        finally:
+            shutil.rmtree(outside, ignore_errors=True)
 
     def test_code_records_are_the_records_and_the_build_folder(self):
         self.assertEqual(gate.CODE_RECORDS, tasks.RECORDS + (".claude/build/",))
@@ -277,12 +339,15 @@ class CacheFileTest(unittest.TestCase):
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
-        self.path = self.dir / "review" / "gate.jsonl"
-        self.patch = mock.patch.object(review, "GATE_CACHE", self.path)
-        self.patch.start()
+        self.path = self.dir / "discipline" / "gate.jsonl"
+        self.patches = [mock.patch.object(gate, "cache_file", lambda: self.path),
+                        mock.patch.object(review, "LEGACY_GATE_CACHE", self.dir / "review" / "gate.jsonl")]
+        for p in self.patches:
+            p.start()
 
     def tearDown(self):
-        self.patch.stop()
+        for p in self.patches:
+            p.stop()
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def test_round_trip_and_the_latest_pass(self):

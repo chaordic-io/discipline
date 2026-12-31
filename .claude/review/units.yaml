@@ -129,6 +129,8 @@ units:
       - plugins/discipline/src/discipline/pipelines.py
       - plugins/discipline/src/discipline/pipelines/**
       - plugins/discipline/tests/test_pipelines.py
+      - plugins/discipline/src/discipline/worktrees.py
+      - plugins/discipline/tests/test_worktrees.py
     lenses:
       - security
       - behaviour

@@ -18,8 +18,9 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
-from . import config, review
+from . import config, review, worktrees
 from .tasks import RECORDS, TaskError, all_tasks, changed_since, project
 
 
@@ -80,34 +81,51 @@ def code_tree(tree: str) -> str:
     return h.hexdigest()
 
 
-# The local gate cache (`review.GATE_CACHE`), relative to the root: a repository set up before it existed
-# may not ignore it yet; it is never a task's change, nor part of a commit.
-GATE_CACHE_FILE = review.GATE_CACHE.relative_to(review.ROOT).as_posix()
+# The gate cache's place before dag-runner (§3.6), relative to the root: read when the new one is missing,
+# for one release, and never written. A repository set up before the cache existed may not ignore it: it
+# is never a task's change, nor part of a commit.
+LEGACY_GATE_CACHE_FILE = review.LEGACY_GATE_CACHE.relative_to(review.ROOT).as_posix()
 
 
-def gate_cache_tracked() -> bool:
-    """Whether git tracks the gate cache (committed in a repository that didn't ignore it yet). Its rows
-    then came from other machines, whose passes say nothing about this one's environment: the cache is
-    treated as absent, neither read nor written (`run_gate`)."""
-    r = subprocess.run(["git", "ls-files", "--error-unmatch", "--", GATE_CACHE_FILE], cwd=review.ROOT,
+def cache_file() -> Path | None:
+    """The gate cache: `<git common dir>/discipline/gate.jsonl` (`worktrees.gate_cache_file`), shared by
+    every worktree of the repository, so a pass recorded in one counts in all; local to this clone, never
+    in a tree. None outside a git repository: nothing is written then."""
+    return worktrees.gate_cache_file(review.ROOT)
+
+
+def legacy_cache_tracked() -> bool:
+    """Whether git tracks the old cache file (committed in a repository that didn't ignore it yet). Its rows
+    then came from other machines, whose passes say nothing about this one's environment: it is not read."""
+    r = subprocess.run(["git", "ls-files", "--error-unmatch", "--", LEGACY_GATE_CACHE_FILE], cwd=review.ROOT,
                        capture_output=True)
     return r.returncode == 0
 
 
+def _cache_lines() -> list[str]:
+    """The cache's lines: the new file's, else (when it is missing) the old file's, unless git tracks it.
+    [] when neither can be read."""
+    path = cache_file()
+    if path is None or not path.exists():
+        path = review.LEGACY_GATE_CACHE
+        if not path.exists() or legacy_cache_tracked():
+            return []
+    try:
+        return path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return []
+
+
 def gate_passed_at(command: str | None, code: str, scope: str = "full") -> str:
     """When `command` last passed on the code `code` (`code_tree`) in `scope` (a row without one is the
-    full gate's), from the local gate cache; "" when it never did, or the cache is missing or unreadable
+    full gate's), from the local gate cache (`_cache_lines`); "" when it never did, or the cache is missing or unreadable
     (lines that aren't rows are skipped): a run then. `command` None matches any command: the affected
     gate's command varies with the files it was given, so `discipline build stamp` asks only whether
     some affected run passed on this code."""
     if command == "" or not code:
         return ""
-    try:
-        lines = review.GATE_CACHE.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return ""
     at = ""
-    for line in lines:
+    for line in _cache_lines():
         try:
             row = json.loads(line)
         except ValueError:
@@ -122,13 +140,16 @@ def gate_passed_at(command: str | None, code: str, scope: str = "full") -> str:
 def record_pass(command: str, code: str, scope: str = "full") -> None:
     """Remember that `command` passed on `code` in `scope` (full | affected). Only passes are kept; a
     cache that can't be written loses time, never decides the gate. A line left unfinished (a crash
-    mid-write) gets its own line, so the new row stays readable."""
+    mid-write) gets its own line, so the new row stays readable. Only the new file is written
+    (`cache_file`), never the old one under .claude/review/."""
     if not command or not code:
         return
     row = {"tree": code, "command": command, "scope": scope,
            "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")}
+    path = cache_file()
+    if path is None:
+        return
     try:
-        path = review.GATE_CACHE
         path.parent.mkdir(parents=True, exist_ok=True)
         lead = ""
         if path.exists() and path.stat().st_size:
@@ -284,7 +305,7 @@ def gate_run(scope: str = "full", for_tasks: list[str] | tuple[str, ...] = (), s
         if not command or command.startswith("<"):
             raise TaskError(f"no gate command: set `gate` in {config.rel('project', review.ROOT)} to the command that runs it")
         key = command
-    code = code_tree(tree) if not gate_cache_tracked() else ""  # a committed cache isn't this machine's
+    code = code_tree(tree)
     if cache and (at := gate_passed_at(key, code, scope)):
         return GateRun(True, f"the {'affected ' if scope == 'affected' else ''}gate passed on this code at {at}", at,
                        scope, command, note, files)
@@ -328,7 +349,7 @@ gate runs. No changed files: nothing runs, and it passes. No `affectedGate`: the
 says so.
 
 Each run is timed and logged in .claude/review/runs.jsonl with its scope (full | affected); a pass is
-remembered in .claude/review/gate.jsonl (local) by scope, command, files and code (the records under
+remembered in the gate cache, <git common dir>/discipline/gate.jsonl (local, shared by every worktree), by scope, command, files and code (the records under
 docs/, .agents/, .claude/review/ and .claude/build/ left out), and not run again on the same code
 unless --no-cache. Exit status: 0 passed, 1 failed, 2 not run (no gate command, an unknown REV, --since without --affected).
 """

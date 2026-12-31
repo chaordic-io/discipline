@@ -21,7 +21,8 @@
                                       that passed with the same command on the same code (the
                                       records under docs/, .agents/, .claude/review/ and
                                       .claude/build/ left out) isn't run again, unless --no-cache
-                                      (.claude/review/gate.jsonl, local); with --affected, the
+                                      (the gate cache, <git common dir>/discipline/gate.jsonl, local
+                                      and shared by every worktree); with --affected, the
                                       affected gate over the files changed since the task's base in
                                       place of the full one (`discipline gate --affected`); with
                                       --strict, then the project's smoke command (`smoke`), if any
@@ -82,7 +83,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import config, frontmatter, lenses, review
+from . import config, frontmatter, lenses, review, worktrees
 
 if TYPE_CHECKING:
     from .gate import GateRun
@@ -594,6 +595,15 @@ def question_units() -> dict[str, int]:
     return out
 
 
+def claimed_elsewhere() -> dict[str, dict[str, str]]:
+    """{kind: {key: run}} of the tasks, units and owned paths that live runs other than the one this command
+    works for claimed (`worktrees.held_elsewhere`); empty kinds when there are none or they can't be read."""
+    try:
+        return worktrees.held_elsewhere(review.ROOT, worktrees.current_run())
+    except (worktrees.WorktreeError, OSError):
+        return {kind: {} for kind in worktrees.KINDS}
+
+
 def other_branches() -> list[tuple[str, list[str]]]:
     """(branch, owned paths) of the other branches in flight, from their work files."""
     from . import work  # noqa: PLC0415
@@ -676,6 +686,10 @@ def plan(max_tasks: int = 1, tasks: list[Task] | None = None, batch: list[str] |
     claimed: list[tuple[str, list[str]]] = [(t.id, t.owns) for t in building] + other_branches()
     alone = any(t.exclusive for t in building)
     reviewing = set(review.active_units())
+    # What other live runs claimed (docs/proposals/dag-runner.md §3.6): their tasks, the units they review
+    # and their owned-path locks, from git's common directory. Nothing changes when there are none.
+    elsewhere = claimed_elsewhere()
+    claimed += [(f"run {run}", [path]) for path, run in elsewhere["path"].items()]
     selected, waiting = [], []
     blocking = blocking_assumptions()
     rows = ledger_rows()  # once: the ledger only grows, and this runs at every session start
@@ -696,6 +710,12 @@ def plan(max_tasks: int = 1, tasks: list[Task] | None = None, batch: list[str] |
         if t.proposal not in statuses:
             statuses[t.proposal] = proposal_status(t)
         reason = why_waiting(t, by_id, questions, approved(t, statuses[t.proposal]), blocking, after)
+        if not reason and t.id in elsewhere["task"]:
+            reason = f"run {elsewhere['task'][t.id]} is building it"
+        if not reason and elsewhere["unit"]:
+            busy = sorted(set(elsewhere["unit"]) & set(units_of(t.owns)))
+            if busy:
+                reason = f"run {elsewhere['unit'][busy[0]]} is reviewing {', '.join(busy)}"
         if not reason and reviewing:
             busy = sorted(reviewing & set(units_of(t.owns)))
             if busy:
@@ -1055,7 +1075,7 @@ def run_smoke(for_tasks: list[str] | tuple[str, ...] = (), step: str = "", tree:
     run with scope `smoke` (`tree` is the working tree it ran on, snapshotted here when not given), and a
     pass is remembered in the local gate cache (scope `smoke`, so `discipline build stamp` can name it);
     a pass is never reused: the product is started and checked every time."""
-    from .gate import code_tree, gate_cache_tracked, gate_row, record_gate, record_pass  # noqa: PLC0415 -- gate imports this module
+    from .gate import code_tree, gate_row, record_gate, record_pass  # noqa: PLC0415 -- gate imports this module
     command, timeout = smoke_settings(project().get("smoke"))
     if not command:
         return None
@@ -1080,7 +1100,7 @@ def run_smoke(for_tasks: list[str] | tuple[str, ...] = (), step: str = "", tree:
     seconds = round(time.monotonic() - clock, 1)
     passed = code == 0 and not timed_out
     record_gate(gate_row(started, seconds, passed, "smoke", tree, for_tasks, step))
-    if passed and not gate_cache_tracked():
+    if passed:
         record_pass(command, code_tree(tree), "smoke")
     tail = "\n".join(text.strip().splitlines()[-25:])
     return SmokeRun(passed, tail, command, timeout, timed_out, seconds)
@@ -1310,11 +1330,11 @@ def not_allowed(t: Task, base: str, changed: list[str], may_own: list[str], new_
     records a build updates (`BUILD_RECORDS`); under .claude/review/, anything but the history and
     the ledger and tree rows of units the task doesn't touch, and, with `new_units` (verifying a task),
     a units.yaml change that only adds paths covering files the task added (`units_change_refusal`)."""
-    from .gate import GATE_CACHE_FILE  # noqa: PLC0415 -- gate imports this module
+    from .gate import LEGACY_GATE_CACHE_FILE  # noqa: PLC0415 -- gate imports this module
     units = set(review.units_touched(changed)) | set(units_of(t.owns))
     out = []
     for f in changed:
-        if owned(f, may_own) or f.startswith(BUILD_RECORDS) or f == GATE_CACHE_FILE:
+        if owned(f, may_own) or f.startswith(BUILD_RECORDS) or f == LEGACY_GATE_CACHE_FILE:
             continue
         if f.startswith(".claude/review/") and _review_rows_allowed(f, base, units):
             continue

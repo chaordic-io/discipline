@@ -27,10 +27,10 @@ import datetime as dt
 import json
 import os
 import secrets
-import subprocess
 import tempfile
 from pathlib import Path
 
+from . import worktrees
 from .graph import Graph, GraphError, Node
 from .prompt import prompt_hash
 
@@ -45,15 +45,12 @@ class RunError(RuntimeError):
 
 
 def primary_worktree(cwd: Path | str) -> Path:
-    """The primary worktree of the repository `cwd` is in: the first entry of `git worktree list
-    --porcelain`, the same from every linked worktree."""
-    r = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=cwd, capture_output=True, text=True)
-    if r.returncode != 0:
-        raise RunError(f"not in a git repository: {cwd} ({r.stderr.strip()})")
-    for line in r.stdout.splitlines():
-        if line.startswith("worktree "):
-            return Path(line[len("worktree "):])
-    raise RunError(f"git listed no worktree for {cwd}")
+    """The primary worktree of the repository `cwd` is in (`worktrees.primary_worktree`, the one helper for
+    it, so run records and run worktrees live in the same checkout). RunError outside a git repository."""
+    try:
+        return worktrees.primary_worktree(cwd)
+    except worktrees.WorktreeError as e:
+        raise RunError(str(e)) from e
 
 
 def runs_dir(cwd: Path | str) -> Path:

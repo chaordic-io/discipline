@@ -406,6 +406,18 @@ class SchemaTest(unittest.TestCase):
         self.assertEqual(issue.message, f"`runners` in {PROJECT_JSON} must be a mapping {{default, roles, <runner>}}, "
                                         "not a list")
 
+    def test_worktree_setup_is_an_optional_command(self):
+        """docs/proposals/dag-runner.md §3.6 (task dag-runner/06): `worktreeSetup`, the command a new run
+        worktree runs first, is a string or null; anything else is a check problem, not a load error."""
+        for value in ("npm ci", "", None):
+            self.assertEqual(config.issues("project", {"worktreeSetup": value}, PROJECT_JSON), [], value)
+        text = "worktreeSetup: [npm, ci]\n"
+        [issue] = self.issues("project", PROJECT_YAML, text)
+        self.assertEqual((issue.level, issue.line), (config.PROBLEM, 1))
+        self.assertIn(f"`worktreeSetup` in {PROJECT_YAML}:1 must be a string or null, not a list", issue.message)
+        self.f.write(PROJECT_YAML, text)
+        self.assertEqual(config.load("project", self.f.root)["worktreeSetup"], ["npm", "ci"])
+
     def test_every_setting_the_templates_and_this_method_use_is_known(self):
         """A key the code reads that the schema doesn't know would be a warning in every project: the
         templates `discipline init` copies have none."""
