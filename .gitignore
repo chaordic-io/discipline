@@ -26,3 +26,6 @@ build/
 /docs/Inbox.md
 /docs/templates/
 /docs/views/
+
+# a maintainer's checkout of darkbench (its own repository, pushed from the host), for the runner benchmark
+/darkbench/
