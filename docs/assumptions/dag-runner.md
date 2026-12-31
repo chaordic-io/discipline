@@ -1,0 +1,161 @@
+# Assumptions: The DAG runner - discipline run, pipeline files, run worktrees and delivery by merge, run status with ETA, the Claude Code adapter
+
+Proposal: [docs/proposals/dag-runner.md](../proposals/dag-runner.md) · its tasks: `discipline tasks list --proposal dag-runner`
+
+<!-- Questions the spec didn't settle while the proposal was built. Each was built on the recommended option
+(ticked), unless it is marked blocking. To answer, tick the question: with the ticked option unchanged it
+confirms what was built; tick another option instead (and untick the built one), or "Other:" with a few
+words, to have it changed. Agents process answered questions into decisions and move them to Settled.
+Reference: /discipline:working, "Deciding, assuming, asking". -->
+
+## Open
+
+- [ ] **A1. How is the bound on an expansion kind counted?** — built (task dag-runner/01 · plugins/discipline/src/discipline/graph.py Graph._check_growth; docs/SPEC.md §6.9 'Growth')
+  The brief says the bound applies 'per parent', but counting only per parent would let repairs chain without end; counting along the chain keeps the graph finite.
+  - [x] Count the parent's own expansions of that kind plus those of the kind along the chain of expansions that added the parent; an expansion counts once however many nodes it adds _(recommended, built)_
+  - [ ] Count each parent's own expansions only (a repair could then add a repair of its own)
+  - [ ] Count nodes rather than expansions
+  - [ ] Other:
+
+- [ ] **A2. What happens to an expansion of a kind with no bound given?** — built (task dag-runner/01 · plugins/discipline/src/discipline/graph.py Graph._check_growth)
+  The brief says every expansion is bounded; refusing an unknown kind is how that is enforced.
+  - [x] Refused with an error _(recommended, built)_
+  - [ ] Allowed without a limit
+  - [ ] Other:
+
+- [ ] **A3. What concurrency does a node kind get when none is given?** — built (task dag-runner/01 · plugins/discipline/src/discipline/graph.py DEFAULT_CONCURRENCY)
+  The pipeline (task 05) will normally give a concurrency for every kind; this is only the fallback.
+  - [x] 1 (one node of that kind at a time) _(recommended, built)_
+  - [ ] Unlimited (only path locks apply)
+  - [ ] Other:
+
+- [ ] **A4. What does input-hash reuse cover?** — built (task dag-runner/01 · plugins/discipline/src/discipline/graph.py inputs_hash, Graph.reusable; runs.py Run.reuse)
+  Including the kind avoids collisions between kinds; reuse across runs would need a cache shared between runs, like the gate cache's move in task 06.
+  - [x] The hash covers the node's kind and inputs, and reuse is within one run's graph; only done nodes are reused _(recommended, built)_
+  - [ ] Hash the inputs only, and reuse results across runs
+  - [ ] Other:
+
+- [ ] **A5. How is a node's growth written when it grows as it finishes (a failed verification adding its repair)?** — built (task dag-runner/01 · plugins/discipline/src/discipline/runs.py Run.finish; graph.py Graph.finish(expansion=...))
+  With separate lines, a crash between them would leave a finished verification without its repair, which a resume can't tell apart from a decision not to repair.
+  - [x] Inside the node's 'finished' event, as one line _(recommended, built)_
+  - [ ] As a separate 'added' event after 'finished'
+  - [ ] Other:
+
+- [ ] **A6. Which event lines does a resume skip?** — built (task dag-runner/01 · plugins/discipline/src/discipline/runs.py read_events, replay)
+  After a torn line the next append starts on a new line, so a torn line can end up in the middle of the file.
+  - [x] Any line that doesn't parse, and any event that doesn't apply to the graph rebuilt so far _(recommended, built)_
+  - [ ] Only a torn last line; anything else is an error
+  - [ ] Other:
+
+- [ ] **A7. What should run() return besides result, usage and events?** — built (task dag-runner/02 · plugins/discipline/src/discipline/runners.py Runner.run; docs/SPEC.md §6.9 'Runners' (The contract))
+  The contract names three keys; whoever calls a node needs the ending without searching the events.
+  - [x] It also returns the ending and its reason in a line _(recommended, built)_
+  - [ ] Only {result, usage, events}, with the ending read from the last event
+  - [ ] Other:
+
+- [ ] **A8. In what order are an attempt's signals classified, and does a valid answer win over a failure the harness reports?** — built (task dag-runner/02 · plugins/discipline/src/discipline/runners.py classify; docs/SPEC.md §6.9 'Runners' (Endings))
+  The brief says the exit code never decides and the checks after the node do. A limit or a denial still ends the node even when an answer exists.
+  - [x] Limit, then permission denial, then a schema-valid answer (ok, even with an error flag), then a reported error, then no valid result _(recommended, built)_
+  - [ ] An error the harness reports beats a valid answer
+  - [ ] Other:
+
+- [ ] **A9. What happens to a node with no valid result when its runner can't resume a session?** — built (task dag-runner/02 · plugins/discipline/src/discipline/runners.py Runner.run)
+  Nudges are defined as going to the same session.
+  - [x] It fails as a flake at once, with no nudge _(recommended, built)_
+  - [ ] It retries in a fresh session with the nudge
+  - [ ] Other:
+
+- [ ] **A10. Is a node still nudged once its cost has reached the budget?** — built (task dag-runner/02 · plugins/discipline/src/discipline/runners.py Runner.run (Limits.budget_usd); docs/SPEC.md §6.9 'Runners' (Endings))
+  Budget is listed as a limit ending; the brief doesn't say how a runner reaches it.
+  - [x] No: it ends as `budget` _(recommended, built)_
+  - [ ] It is nudged anyway and the budget is enforced elsewhere
+  - [ ] Other:
+
+- [ ] **A11. Which step lines in runs.jsonl give a node kind its ceiling, and how is p90 computed?** — built (task dag-runner/02 · plugins/discipline/src/discipline/runners.py ceiling; docs/SPEC.md §6.9 'Runners' (The ceiling))
+  Step lines record a role, not a graph node kind.
+  - [x] Step lines whose `role` is the kind, p90 by nearest rank over durations above zero; the fallback while fewer than 5 have a duration _(recommended, built)_
+  - [ ] Steps grouped by graph node kind (agent, command, ...), or an interpolated percentile
+  - [ ] Other:
+
+- [ ] **A12. How is CPU time gained by the process tree measured?** — built (task dag-runner/02 · plugins/discipline/src/discipline/runners.py Liveness; docs/SPEC.md §6.9 'Runners' (Liveness))
+  Linux ps counts whole seconds, so comparing consecutive samples would miss slow, steady work.
+  - [x] Each process's time against what it had at the last activity; a process new since then counts all of its time _(recommended, built)_
+  - [ ] Each sample against the previous sample
+  - [ ] Other:
+
+- [ ] **A13. Does the fake runner's `silent` step really wait past the idle limit?** — built (task dag-runner/02 · plugins/discipline/src/discipline/runners.py FakeRunner; docs/SPEC.md §6.9 'Runners' (The fake runner))
+  Real stalls are tested with real child processes; the loop scenarios that use the fake runner should stay fast.
+  - [x] No: it is simulated and ends as `idle` at once _(recommended, built)_
+  - [ ] It really sleeps under supervise
+  - [ ] Other:
+
+- [ ] **A14. Where does the fake runner get its script, and what may its edits touch?** — built (task dag-runner/02 · plugins/discipline/src/discipline/runners.py FakeRunner, parse_script)
+  Later tasks pick the runner from the registry by name, so a script needs a way in besides code.
+  - [x] From code, or from the JSON file named by DISCIPLINE_FAKE_SCRIPT; edit paths must be relative and stay inside the node's directory _(recommended, built)_
+  - [ ] From code only
+  - [ ] Other:
+
+- [ ] **A15. Which JSON Schema keywords does the validator check?** — built (task dag-runner/02 · plugins/discipline/src/discipline/runners.py validate)
+  One review-loop schema uses pattern (the finding's kind slug).
+  - [x] type (a name or a list), required, properties, items, enum, plus pattern _(recommended, built)_
+  - [ ] Only the five the brief names
+  - [ ] Other:
+
+- [ ] **A16. What happens when a role is in neither of the adapter's role lists?** — built (task dag-runner/03 · plugins/discipline/src/discipline/runner_claude.py agent_for / ClaudeCodeRunner.attempt; docs/SPEC.md §6.9 "Roles and agents")
+  Task 04 adds plan-time refusal. Until then, a misspelt read-only role would otherwise run with write tools.
+  - [x] It ends as an `error` naming the role, before claude is started _(recommended, built)_
+  - [ ] It runs as a writing role with no `--agent`
+  - [ ] Other:
+
+- [ ] **A17. Which model does usage report when `modelUsage` lists several?** — built (task dag-runner/03 · runner_claude.model_of; docs/SPEC.md §6.9 "Usage")
+  The usage record has one model string, and usage is reported, never estimated.
+  - [x] The entry that cost the most (the first of equal ones); null when there is none _(recommended, built)_
+  - [ ] The model passed with `--model`
+  - [ ] All of them, joined
+  - [ ] Other:
+
+- [ ] **A18. What counts as cache tokens?** — built (task dag-runner/03 · runner_claude.tokens)
+  The contract has a single cache count, and claude reports the two separately.
+  - [x] `cache_creation_input_tokens` plus `cache_read_input_tokens` _(recommended, built)_
+  - [ ] Cache reads only
+  - [ ] Other:
+
+- [ ] **A19. When `structured_output` is null, what is classified?** — built (task dag-runner/03 · runner_claude.read_output; tests/runner_cases/claude-code/schema-failure.json)
+  When claude's own schema check refuses every answer, it ends with subtype success and a prose `result`.
+  - [x] The `result` text, so a prose question or an answer the harness's schema check refused is nudged as prose _(recommended, built)_
+  - [ ] A schema-failure ending with no nudge
+  - [ ] Other:
+
+- [ ] **A20. How does claude's own budget stop map to an ending?** — built (task dag-runner/03 · runner_claude.read_output)
+  The contract has a `budget` limit, and claude reports this stop with is_error true.
+  - [x] Subtype `error_max_budget_usd` (or terminal_reason `budget_exhausted`) is the `budget` limit _(recommended, built)_
+  - [ ] An `error` ending
+  - [ ] Other:
+
+- [ ] **A21. Where is the billing setting read from?** — built (task dag-runner/03 · runner_claude.setting_billing)
+  Task 04 adds the `runners:` settings; the proposal says `runners.<name>.billing`.
+  - [x] `runners.claude-code.billing` in the project settings (.claude/review/project), read without schema validation; an invalid value is ignored _(recommended, built)_
+  - [ ] Only a constructor argument until task 04
+  - [ ] Other:
+
+- [ ] **A22. How does `claude-code` get into `runners.RUNNERS`?** — built (task dag-runner/03 · plugins/discipline/src/discipline/runner_claude.py (@register))
+  This task does not own runners.py, so `get_runner('claude-code')` works only after `discipline.runner_claude` is imported.
+  - [x] It registers itself when `runner_claude` is imported; task 04, which owns runners.py, imports it with the role mapping _(recommended, built)_
+  - [ ] runners.py imports the adapter now
+  - [ ] Other:
+
+- [ ] **A23. What does a usage record's `seconds` measure?** — built (task dag-runner/03 · runner_claude.read_output)
+  The runner times its own nodes (SPEC §6.8). `duration_ms` leaves out claude's start-up.
+  - [x] The runner's own wall-clock time for the attempt _(recommended, built)_
+  - [ ] claude's `duration_ms`
+  - [ ] Other:
+
+- [ ] **A24. `--plugin-dir` is worked out again as `__file__.parents[2]` and ignores plugin.root(), so outside a checkout it points at the wrong folder** — built (plugins/discipline/src/discipline/runner_claude.py:34)
+  Review (behaviour): The spec says `--plugin-dir <this plugin's folder>` but not what happens when the folder found (DISCIPLINE_PLUGIN_ROOT, the checkout, or a wheel's bundled `_plugin/`, which carries only agents/ and skills/) is not a plugin Claude Code can load.
+  - [x] End the attempt as an `error` naming the folder and DISCIPLINE_PLUGIN_ROOT before claude starts _(recommended, built)_
+  - [ ] Run claude anyway with that folder (the agents and guard hooks silently missing)
+  - [ ] Bundle hooks/ and .claude-plugin/ into the wheel so an installed CLI always has a loadable plugin
+  - [ ] Other:
+  <!-- review: {"file": "plugins/discipline/src/discipline/runner_claude.py", "lens": "behaviour", "title": "`--plugin-dir` is worked out again as `__file__.parents[2]` and ignores plugin.root(), so outside a checkout it points at the wrong folder", "unit": "records"} -->
+
+## Settled

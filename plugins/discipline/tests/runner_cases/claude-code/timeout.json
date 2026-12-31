@@ -1,0 +1,22 @@
+{
+  "case": "timeout",
+  "what": "a run ended by its limit (TERM to the process 15 s into a 60 s command): claude printed nothing, so the partial output is empty",
+  "claude": "2.1.358 (Claude Code)",
+  "recorded": "2026-12-31",
+  "how": "claude -p --output-format json --json-schema <schema> --dangerously-skip-permissions --model haiku",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "s": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "s"
+    ]
+  },
+  "returncode": null,
+  "limit": "ceiling",
+  "output": null,
+  "stderr": ""
+}

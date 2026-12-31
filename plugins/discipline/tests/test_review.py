@@ -707,6 +707,21 @@ class StateTest(unittest.TestCase):
         self.assertFalse(review.HISTORY.exists())
         self.assertFalse(review.RUNS.exists())
 
+    def test_steps_skip_a_torn_line_and_read_any_log(self):
+        # records#3: the runner's step history reads through `steps()`, so `steps()` skips a torn line
+        # (a crash mid-write) and reads a log given by path; every other reader stays strict.
+        import json
+        step = review.step_row("review-a", self.STEP)
+        review.RUNS.parent.mkdir(parents=True, exist_ok=True)
+        review.RUNS.write_text(json.dumps(step) + "\n[1, 2]\n{broken\n\n")
+        self.assertEqual(review.steps(), [step])
+        self.assertEqual(review.steps(review.RUNS), [step])
+        with self.assertRaises(json.JSONDecodeError):
+            review.read_jsonl(review.RUNS)
+        self.assertEqual(review.timed_seconds([step, {**step, "seconds": None}, {**step, "seconds": True},
+                                               {**step, "role": "other", "seconds": 4}], step["role"]),
+                         [float(step["seconds"])])
+
     def test_a_log_from_before_steps_and_one_mixing_every_line_read_as_before(self):
         import json
         loop = {"run": "review-a", "loop": "review", "started": 100, "finished": 160, "agents": 4, "units": ["core"],

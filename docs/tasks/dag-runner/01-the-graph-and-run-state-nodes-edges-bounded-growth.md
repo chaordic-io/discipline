@@ -1,13 +1,19 @@
 ---
 title: 'The graph and run state: nodes, edges, bounded growth, path locks, the scheduler, .discipline/runs/<run>/ with run.json and events.jsonl, resume and input-hash reuse'
 proposal: docs/proposals/dag-runner.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/graph.py, plugins/discipline/src/discipline/runs.py, plugins/discipline/tests/test_graph.py, plugins/discipline/tests/test_runs.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: []               # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [6.8]                  # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_graph.py, plugins/discipline/tests/test_runs.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-31T00:54:45.712Z'
+base: 88c0e841eeecdfe7634152997ee00a6d20dea7be
+built: '2026-12-31T01:07:28.740Z'
+built-tree: b4afd1b63fc2b72318f412f6e56f742839395cd6
+units: [records]
+blocked-by:
 ---
 
 ## Brief
@@ -79,3 +85,18 @@ Done: the tests below pass and the fast gate (`make lint` and the affected tests
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- Growth bounds are counted along the chain of expansions, an expansion counting once; an expansion of a
+  kind with no bound is refused (assumption; decision
+  docs/decisions/2026-12-31-the-run-graph-bounds-growth-along-the-chain-of-expansions-an.md).
+- A node may grow as it finishes, in the same `finished` event, so a crash never splits the two.
+- A kind with no concurrency given runs one node at a time (assumption).
+- The input hash covers the node's kind as well as its inputs; reuse is within one run (assumption).
+- The whole working tree is the resource `**` (`graph.WHOLE_TREE`), which `tasks.overlaps` reads as
+  overlapping every path.
+- Any line of `events.jsonl` that doesn't parse, or doesn't apply to the graph rebuilt so far, is skipped.
+
+- `plugins/discipline/src/discipline/graph.py` added to review unit records as `plugins/discipline/src/discipline/graph.py` (11 of 28 covered files in plugins/discipline/src/discipline/ are in records; by `discipline tasks built`)
+- `plugins/discipline/src/discipline/runs.py` added to review unit records as `plugins/discipline/src/discipline/runs.py` (11 of 28 covered files in plugins/discipline/src/discipline/ are in records; by `discipline tasks built`)
+- `plugins/discipline/tests/test_graph.py` added to review unit records as `plugins/discipline/tests/test_graph.py` (10 of 24 covered files in plugins/discipline/tests/ are in records; by `discipline tasks built`)
+- `plugins/discipline/tests/test_runs.py` added to review unit records as `plugins/discipline/tests/test_runs.py` (10 of 24 covered files in plugins/discipline/tests/ are in records; by `discipline tasks built`)

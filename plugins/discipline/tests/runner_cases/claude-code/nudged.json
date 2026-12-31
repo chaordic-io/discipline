@@ -1,0 +1,129 @@
+{
+  "case": "nudged",
+  "what": "the prose-question session resumed with the nudge (--resume <session_id>): the same session_id, and a schema-valid answer",
+  "claude": "2.1.358 (Claude Code)",
+  "recorded": "2026-12-31",
+  "how": "claude -p --output-format json --json-schema <schema> --dangerously-skip-permissions --model haiku --resume <session_id>",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "colour": {
+        "type": "string",
+        "enum": [
+          "red",
+          "blue"
+        ]
+      }
+    },
+    "required": [
+      "colour"
+    ]
+  },
+  "returncode": 0,
+  "limit": null,
+  "output": {
+    "duration_api_ms": 4817,
+    "stop_reason": "tool_use",
+    "session_id": "87e4b55c-9789-4c3d-8bf8-133c9a158162",
+    "total_cost_usd": 0.005664110000000001,
+    "usage": {
+      "input_tokens": 2,
+      "cache_creation_input_tokens": 371,
+      "cache_read_input_tokens": 24334,
+      "output_tokens": 134,
+      "output_tokens_details": {
+        "thinking_tokens": 80
+      },
+      "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+        "ephemeral_1h_input_tokens": 371,
+        "ephemeral_5m_input_tokens": 0
+      },
+      "inference_geo": "global",
+      "iterations": [
+        {
+          "input_tokens": 2,
+          "output_tokens": 134,
+          "cache_read_input_tokens": 24334,
+          "cache_creation_input_tokens": 371,
+          "cache_creation": {
+            "ephemeral_5m_input_tokens": 0,
+            "ephemeral_1h_input_tokens": 371
+          },
+          "type": "message"
+        }
+      ],
+      "speed": "standard",
+      "fallback_credit": null
+    },
+    "modelUsage": {
+      "claude-haiku-5-5": {
+        "inputTokens": 8,
+        "outputTokens": 472,
+        "thinkingTokens": 344,
+        "cacheReadInputTokens": 48611,
+        "cacheCreationInputTokens": 24706,
+        "cacheCreationEphemeral5mInputTokens": 0,
+        "cacheCreationEphemeral1hInputTokens": 24706,
+        "webSearchRequests": 0,
+        "costUSD": 0.005664110000000001,
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000,
+        "canonicalModel": "claude-haiku-5-5",
+        "provider": "firstParty",
+        "costBasis": "list"
+      }
+    },
+    "permission_denials": [],
+    "terminal_reason": "completed",
+    "fast_mode_state": "off",
+    "fast_mode_disabled_reason": "sdk_opt_in_required",
+    "subagent_stats": {
+      "spawned": 0,
+      "requested": {
+        "background": 0,
+        "foreground": 0,
+        "unset": 0
+      },
+      "started_in_background": 0,
+      "max_depth": 0,
+      "spawned_by_subagents": 0,
+      "completed": 0,
+      "failed": 0,
+      "killed": {
+        "parent": 0,
+        "user": 0,
+        "system": 0
+      },
+      "refused": {
+        "depth_limit": 0,
+        "concurrency_limit": 0,
+        "budget": 0
+      },
+      "by_type": {}
+    },
+    "safety_stops": 0,
+    "is_error": false,
+    "num_turns": 2,
+    "subtype": "success",
+    "api_error_status": null,
+    "result": "{\"colour\":\"blue\"}",
+    "structured_output": {
+      "colour": "blue"
+    },
+    "ttft_ms": 1217,
+    "type": "result",
+    "duration_ms": 1360,
+    "uuid": "24c53179-2611-4619-a2a9-9d3157e1bd66",
+    "ttft_stream_ms": 715,
+    "time_to_request_ms": 83,
+    "first_content_frame_ms": 715,
+    "queued_turn_count": 0,
+    "result_index": 0
+  },
+  "stderr": ""
+}

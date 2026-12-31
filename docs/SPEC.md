@@ -1045,6 +1045,165 @@ ETA its durations and the benchmark its cost per role, the prompt hash ties each
 it got from the CLI, and the escaped-defect signal shows whether a change of runner or model lets more
 through the review.
 
+### 6.9 The DAG runner (phase 2, in progress)
+
+docs/proposals/dag-runner.md, harness-independence phase 2: the loops run as a graph in the CLI, inside
+the boundary of §6.8 (no model API, no tool loop: harnesses are started through their command lines).
+The JS workflows stay the default until phase 3. This section grows with the proposal's tasks; task 12
+makes it whole. Built so far:
+
+#### The graph (task dag-runner/01, `graph.py`)
+
+- **Nodes** have an id, a kind (`command`, `agent`, `review`, `commit`, `deliver`, `approval`), inputs
+  (a JSON-able mapping), resources (path locks: a task's owned paths, or `**` for a step over the run's
+  whole working tree), an idle limit, a ceiling and a retry policy (data here; the runner enforces
+  them), an optional task, and a state: waiting, ready, running, done, failed, blocked or stopped.
+- **Edges** are dependencies: a node is ready once all its predecessors are done, and blocked, with the
+  reason ("after X, which failed"), once one failed or is blocked. A stopped node (its run stopped) is
+  left to run after a resume. A task's `depends-on` becomes edges from the last nodes of the
+  dependency's sub-graph to the first nodes of the task's; a dependency with no nodes in the graph (done
+  before the run) adds none.
+- **Growth:** a finished node (done or failed) may add nodes and edges as an expansion of a named kind
+  (repair, delta, ...), also as part of finishing, in one change. Every kind has a bound given to the
+  graph (`repair: 1`, `maxDelta` delta passes); a kind with no bound is refused. The bound counts the
+  parent's own expansions of the kind plus those of the kind along the chain of expansions that added
+  the parent, so a repair can't add a repair of its own and the graph stays finite. An expansion counts
+  once however many nodes it adds. (Counting along the chain, expansions rather than nodes, and refusing
+  an unbounded kind: assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md.) An edge that
+  would close a cycle, or that gives a started node a new predecessor, is refused; every refused change
+  leaves the graph as it was.
+- **The scheduler** (`Graph.ready`, pure, no clock: times are passed in): the ready nodes, in the order
+  they were added, whose resources overlap no running node's nor another chosen one's (`tasks.overlaps`,
+  as for `owns`: equal paths, or one a folder of the other), within the concurrency of their kind. A
+  kind with no concurrency given runs one node at a time (assumed 2026-12-31, not confirmed;
+  docs/assumptions/dag-runner.md).
+- **Reuse:** a node whose kind and inputs hash (canonical JSON, SHA-256) to those of a done node in the
+  same run takes that node's result instead of running, as the gate cache does; a failed node's result
+  is never reused. (The kind in the hash, and reuse within a run only: assumed 2026-12-31, not
+  confirmed; docs/assumptions/dag-runner.md.)
+
+#### Run state (task dag-runner/01, `runs.py`)
+
+- **Where:** `.discipline/runs/<run>/` in the primary worktree (the first entry of `git worktree list
+  --porcelain`), so every worktree finds every run; outside a git repository nothing is written. A run
+  id sorts by time: `YYYYMMDD-HHMMSS-<4 hex>` (UTC), unique in the folder.
+- **`run.json`:** the run's id, creation time, scope, target, branch, worktree, pid and settings,
+  written whole and atomically.
+- **`events.jsonl`:** append-only, one JSON object per line with `event` and `at`: `run-started`;
+  `added` (the nodes, each with its kind, inputs, resources, limits, task and parents, the edges into
+  nodes already there, and the expansion that added them); `linked` (edges between existing nodes, a
+  task's `depends-on`); `started` (with the snapshot the node's worktree started from); `heartbeat`;
+  `finished` (state, result, reason, and when known the duration, tokens and cost; `reused` naming the
+  node whose result it took; the expansion it makes as it ends, in the same line); `node-stopped`;
+  `run-stopped` (the reason and what a person does next). A change the graph refuses records nothing.
+- **`prompts/<hash>.txt`:** each agent node's prompt, by its SHA-256 (`prompt.prompt_hash`).
+- **Resume:** the graph is rebuilt from the events alone. A node that started and has no finished event
+  (or was stopped) is ready again, its recorded snapshot kept for the caller to reset its worktree to,
+  as `build prepare --resume` does; finished nodes keep their results and never run again. A line that
+  doesn't parse (a crash mid-write) is skipped, never an error, and the next event starts on a line of
+  its own; an event that doesn't apply to the graph rebuilt so far is skipped too. Recorded growth is
+  not checked against the expansion bounds again (the graph accepted it when it happened), so a resume
+  with other bounds, or none, rebuilds the same graph; the bounds a resume is given limit only the
+  growth after it.
+- **Listing:** every run folder, oldest first, with its `run.json` and its last event.
+
+#### Runners (task dag-runner/02, `runners.py`)
+
+- **The contract:** an agent node calls `run(role, prompt, schema, cwd, model, limits)` on a runner and
+  gets `{result, usage, events}`, and with them the `ending` and its `reason` in a line (assumed
+  2026-12-31, not confirmed; docs/assumptions/dag-runner.md): `result` the parsed, schema-valid answer or
+  none; `usage` `{seconds, tokens {input, output, cache}, costUsd, model, billing}`, unknown values null,
+  never estimated, and over nudged attempts a sum that is unknown when any attempt's is; `events` what
+  happened (started, output seen, edited, stalled, nudged, ended). An adapter implements one attempt in
+  one session and declares its capabilities as data (schema enforcement, read-only tools, resume, token
+  and cost reporting); a registry maps runner names to their classes, so capabilities are read without
+  starting a runner. The first adapter for a real harness is Claude Code's (below).
+- **Endings,** one classification for every adapter, in this order: a limit (`idle`, `ceiling`,
+  `budget`); a permission denial (`permission-denied`, the tool and its input named, never nudged); a
+  schema-valid answer (`ok`), even when the harness also reports a failure; a failure the harness reports
+  (`error`); else no valid result: prose (often a question), a parse error, or an answer the schema
+  refuses. (The order, a valid answer before a reported failure: assumed 2026-12-31, not confirmed;
+  docs/assumptions/dag-runner.md.) No valid result gets up to two nudges in the same session when the
+  runner can resume: "No one can answer: build your recommendation and report it as an assumption." for
+  prose, the parse or schema error otherwise; after them, or at once when the runner can't resume, the
+  node ends as a `flake`; once the step's cost reaches its budget it ends as `budget` instead of being
+  nudged (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md). The exit code never
+  decides; the checks after the node do.
+- **The validator** checks answers against the role's JSON schema for the subset the loops' schemas
+  use: `type` (a name or a list of names), `required`, `properties`, `items`, `enum` and `pattern`; other
+  keywords are not checked. An answer is the JSON printed alone or in one fenced block.
+- **Liveness:** a harness runs in a process group of its own, its prompt on standard input. It is
+  stalled when its idle limit passes with no new output and no CPU time gained by its process tree (`ps
+  -A -o pid=,ppid=,time=`, read every few seconds; a four-minute gate run is activity). CPU time is
+  compared with what each process had at the last activity, and a process new since then counts all of
+  its time, so slow work adds up although `ps` counts whole seconds (assumed 2026-12-31, not confirmed;
+  docs/assumptions/dag-runner.md). A stalled node, or one past its ceiling, has its process group ended:
+  TERM, then KILL after a grace period. Process-tree CPU time is enough to tell a working harness from a
+  stalled one with the 10-minute default; streamed output (`--output-format stream-json`) is not needed,
+  and would count as output if an adapter used it (checked with real child processes; the live check of a
+  harness is task 03's).
+- **The ceiling** of a node kind is 3 x the 90th percentile (nearest rank) of the durations of earlier
+  `kind: step` lines in `runs.jsonl` whose role is the kind, with a fallback of 60 minutes while fewer
+  than five have a duration (the timed steps, percentile and minimum the `steps` signal reports, read with
+  the same functions; a p90 of 0 also falls back) (the kind matched by the step's role: assumed 2026-12-31, not confirmed;
+  docs/assumptions/dag-runner.md). Defaults: idle 10 minutes, ceiling 3 x p90, fallback 60 minutes, two
+  nudges; arguments for now, settings with task 04.
+- **The fake runner** (`fake`) plays a script per role (a JSON list of steps, `{role: [steps]}`, given in
+  code or in the file `DISCIPLINE_FAKE_SCRIPT` names), in order across calls and nudges: `answer` (that
+  result, printed as JSON), `prose` (that text), `silent` (past the idle limit, simulated: it ends as
+  `idle` at once, assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md), `deny` (a tool
+  refused), `fail` (a harness failure) and `edit` (files written or deleted in the node's directory, then
+  the next step), each with an optional `usage`. A role with no step left fails. It is refused, with one
+  line saying why, unless `DISCIPLINE_FAKE_RUNNER=1` is set, which only tests set.
+
+#### The Claude Code adapter (task dag-runner/03, `runner_claude.py`)
+
+- **The runner `claude-code`** runs `claude -p --output-format json --json-schema <the role's schema>
+  --agent <the role's agent> --plugin-dir <this plugin's folder> [--model M]
+  --dangerously-skip-permissions` in the node's directory, the prompt on standard input (never in an
+  argument), supervised as every runner is (liveness, ceiling). `--model` is passed only when a model is
+  set, `--json-schema` only when the role has a schema. The plugin's folder is the one the CLI finds its
+  files in (`DISCIPLINE_PLUGIN_ROOT`, the checkout, the wheel's bundled files); one Claude Code can't
+  load as a plugin (no `.claude-plugin/plugin.json` or no `hooks/`) ends the attempt as an `error`
+  naming it and `DISCIPLINE_PLUGIN_ROOT`, before claude starts (assumed 2026-12-31, not confirmed;
+  docs/assumptions/dag-runner.md). Agents get Claude Code's full permissions; the
+  limits are whatever the environment sets (§Q-a 3 of the proposal).
+- **Roles and agents:** the read-only roles (reviewer, skeptic, second-verifier, delta-reviewer) run as
+  `discipline:review-reader` and add `--disallowedTools Edit Write MultiEdit NotebookEdit`; the plugin's
+  hooks still apply as an extra. The writing roles get the agent the workflows give them: builder,
+  repairer, batch-repairer and slicer `discipline:builder`; fixer and answers no `--agent`. A role in
+  neither list ends as an `error` naming it, before anything runs (assumed 2026-12-31, not confirmed;
+  docs/assumptions/dag-runner.md).
+- **Reading the output:** the one JSON object claude prints. `structured_output` is the answer; when it
+  is null, `result` is read as the answer's text (so a question in prose, or an answer the harness's own
+  schema check refused, is nudged). `is_error`, or a subtype starting with `error`, is a failure the
+  harness reports (`error`, its `terminal_reason` and `result` in the reason); the subtype
+  `error_max_budget_usd` is the `budget` limit; a non-empty `permission_denials` ends the node as
+  `permission-denied`, naming each tool and its input; no JSON at all is an `error` with the end of
+  standard error, unless a limit ended the run. `session_id` is the session a nudge resumes (`--resume
+  <session_id>`, the nudge on standard input).
+- **Usage:** the cost is `total_cost_usd`; the tokens are `usage`'s input and output tokens, and as cache
+  its cache-creation plus cache-read tokens; the model is the `modelUsage` entry that cost the most
+  (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md); the seconds are the run's own
+  time. What claude doesn't report stays null.
+- **Billing:** `api` when `ANTHROPIC_API_KEY` is set, otherwise `runners.claude-code.billing` in the
+  project settings when it is one of `api`, `subscription`, `unknown` (the setting itself comes with
+  task 04), otherwise `unknown`.
+- **Capabilities:** schema enforcement, read-only tools, resume, tokens and cost. A missing `claude`
+  executable is an `error` ending that names it.
+- **Recorded outputs:** `tests/runner_cases/claude-code/` holds real outputs of `claude -p` (claude
+  2.1.358): success, a read-only agent's answer, a permission denial, a schema failure, a prose
+  question, the nudge that resumed it, an error, the harness's budget spent, and a timeout's (empty)
+  partial output; each file says what it is and which claude it came from, and the tests replay them,
+  also through a stub `claude` on `PATH`.
+- **Checked headless** (claude 2.1.358, 2026-12-31): `--agent <plugin agent> --plugin-dir <plugin>`
+  applies the agent's tool list (the review reader has no Write tool) and the plugin's hooks see the
+  agent's type (the builder guard refused a Write outside the task's paths, reported in
+  `permission_denials`), as in an interactive session.
+- **The live suite** (`tests/live/`) runs the adapter for real only when `DISCIPLINE_LIVE=1`: a writing
+  role edits a file in a temporary repository, a read-only role is refused an edit, a schema answer.
+  `make test` never reaches it: test discovery does not descend into that folder.
+
 ## 7. Phases
 
 <!-- What is built, what is next, what is deliberately out of scope. -->

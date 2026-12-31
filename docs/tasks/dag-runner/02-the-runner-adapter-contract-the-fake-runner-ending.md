@@ -1,13 +1,19 @@
 ---
 title: 'The runner adapter contract, the fake runner, ending classification, nudges and liveness'
 proposal: docs/proposals/dag-runner.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/runners.py, plugins/discipline/tests/test_runners.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [dag-runner/01]  # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [6.8]                  # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_runners.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-31T01:08:09.397Z'
+base: e04ce541423261a5383e1d0323d8c7180f4bd509
+built: '2026-12-31T01:24:05.188Z'
+built-tree: 679858551e75fdd2a853e8fe3bd4e15672404359
+units: [records]
+blocked-by:
 ---
 
 ## Brief
@@ -70,3 +76,25 @@ Done: the tests below pass and the fast gate is green.
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- **(verify) Process-tree CPU or streamed output:** built the process-tree check (`runners.supervise`,
+  `Liveness`); it is enough, and adapters don't need `--output-format stream-json` for liveness. Checked
+  with real children: a silent busy loop (also as a grandchild under `sh`) is not stalled, a silent
+  `sleep` is stalled after the idle limit and its whole group ended, a child ignoring TERM is KILLed. Linux
+  `ps` counts CPU time in whole seconds, so gains are compared with the last activity rather than the last
+  sample, and slow work adds up over the idle window. Not yet checked against a live Claude Code session
+  waiting on a long model turn: task 03's live suite should time one; if a harness shows less than a second
+  of CPU in 10 minutes while working, its adapter can add stream-json, whose lines count as output with no
+  change here.
+- **Conventions taken:** the contract's return also carries `ending` and `reason`; the classification
+  order is limit, denial, valid answer, reported failure, no valid result (so a valid answer wins over a
+  harness's failure flag, and the exit code is never read); a runner that can't resume flakes at once on no
+  valid result; no nudge once the step's cost reached `Limits.budget_usd` (ending `budget`); the ceiling's
+  node kind is the step line's `role`, p90 by nearest rank over steps with a positive duration; CPU gains are
+  measured per process against the last activity, a new process counting all its time; the fake runner's
+  `silent` is simulated (ends `idle` at once), its scripts come in code or from `DISCIPLINE_FAKE_SCRIPT`, and
+  its `edit` paths must stay inside the node's directory; the validator also checks `pattern` (one loop
+  schema uses it). Each is listed for the assumptions file by the loop.
+
+- `plugins/discipline/src/discipline/runners.py` added to review unit records as `plugins/discipline/src/discipline/runners.py` (13 of 30 covered files in plugins/discipline/src/discipline/ are in records; by `discipline tasks built`)
+- `plugins/discipline/tests/test_runners.py` added to review unit records as `plugins/discipline/tests/test_runners.py` (12 of 26 covered files in plugins/discipline/tests/ are in records; by `discipline tasks built`)

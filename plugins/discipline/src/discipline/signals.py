@@ -108,7 +108,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import math
 import re
 import statistics
 import subprocess
@@ -126,8 +125,8 @@ RECORDS = ("docs/", ".agents/", ".claude/review/")  # rework counts code, not th
 
 # The data points a signal needs before its ratios mean anything.
 MINIMUM = {"findings": 10, "kinds": 5, "assumptions": 3, "tasks": 3, "flakes": 3, "rework": 1, "flow": 1,
-           "coverage": 1, "cost": 2, "steps": 5, "gates": 6, "quality": 3, "verified": 5,
-           "escaped": 5}
+           "coverage": 1, "cost": 2, "steps": review.TIMED_STEPS_MINIMUM, "gates": 6, "quality": 3,
+           "verified": 5, "escaped": 5}
 # Gate time: the full gate is growing when the median of its later half of passing runs is this many
 # times the median of its earlier half.
 GATE_GROWTH = 1.25
@@ -420,18 +419,13 @@ def cost(runs: list[dict], history: list[dict], built_at: list[int], since: int 
 
 
 def _p90(values: list[float]) -> float | None:
-    """The 90th percentile by nearest rank: the smallest value at least 90% of the values are at or under."""
-    if not values:
-        return None
-    ordered = sorted(values)
-    return round(ordered[max(0, math.ceil(0.9 * len(ordered)) - 1)], 1)
+    """`review.p90` (the one percentile the runner's ceilings use too), rounded to a tenth for the report."""
+    v = review.p90(values)
+    return None if v is None else round(v, 1)
 
 
-def _measure(value, whole: bool = False) -> float | None:
-    """`value` if it is a non-negative number (a whole one when `whole`), else None: the one such check of
-    this module (`_seconds` reads with it too)."""
-    ok = isinstance(value, int if whole else (int, float)) and not isinstance(value, bool) and value >= 0
-    return value if ok else None
+_measure = review.measure  # the one non-negative-number check (`_seconds` reads with it too)
+_seconds = review.step_seconds
 
 
 def steps_signal(steps: list[dict], since: int = 0) -> dict:
@@ -446,7 +440,7 @@ def steps_signal(steps: list[dict], since: int = 0) -> dict:
         by_role.setdefault(str(s.get("role") or "unknown"), []).append(s)
     rows = []
     for role, mine in by_role.items():
-        secs = [x for x in (_seconds(s) for s in mine) if x is not None]
+        secs = review.timed_seconds(mine)
         enough = len(secs) >= MINIMUM["steps"]
         tokens = [t for t in (_measure(s.get("tokens"), whole=True) for s in mine) if t is not None]
         costs = [c for c in (_measure(s.get("cost")) for s in mine) if c is not None]
@@ -463,11 +457,6 @@ def steps_signal(steps: list[dict], since: int = 0) -> dict:
 
 
 # ---------------------------------------------------------------- gates: time and first-time quality
-
-def _seconds(g: dict) -> float | None:
-    s = _measure(g.get("seconds"))
-    return None if s is None else float(s)
-
 
 def _started(g: dict) -> int | None:
     s = g.get("started")

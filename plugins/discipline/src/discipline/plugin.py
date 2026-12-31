@@ -8,6 +8,7 @@ install`), the same files are bundled inside the package as `discipline/_plugin/
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 from . import frontmatter
@@ -15,8 +16,10 @@ from . import frontmatter
 PACKAGE = Path(__file__).resolve().parent
 
 
-def root() -> Path:
-    for candidate in (os.environ.get("DISCIPLINE_PLUGIN_ROOT"), PACKAGE.parents[1], PACKAGE / "_plugin"):
+def root(env: Mapping[str, str] | None = None) -> Path:
+    """The plugin's folder: `DISCIPLINE_PLUGIN_ROOT` (from `env`, default this process's environment), the
+    checkout, or the wheel's bundled `_plugin/`, the first with an `agents/` folder."""
+    for candidate in ((os.environ if env is None else env).get("DISCIPLINE_PLUGIN_ROOT"), PACKAGE.parents[1], PACKAGE / "_plugin"):
         if candidate and (Path(candidate) / "agents").is_dir():
             return Path(candidate)
     raise FileNotFoundError("the discipline plugin's files (agents/, skills/) were not found next to the package")

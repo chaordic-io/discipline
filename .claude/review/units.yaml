@@ -116,6 +116,16 @@ units:
       - plugins/discipline/tests/yaml_cases/**
       - plugins/discipline/src/discipline/config.py
       - plugins/discipline/tests/test_config.py
+      - plugins/discipline/src/discipline/graph.py
+      - plugins/discipline/src/discipline/runs.py
+      - plugins/discipline/tests/test_graph.py
+      - plugins/discipline/tests/test_runs.py
+      - plugins/discipline/src/discipline/runners.py
+      - plugins/discipline/tests/test_runners.py
+      - plugins/discipline/src/discipline/runner_claude.py
+      - plugins/discipline/tests/live/**
+      - plugins/discipline/tests/runner_cases/**
+      - plugins/discipline/tests/test_runner_claude.py
     lenses:
       - security
       - behaviour

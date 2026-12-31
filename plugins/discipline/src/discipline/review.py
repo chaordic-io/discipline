@@ -103,6 +103,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -289,12 +290,25 @@ def next_at(path: Path) -> int:
     return max(now_ms(), (rows[-1].get("at", 0) + 1) if rows else 0)
 
 
-def read_jsonl(path: Path) -> list[dict]:
+def read_jsonl(path: Path, tolerant: bool = False) -> list[dict]:
     """Rows of an append-only file, oldest first by their "at" stamp (the file order after a union
-    merge of two branches is not the time order)."""
+    merge of two branches is not the time order). `tolerant`: a line that isn't a JSON object (a torn
+    write) is skipped instead of an error."""
     if not path.exists():
         return []
-    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    rows = []
+    for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            if tolerant:
+                continue
+            raise
+        if tolerant and not isinstance(row, dict):
+            continue
+        rows.append(row)
     return sorted(rows, key=lambda r: r.get("at", 0))
 
 
@@ -1640,9 +1654,50 @@ def runs() -> list[dict]:
     return sorted((r for r in read_jsonl(RUNS) if _loop_run(r)), key=lambda r: r.get("started") or 0)
 
 
-def steps() -> list[dict]:
-    """The agent steps of the runs log (`kind: step`), oldest first by start."""
-    return sorted((r for r in read_jsonl(RUNS) if r.get("kind") == STEP_KIND), key=lambda r: r.get("started") or 0)
+def steps(path: Path | str | None = None) -> list[dict]:
+    """The agent steps of a runs log (`kind: step`; default `RUNS`), oldest first by start; a line that
+    doesn't parse (a torn write) is skipped."""
+    rows = read_jsonl(RUNS if path is None else Path(path), tolerant=True)
+    return sorted((r for r in rows if r.get("kind") == STEP_KIND), key=lambda r: r.get("started") or 0)
+
+
+# The timed steps of a role, and their 90th percentile: the one selection the `steps` signal and the
+# runner's ceilings (`runners.ceiling`) both read, so the report and the limit come from the same steps.
+TIMED_STEPS_MINIMUM = 5  # fewer timed steps of a role, and it has no median or p90 (nor a ceiling of its own)
+
+
+def measure(value, whole: bool = False) -> float | None:
+    """`value` if it is a non-negative number (a whole one when `whole`, never a bool), else None."""
+    ok = isinstance(value, int if whole else (int, float)) and not isinstance(value, bool) and value >= 0
+    return value if ok else None
+
+
+def step_seconds(row: dict) -> float | None:
+    """The seconds a step (or gate) line took, when it has a duration (`measure`), else None."""
+    s = measure(row.get("seconds"))
+    return None if s is None else float(s)
+
+
+def timed_seconds(rows, role: str | None = None) -> list[float]:
+    """The durations of the lines in `rows` (step lines: the caller picks them) that have one, of the role
+    `role` when given."""
+    out = []
+    for row in rows:
+        if not isinstance(row, dict) or (role is not None and row.get("role") != role):
+            continue
+        s = step_seconds(row)
+        if s is not None:
+            out.append(s)
+    return out
+
+
+def p90(values) -> float | None:
+    """The 90th percentile by nearest rank: the smallest value at least 90% of the values are at or
+    under; None for no values."""
+    ordered = sorted(values)
+    if not ordered:
+        return None
+    return ordered[max(0, math.ceil(0.9 * len(ordered)) - 1)]
 
 
 def gates() -> list[dict]:
