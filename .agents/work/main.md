@@ -25,7 +25,9 @@ Run 9 committed cy/06, svp/01, tc/01 (bb7834a); tc/04 widened by cli.py, README.
 docs/proposals/dag-runner.md (harness-independence phase 2) accepted 2026-12-30 (1d48e34); decision
 2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs; Antigravity added to phase 4.
 Run 11 sliced dag-runner (12 tasks), committed 01-03 (2cf559f); fix 2a3d55c (widen: a committed build holds no
-paths); 04 widened and verified by hand. Next: the build loop (maxTasks 20) builds 04-12, restarted after each stop;
+paths); 04 widened and verified by hand. Run 12 committed 04-06 (5666b8b, 370b9a0, af2980e), built 07-08; 09 widened by the READMEs and verified
+by hand (it also edited run_build.py/run_review.py, 07/08's); added 13 (`run build --proposal`) and 14 (fix
+worktrees.finish). Next: the build loop (maxTasks 20) builds the rest, restarted after each stop;
 then the full gate and one live `discipline run build --budget usd=3` (dag-runner §5, §Q-a 5), and report.
 
 ## In progress

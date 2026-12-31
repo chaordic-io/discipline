@@ -312,4 +312,158 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Yes: keep ignoring the whole cache while the old file is tracked
   - [ ] Other:
 
+- [ ] **A50. How do command nodes run the CLI: as calls in the runner's process, or as subprocesses?** — built (task dag-runner/07 · plugins/discipline/src/discipline/run.py Executor.perform_command; docs/decisions/2026-12-31-the-runner-s-command-nodes-run-the-cli-in-the-run-s-worktree.md)
+  The brief says in-process, but `review.ROOT` and about 15 module constants are fixed to the checkout they were imported in, so a call would act on the wrong checkout.
+  - [x] `python -m discipline` subprocesses in the run's worktree (built; a recorded technical decision) _(recommended, built)_
+  - [ ] Calls in the runner's process with the modules re-rooted
+  - [ ] Reworking the modules to take their root as an argument
+  - [ ] Other:
+
+- [ ] **A51. Where does the run's record (the runs-log lines) end up?** — built (task dag-runner/07 · plugins/discipline/src/discipline/run_build.py call_record, call_record_commit; docs/SPEC.md §6.9 "The build pipeline")
+  The spec doesn't say. One cost: a run that builds nothing still adds a records-only commit to the target.
+  - [x] Written in the run's worktree; when agents commit and nothing else is uncommitted there, committed on its own as "Record run <id>" (`Verified: none (records only)`) and delivered; otherwise it stays beside the uncommitted work _(recommended, built)_
+  - [ ] Appended to the person's checkout's runs log, as the workflow does today
+  - [ ] Only in the run's events, never in git
+  - [ ] Other:
+
+- [ ] **A52. Where does `build push` run, and when?** — built (task dag-runner/07 · plugins/discipline/src/discipline/run_build.py close_batch (cwd "@target"))
+  Commits land on the run branch; pushing means pushing the target after delivery.
+  - [x] In the worktree that has the target checked out, only after a delivery that succeeded; skipped while the delivery waits _(recommended, built)_
+  - [ ] In the run's worktree (its branch has no upstream, so the push is refused)
+  - [ ] Never from the runner until task 09
+  - [ ] Other:
+
+- [ ] **A53. What does a delivery that stops (merge conflict, or the gate fails on the merge) do to the run?** — built (task dag-runner/07 · plugins/discipline/src/discipline/run_build.py Build.deliver)
+  Proposal §3.6 says delivery stops for that run, but not whether building goes on.
+  - [x] Stops the run, with the reason and the next step (`discipline run deliver`) _(recommended, built)_
+  - [ ] The run keeps building on its branch and every delivery is retried
+  - [ ] Other:
+
+- [ ] **A54. Which steps get a `kind: step` line, and what does `tokens` count?** — built (task dag-runner/07 · plugins/discipline/src/discipline/run.py Executor.step_of; docs/SPEC.md §6.9 "The executor")
+  The brief says each agent node writes its step line; the step line has a single `tokens` number.
+  - [x] Agent nodes only; tokens = input + output (cache left out); command durations stay in the run's events _(recommended, built)_
+  - [ ] Command nodes too, with role `command`, as the workflow logs its bookkeeping agents
+  - [ ] Other:
+
+- [ ] **A55. Does a failing step block anything?** — built (task dag-runner/07 · plugins/discipline/src/discipline/run.py; docs/decisions/2026-12-31-the-build-pipeline-is-a-program-of-steps-replayed-from-the-r.md)
+  The build loop carries on beside a failed task (e.g. a failed builder next to a good one).
+  - [x] The node ends `failed`, but nothing is added after it in advance, so it blocks nothing; the program reads the outcome and decides _(recommended, built)_
+  - [ ] Successors are added up front and get blocked
+  - [ ] Other:
+
+- [ ] **A56. What is a run's last event?** — built (task dag-runner/07 · plugins/discipline/src/discipline/run_build.py _execute)
+  runs.py only defines `run-stopped`; task 10's `run status` reads it.
+  - [x] `run-stopped` with the reason, what a person does next and `done: true`, for every end _(recommended, built)_
+  - [ ] A separate `run-finished` event for a normal end
+  - [ ] Other:
+
+- [ ] **A57. When the user commits (commits.by user), where does the work stay?** — built (task dag-runner/07 · plugins/discipline/src/discipline/run_build.py; worktrees.finish)
+  The person's checkout is never built in, so the workflow's 'left in your tree' becomes 'left in the run's worktree'.
+  - [x] Uncommitted in the run's worktree, which is kept with the reason _(recommended, built)_
+  - [ ] Copied into the person's checkout
+  - [ ] Other:
+
+- [ ] **A58. What does the review run's `agents` count in the runs log?** — built (task dag-runner/08 · plugins/discipline/src/discipline/run_review.py (run_info); docs/SPEC.md §6.9 "The review pipeline", Evidence)
+  The workflow counts every spawned agent, its bookkeeping agents included. The runner runs those as commands, so the counts differ by design.
+  - [x] The review's agent nodes only; plan, touched, record and the input writes are command steps here and are not counted _(recommended, built)_
+  - [ ] The workflow's count, with the bookkeeping steps as agents (spawned + 1)
+  - [ ] Other:
+
+- [ ] **A59. Where do a standalone review run's records and the fixer's changes go?** — built (task dag-runner/08 · plugins/discipline/src/discipline/run_review.py start/_execute; docs/SPEC.md §6.9)
+  The spec says nothing about committing a review run's output. Task 09's `discipline run review` command may want to revisit this.
+  - [x] They stay uncommitted in the run's worktree, which is kept with the reason, as the review loop leaves them uncommitted in the checkout _(recommended, built)_
+  - [ ] Committed on the run branch and delivered to the target like a build commit
+  - [ ] Other:
+
+- [ ] **A60. How many of the build's review-stage agents run at once?** — built (task dag-runner/08 · plugins/discipline/src/discipline/run_build.py concurrency_of; docs/SPEC.md §6.9 "The build pipeline")
+  The executor's concurrency is per node kind, and builders and reviewers are both `agent` nodes.
+  - [x] The build stage's agent concurrency (concurrency is per node kind) _(recommended, built)_
+  - [ ] The review pipeline's review-stage concurrency (8) for the read-only agents
+  - [ ] Other:
+
+- [ ] **A61. Does the review pipeline take the workflow's `reviewModel` argument?** — built (task dag-runner/08 · plugins/discipline/src/discipline/run_review.py Review options; docs/SPEC.md §6.9)
+  Phase 2 puts each role's model in the runner mapping. A per-run override is not specified.
+  - [x] No: models come from the runner mapping (`runners.roles.<role>.model`) _(recommended, built)_
+  - [ ] Yes, as an option that overrides the reviewer's and delta reviewer's model
+  - [ ] Other:
+
+- [ ] **A62. What happens to a unit another run claims between `review plan` and this run's claim?** — built (task dag-runner/08 · plugins/discipline/src/discipline/run_review.py (claim-units step))
+  The plan already leaves out claimed units. This only covers the race window after it.
+  - [x] It is not reviewed and counts as a failed unit (stays unmarked, and the build's review is incomplete) _(recommended, built)_
+  - [ ] It is dropped silently from the review
+  - [ ] Other:
+
+- [ ] **A63. What does a review record when its budget runs out partway through?** — built (task dag-runner/08 · plugins/discipline/src/discipline/run_review.py Review.__call__; docs/SPEC.md §6.9)
+  The review loop has no budgets. Budgets are new with the runner.
+  - [x] Nothing is recorded or marked: every unit is reviewed again later _(recommended, built)_
+  - [ ] Record the outcomes found so far, without marking
+  - [ ] Other:
+
+- [ ] **A64. What does the review's own `kind: run` line in the runs log carry?** — built (task dag-runner/08 · plugins/discipline/src/discipline/run_review.py (record step); plugins/discipline/src/discipline/review.py run_row (not owned))
+  The second option needs a change to review.py, which this task does not own.
+  - [x] What `review record` writes today: no dagRun id, pipeline hash or runner mapping on the review's run line, though its step lines carry seconds, tokens and cost _(recommended, built)_
+  - [ ] Extend `review record` to carry dagRun, pipeline and runners for review runs too
+  - [ ] Other:
+
+- [ ] **A65. What does a detached start print, given that `run status` doesn't exist until task 10?** — built (task dag-runner/09 · plugins/discipline/src/discipline/run.py detach(); docs/SPEC.md §6.9 "The run commands")
+  The brief says to print `discipline run status <id>` and also says never to print a command that doesn't work. Task 10 should add the status line.
+  - [x] The run id, its pid, the output log's path and `discipline run stop <id>` _(recommended, built)_
+  - [ ] Only the run id
+  - [ ] The run id and `discipline run status <id>` (a command that doesn't work yet)
+  - [ ] Other:
+
+- [ ] **A66. What exit code does a foreground run return?** — built (task dag-runner/09 · plugins/discipline/src/discipline/run.py foreground())
+  The spec doesn't say. CI may want a non-zero exit when a gate fails after its repair.
+  - [x] 0 for a run that ran to its end, whatever stopped it (a budget, nothing ready, a failed gate); 1 for a refusal, a failed run or a stop _(recommended, built)_
+  - [ ] Non-zero whenever the run stopped for anything other than 'nothing left to build'
+  - [ ] Other:
+
+- [ ] **A67. How does `run stop` end a run's agents?** — built (task dag-runner/09 · run.py cmd_stop(), end_children(), on_stop_signals(); decision 2026-12-31-run-stop-signals-...)
+  The agents run in groups of their own, so signalling the run's group wouldn't reach them, and it could cut off a delivery's git merge in the person's checkout.
+  - [x] TERM to the run's process, which ends the process groups its children lead (TERM, then KILL); in-process git commands are left to finish; KILL after 60 s _(recommended, built)_
+  - [ ] killpg on the run's own process group
+  - [ ] Other:
+
+- [ ] **A68. Where does a stopped run's `kind: run` line go, and what happens to it on resume?** — built (task dag-runner/09 · run.py write_stopped_lines(), drop_stopped_lines())
+  call_record writes one line per run id, so keeping the stop's line would hide the resumed run's totals.
+  - [x] Into the run's worktree's runs log with interrupted:true; a resume removes it so the resumed run's record is its only line _(recommended, built)_
+  - [ ] Keep it and let the resumed record be skipped (call_record deduplicates by dagRun)
+  - [ ] Other:
+
+- [ ] **A69. Should a review run stopped by its budget also get a `kind: run` line?** — built (task dag-runner/09 · run.py close_stopped(); docs/SPEC.md §6.9 "The review pipeline")
+  The brief's evidence line is the build's (task 07), which already writes it for a budget stop. The spec says a review stopped mid-way by its budget records and marks nothing.
+  - [x] No: only stops by `run stop` or Ctrl-C get one; a budget-stopped review records nothing, as §6.9 already says _(recommended, built)_
+  - [ ] Yes, written by the CLI after the run
+  - [ ] Other:
+
+- [ ] **A70. Does `run deliver` push?** — built (task dag-runner/09 · run.py cmd_deliver())
+  A delivery that waited skipped the build pipeline's push step.
+  - [x] Only when commits.push is agent: `build push` in the worktree that has the target checked out, never forcing _(recommended, built)_
+  - [ ] Never
+  - [ ] Other:
+
+- [ ] **A71. What do `run doctor`'s probes ask, and what counts as passing?** — built (task dag-runner/09 · run.py probes(), doctor(), cmd_doctor())
+  The brief names the four capabilities but not the prompts or the checks.
+  - [x] A schema answer and a shell command (`git rev-parse HEAD`) with a writing role (else a read-only one); a write of a given word with a writing role; a read-only read that must not write (a permission denial of the write passes); a declared token or cost report that isn't given is a problem; exit 1 when anything is listed _(recommended, built)_
+  - [ ] Fewer probes, or the same probes with each mapped role
+  - [ ] Other:
+
+- [ ] **A72. How is `--proposal` handled until a build run can be scoped to proposals?** — built (task dag-runner/09 · run.py cmd_start(); docs/SPEC.md §6.9)
+  `build plan` has no proposal scope; scoping needs build.py and run_build.py (see needsPaths).
+  - [x] The parser accepts it and the start refuses it in one line: 'not built yet' _(recommended, built)_
+  - [ ] Leave the flag out
+  - [ ] Other:
+
+- [ ] **A73. Task dag-runner/09 could not be finished inside its paths: the build loop widened them by README.md, plugins/discipline/README.md. Does the widening stand?** — built (task dag-runner/09 · README.md, plugins/discipline/README.md)
+  Why: README.md, plugins/discipline/README.md: the claims tests need both READMEs to name discipline run Ordered after it: dag-runner/12 (their `depends-on`).
+  - [x] Confirmed: the task needed these paths, and the widening stands _(recommended, built)_
+  - [ ] It should have been a task of its own
+  - [ ] Other:
+
+- [ ] **A74. Which way round should dag-runner/10 and dag-runner/13, which both own run.py, be ordered?** — built (task dag-runner/09 · docs/tasks/dag-runner/13-run-build-proposal-a-build-run-scoped-to-some-prop.md (depends-on))
+  Task 13's brief says `run status` shows the run's scope, and `run status` is built by task 10, so 13 goes after 10.
+  - [x] 13 depends on 10 _(recommended, built)_
+  - [ ] 10 depends on 13
+  - [ ] Other:
+
 ## Settled

@@ -1,13 +1,19 @@
 ---
 title: 'The executor and the build pipeline: stages to graph, command and agent nodes, verify, repair, commit, deliver, record; the build-loop scenarios against the fake runner'
 proposal: docs/proposals/dag-runner.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/run.py, plugins/discipline/src/discipline/run_build.py, plugins/discipline/tests/test_run_build.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [dag-runner/02, dag-runner/04, dag-runner/05, dag-runner/06] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [6.1, 6.8]             # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_run_build.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-31T04:54:55.266Z'
+base: c46f5cf4d25ddf67cc3223b501b21f892c0cbbc6
+built: '2026-12-31T05:19:37.412Z'
+built-tree: 9b4780b8e8ba1a5660e1d5b4c3156d5e6c319b1b
+units: [records]
+blocked-by:
 ---
 
 ## Brief
@@ -62,3 +68,30 @@ Done: the tests below pass and the fast gate is green.
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- `src/discipline/run.py` (the executor) and `src/discipline/run_build.py` (the build pipeline); spec
+  docs/SPEC.md §6.9 "The executor" and "The build pipeline"; decisions
+  docs/decisions/2026-12-31-the-runner-s-command-nodes-run-the-cli-in-the-run-s-worktree.md (command
+  nodes are `python -m discipline` subprocesses in the run's worktree, not in-process calls: the modules
+  bind their paths to the repository they are imported in) and
+  docs/decisions/2026-12-31-the-build-pipeline-is-a-program-of-steps-replayed-from-the-r.md.
+- **Scenarios of `tests/test_build_loop.py` covered** in `tests/test_run_build.py`, against real
+  repositories with the fake runner: a task built, verified, its assumption listed, committed with its
+  trailers (review off), delivered and recorded; the runs log's run and step lines (seconds, tokens, cost,
+  billing, prompt hashes); the hash of the prompt an agent gets; a task that changed no reviewed unit;
+  one repair after a failed verification; a task failing twice; a builder that didn't finish; widening
+  after `needsPaths`; a second request for paths; a refused widening; a rebuild that returns nothing; a blocking question; when the user commits; parallel
+  tasks in task worktrees; agents pushing, and a failed push; answers processed once; the task limit;
+  nothing ready; a batch with one commit; a failing batch gate with one repair, and one that still fails;
+  review-pending tasks first; a failed slicing agent. New with the runner: a silent builder ended at its
+  idle limit; a delivery that conflicts; a budget; a crash mid-batch and its resume; the person's
+  checkout untouched.
+- **Waiting for task 08** (the review stage): every scenario whose outcome is a review's (a review that
+  completes, then the commit with `--reviewed` of a batch with units: today they stop with "review
+  pending", asserted), the units a batch repair changed reviewed, review-pending tasks a live review run
+  holds, the requeue named after a clean review, and the approvals of units that need a person (reviewed,
+  then waiting).
+- **Not ported as scenarios yet** (the code follows the workflow's branches; no test pins them here):
+  the usage limit (`plan.quota`), a failed plan step, a repair or widening that can't be confined, the
+  smoke command's wordings, new files the commit left out, and the successful, returned and refused
+  slicings.

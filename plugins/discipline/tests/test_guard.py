@@ -14,6 +14,9 @@ guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
 
 READER = "discipline:review-reader"
+RUN_COMMANDS = ("discipline run build", "discipline run build --proposal dag-runner", "discipline run review --foreground",
+                "discipline run stop 3", "discipline run resume 3", "discipline run deliver 3", "discipline run doctor",
+                "plugins/discipline/bin/discipline run review", "discipline tasks list; discipline run deliver 3")
 
 
 def bash(command: str, agent: str = READER) -> dict:
@@ -61,6 +64,14 @@ class GuardTest(unittest.TestCase):
                     "discipline config migrate $(echo --dry-run)", "discipline config migrate `echo --dry-run`"):
             self.assertTrue(self.denied(bash(cmd)), cmd)
         for cmd in ("discipline config migrate --dry-run", "discipline config --help"):
+            self.assertFalse(self.denied(bash(cmd)), cmd)
+
+    def test_run_commands_are_denied_to_the_reader(self):
+        """Review finding cli#1 (run 1798700190675): `discipline run` makes worktrees and branches, starts
+        agents, signals processes, merges and pushes; only its help is left to the reader."""
+        for cmd in RUN_COMMANDS:
+            self.assertTrue(self.denied(bash(cmd)), cmd)
+        for cmd in ("discipline run --help", "discipline review status"):
             self.assertFalse(self.denied(bash(cmd)), cmd)
 
     def test_pipelines_init_is_denied_to_the_reader_but_show_and_diff_are_not(self):
@@ -213,6 +224,17 @@ class BuilderGuardTest(unittest.TestCase):
         self.slicing()
         self.assertTrue(self.slicer("discipline config migrate"))
         self.assertFalse(self.slicer("discipline config migrate --dry-run"))
+
+    def test_run_commands_are_denied_to_a_builder_and_a_slicing(self):
+        """Review finding cli#1 (run 1798700190675): a builder or a slicer may not start, stop, resume or
+        deliver runs, nor probe runners in a throwaway worktree."""
+        for command in RUN_COMMANDS:
+            self.assertTrue(self.denied(command), command)
+        self.assertFalse(self.denied("discipline run --help"))
+        self.slicing()
+        for command in RUN_COMMANDS:
+            self.assertTrue(self.slicer(command), command)
+        self.assertFalse(self.slicer("discipline run --help"))
 
     def test_pipelines_init_is_denied_to_a_builder_and_a_slicing_but_show_and_diff_are_not(self):
         """Review finding cli#1 (run 1798687951658): it writes pipeline files outside a task's paths."""

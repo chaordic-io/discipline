@@ -131,6 +131,12 @@ units:
       - plugins/discipline/tests/test_pipelines.py
       - plugins/discipline/src/discipline/worktrees.py
       - plugins/discipline/tests/test_worktrees.py
+      - plugins/discipline/src/discipline/run.py
+      - plugins/discipline/src/discipline/run_build.py
+      - plugins/discipline/tests/test_run_build.py
+      - plugins/discipline/src/discipline/run_review.py
+      - plugins/discipline/tests/test_run_review.py
+      - plugins/discipline/tests/test_run_cli.py
     lenses:
       - security
       - behaviour

@@ -1,13 +1,20 @@
 ---
 title: 'The run commands: run build, review, stop, resume, deliver and doctor, detaching, budgets, the usage guard, evidence lines'
 proposal: docs/proposals/dag-runner.md
-status: ready                # draft | ready | building | built | blocked | dropped
-owns: [plugins/discipline/src/discipline/run.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/tests/test_run_cli.py] # the paths this task changes; nobody else edits them meanwhile
+status: built                # draft | ready | building | built | blocked | dropped
+owns: [plugins/discipline/src/discipline/run.py, plugins/discipline/src/discipline/cli.py, plugins/discipline/tests/test_run_cli.py, README.md, plugins/discipline/README.md] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [dag-runner/08, dag-runner/04] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [6.1, 6.8]             # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_run_cli.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2026-12-31T05:41:24.517Z'
+base: 2ad524c801012fb5c241a9a2e2f5e3c89ae41d84
+built: '2026-12-31T06:55:43.143Z'
+built-tree: 64c4e45351fdafbc9eb4594577c62cb0f8efa13f
+units: [cli, method, records]
+blocked-by:
+widened: [README.md, plugins/discipline/README.md] # the paths the build loop added to `owns` (`discipline build widen`): once per task
 ---
 
 ## Brief
@@ -57,3 +64,5 @@ Done: the tests below pass and the fast gate is green.
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- Paths widened by the build loop: README.md, plugins/discipline/README.md (README.md, plugins/discipline/README.md: the claims tests need both READMEs to name discipline run); listed as docs/assumptions/dag-runner.md#a73; dag-runner/12 ordered after it.

@@ -1362,6 +1362,199 @@ docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner
   docs/assumptions/dag-runner.md), and kept otherwise, with the reason in `run.json` as `kept`.
 - **The gate cache** is in git's common directory (§6.1), so a pass counts in every worktree.
 
+#### The executor (task dag-runner/07, `run.py`)
+
+Runs a pipeline's program as a graph (the proposal's §3.2, §3.3); the commands that start it, stop it
+and resume it are task 09's, so nothing starts it on its own yet.
+- **The program** of a pipeline yields its steps one at a time, or several that may run at once, and
+  gets each step's outcome back: a command's exit status, output and last JSON line, an agent's answer
+  (none when it gave none). Every decision is the program's, read from what the CLI's commands answered.
+- **Steps are nodes:** the first is added, every later one grows from a finished node under the bounds
+  the pipeline gives the graph: rounds (one per `build plan`) and steps per round, generous so they only
+  keep a broken program finite, and the one repair, the one widening and the one batch repair a task or
+  batch gets. A step past its bound is refused by the graph and stops the run. A node whose own step
+  fails (a command exiting non-zero, an agent with no valid answer) ends as `failed`; nothing is added
+  after it in advance, so a failure blocks no other step (assumed 2026-12-31, not confirmed;
+  docs/assumptions/dag-runner.md).
+- **Command nodes** run the CLI's command (`python -m discipline ...`, one or more as `&&` runs them) in
+  the run's worktree, in a process group of their own, supervised for their idle limit and ceiling, with
+  `DISCIPLINE_RUN` set to the run; the gate runs inside them as a subprocess. They run in a process of
+  their own rather than as calls in the runner's, because the CLI's modules bind their paths to the
+  repository they are imported in (decision
+  docs/decisions/2026-12-31-the-runner-s-command-nodes-run-the-cli-in-the-run-s-worktree.md). A step may
+  write the input file of the agent after it first, as the workflows' bookkeeping steps do.
+- **Agent nodes** take their prompt from `discipline prompt <role> ... --json` in the run's worktree (what
+  `prompt.render` gives there), keep it as the run's `prompts/<hash>.txt`, and call the role's runner
+  (its resolution, "Roles to runners") in the node's directory, with the role's schema and limits: the
+  pipeline stage's `idle`, and the ceiling from earlier runs' step lines. A task's claim (its id and
+  owned paths) is taken before the step that starts it; another run's claim fails that step.
+- **Snapshots:** each node starts from a snapshot of its directory (its files, tracked and untracked, as a
+  git tree written through a temporary index, the worktree's own index left alone).
+- **Resume:** the graph is rebuilt from the events, the program runs again from its start, and every step
+  whose node finished is answered from its recorded result without running; a node that started and
+  didn't finish has its directory reset to its snapshot (only inside the run's worktree) and runs again.
+  The run's claims are taken again by the resuming process.
+- **Budgets:** steps run, minutes since the run started, dollars the agents cost; once one is spent the
+  program is told, stops what it was doing and still writes its record.
+- **Evidence** (§6.1, "Time and cost per agent step"): each agent node's `kind: step` line, with its
+  role, label, model, prompt hash, inputs as references and result as the workflows give them, now with
+  its start, seconds, tokens (input plus output; cache tokens left out), cost and billing from the
+  runner (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md). The bookkeeping commands
+  have no step line: their durations are in the run's events (assumed 2026-12-31, not confirmed;
+  docs/assumptions/dag-runner.md). The run's `kind: run` line is `build record`'s, with `runner: dag`,
+  the run's id (`dagRun`), the pipeline's hash, the runner mapping, why it stopped and the totals
+  (nodes, agents, seconds, tokens, cost); written once, also after a resume.
+
+#### The build pipeline (task dag-runner/07, `run_build.py`)
+
+The build loop's control flow (`workflows/build-loop.js`) as the build pipeline's program, at parity with
+it: the same commands in the same order, the same stops and the same words (the proposal's §3.4).
+- **Starting:** the pipeline in effect is checked against its fixed rules (the project's copy, else the
+  default filled from the settings) and every role its stages name against the runner mapping; either
+  refusal starts nothing. Then the run's folder, its worktree and branch from the target (with
+  `worktreeSetup`), and the program. The pipeline's hash and the runner mapping go into `run.json`.
+- **The stages:** the answers (agent `answers`, when the stage is there and people answered something
+  new); the slicing of accepted proposals without tasks; the review and commit of tasks built earlier;
+  `build plan` (with `--batch` for the open batch, `--max` when the run is given a concurrency, the
+  usage limits); per task its claim, `build prepare` (in a task worktree of the run's worktree when
+  several are built at once), agent `builder`, `build integrate`, `tasks built --strict` (with
+  `--affected` in a batch), one `repairer` and one widening (`build widen`); when the batch closes, the
+  review stage, then `build commit` (`--reviewed` with the review on) with the one batch repair
+  (`build repair`, agent `batch-repairer`), `build reopen` when it still fails, the delivery, and
+  `build push` when `commits.push` is `agent` (and the `push` stage is there); at the end the record.
+  Options as the workflow's arguments: `maxTasks`, `concurrency`, `review` (off: commits without
+  `--reviewed`), `stopAt`, `stopAt5h`, and the run's `target` and `budget`.
+- **The review stage** (task dag-runner/08) is the review pipeline below, over the units the batch changed
+  (and, after the batch repair, those the repair changed too): a `review` node, and the review's steps grown
+  from it. A review that reviewed every unit (it didn't abort, stop at the usage limit or leave a unit
+  failed) lets `build commit --reviewed` follow; one that didn't stops the run with "the review of <tasks>
+  did not complete; nothing committed" (after the batch repair: "the review of the batch repair did not
+  complete"), the batch verified and uncommitted in the run's worktree, as the workflow stops. A batch that
+  changed no reviewed unit starts no review. The result lists each review (`reviews`: its units, what it
+  reviewed and marked, its failed units, its counts); the review's lines in the run's log are prefixed
+  `review:`. The review's agents are its own run's in the runs log (`review record` logs them), so the build's
+  `kind: run` line counts only its own, as the build loop's leaves out the review loop it calls. The review
+  pipeline's roles are checked against the runner mapping when the run starts, with the review on. Its
+  agents run at the build stage's agent concurrency (concurrency is per node kind) (assumed 2026-12-31, not
+  confirmed; docs/assumptions/dag-runner.md).
+- **Delivery** follows every commit on the run branch (a batch's, a slicing's): delivered, the run goes
+  on; waiting, the run goes on building on its branch and doesn't push; stopped (a conflict, a failing
+  gate on the merge), the run stops, the target untouched (assumed 2026-12-31, not confirmed;
+  docs/assumptions/dag-runner.md). The push runs in the worktree that has the target checked out,
+  after a delivery (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md).
+- **The record** is written into the run's worktree; when agents commit and nothing else is uncommitted
+  there, it is committed on its own ("Record run <run>", `Verified: none (records only)`) and delivered,
+  so the worktree can go; otherwise it stays beside the uncommitted work (assumed 2026-12-31, not
+  confirmed; docs/assumptions/dag-runner.md). When the user commits, the run's work stays uncommitted in
+  its worktree, which is kept with the reason.
+- **The end:** the run's claims are released, its worktree and branch removed when delivered and clean,
+  else kept with the reason; the last event is `run-stopped` with the reason, what a person does next
+  and `done: true` (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md).
+
+#### The review pipeline (task dag-runner/08, `run_review.py`)
+
+The review loop's control flow (`workflows/review-loop.js`) as the review pipeline's program, at parity with
+it: the same commands in the same order, the same outcomes and the same words (the proposal's §3.4; §6.1
+here). It is the build pipeline's review stage (above) and a run of its own (`run_review.start`, `resume`;
+the `discipline run review` command is task 09's).
+- **The steps:** `review plan` (`--max-units`, from the options or the pipeline's `plan` stage, `--unit`,
+  `--lens`, the usage limits); the plan's units claimed for the run (`worktrees.claim_units`; a unit another
+  run claimed meanwhile is not reviewed and counts as failed) and released when the review ends; one
+  read-only reviewer per unit (`discipline prompt reviewer <unit> --run <plan.run>`), all at once; one
+  skeptic per unit with findings, and one for the open findings carried from earlier runs that no verifier
+  confirmed (`verify:carried`), asked once more (`verify-again:`) for the findings it gave no verdict on;
+  the second verifier (`verify2:`, once more as `verify2-again:`) for refuted critical or high findings in the
+  plan's second-opinion lenses only; `review touched` over the reviewed units; the fixer; a delta review of
+  each fix pass, up to `maxDelta` (the option, else the pipeline's `delta` stage); then `review record`,
+  `review mark` (`--no-advance` when a fix was not delta-reviewed or the read-only phases wrote) and `review
+  status`, in one command step. Every classification is the workflow's: what is confirmed, refuted,
+  disputed, flaky, open, put off, built on its recommendation (assumed), a question for people, and when a
+  unit is failed or partial and stays unmarked.
+- **Inputs:** the skeptic's, the second verifier's, the fixer's and the delta reviewer's `--input` files are
+  written by the executor right before the agent, under `.claude/build/prompts/<step>.json` with the
+  plan's `run` in them (§6.6), never by an extra agent, so there is no `input:` step; no two steps of one
+  review share a file. The outcomes file `review record` reads (`.claude/review/outcomes.tmp.json`) is
+  written the same way and removed after.
+- **Read-only agents** (reviewer, skeptic, second verifier, delta reviewer) hold no path lock, so they run at
+  once up to the agent concurrency; the fixer holds the whole tree. A read-only agent that writes a file in
+  a reviewed unit is found by `review touched`: nothing is fixed or marked, the findings stay open, and the
+  review counts as incomplete (§6.1).
+- **The graph's bounds:** every step grows from the review's plan node; each delta review is a `delta`
+  expansion, bounded by `maxDelta` (at least 1, as the first fix is always delta-reviewed), so the graph
+  refuses a pass past it.
+- **Evidence:** the review's agent steps are its `kind: step` lines, with seconds, tokens, cost and billing
+  (the executor's step lines), handed to `review record`, which logs the review's `kind: run` line as
+  before. Its `agents` count the agent nodes of the review; the workflow's bookkeeping agents (plan,
+  touched, the input steps, record) are commands here and are not counted (assumed 2026-12-31, not
+  confirmed; docs/assumptions/dag-runner.md). The step's result is the workflow's word (`no-prompt`,
+  `no-verdicts`, `gate-failing`, `ok`, `failed`).
+- **A run of its own** works in its run worktree like a build run; the review's records (ledger, history,
+  trees, runs log) and the fixer's changes stay uncommitted there, and the worktree is kept with the reason,
+  as the review loop leaves them in the checkout for a person to commit (assumed 2026-12-31, not
+  confirmed; docs/assumptions/dag-runner.md). A budget spent mid-review records and marks nothing. The
+  models are the runner mapping's: the workflow's `reviewModel` argument has no option here (assumed
+  2026-12-31, not confirmed; docs/assumptions/dag-runner.md).
+
+#### The run commands (task dag-runner/09, `run.py`, `cli.py`)
+
+`discipline run build|review|stop|resume|deliver|doctor`, for people and for any harness that runs shell
+commands (the proposal's §3.1). `run status` is task 10's and is not named anywhere until it works.
+- **Starting:** `run build [--max N]` and `run review [--units U ...] [--lenses L ...] [--max-units N]`,
+  both with `[--budget steps=N,minutes=M,usd=X] [--target BRANCH] [--stop-at PCT] [--stop-at-5h PCT]
+  [--foreground [--json]]`. The target defaults to the branch checked out where the command runs (a
+  detached HEAD is refused: name it with `--target`). Before anything is made, a start checks the target
+  branch exists, the pipelines and the runners (§6.9 "Roles to runners", "Pipeline files"), the usage guard
+  and a USD budget (below); a refusal is one line on standard error with exit 1, and no run is made.
+  `--proposal P` is accepted by the parser and refused until a build run can be scoped to proposals
+  (`build plan` has no such scope yet).
+- **Detached by default:** the run is a child in a session of its own (`start_new_session`), its output in
+  `.discipline/runs/<run>/output.log`; the command returns once the child has made its run, and prints the
+  run id, its pid, the output's path and `discipline run stop <run>` (assumed 2026-12-31, not confirmed;
+  docs/assumptions/dag-runner.md). A child that ends before it made its run printed why: its last line is
+  the refusal. `--foreground` runs it in the command's process: it prints `run <id>: <why it stopped>`, `next:
+  <what a person does>` and a kept worktree's reason, or with `--json` the run's result; the exit is 0 for a
+  run that ran to its end, whatever stopped it, and 1 for a refusal, a failed run or a stop (assumed
+  2026-12-31, not confirmed; docs/assumptions/dag-runner.md).
+- **Budgets:** steps (nodes run), minutes (since the run was made) and dollars (the agents' cost), each
+  more than 0; the first one spent stops the run gracefully with its reason ("the step budget (2) is
+  spent", ...), its record still written (§6.9 "The executor"). A USD budget is refused at start when a
+  role's runner doesn't report cost (its declared capability).
+- **The usage guard** (`--stop-at`, `--stop-at-5h`) is passed to the pipelines as the loops have it (`build
+  plan`, `review plan`, `review quota` read Claude Code's usage snapshot) and refused at start when a role
+  runs on another runner than `claude-code`.
+- **`run stop RUN`** sends TERM to the run's process, which ends the process groups of what its nodes
+  started (agents, commands and their gates, each leading a group of its own): TERM, then KILL after a few
+  seconds. Children in the run's own group (in-process git commands, a delivery's merge) are left to
+  finish, so no git command is cut off in a person's checkout. The run then stops where it is: the nodes
+  that were running get `node-stopped` (a resume runs them again from their snapshots), its claims are
+  released, its `kind: run` line is written in its worktree's runs log with `interrupted: true`, the
+  totals so far and `stopped: "stopped by `discipline run stop`"` (the agents a review's record logged left
+  out, as the build's own record leaves them; nothing for a review run whose record wrote its line), and its
+  last event is `run-stopped` with
+  `resumable: true`, `done: false`. A run that doesn't end within a minute is killed, with its agents'
+  groups, and the stop is recorded by `run stop` itself. Ctrl-C on a foreground run does the same. A run
+  that ended (`done`), or whose process is gone, is refused in a line (a pid is the run's only while its
+  command line is a discipline command). (Signalling the run's process, which ends its children's groups,
+  rather than signalling one group: assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md.)
+- **`run resume RUN [--foreground] [--json]`** continues a stopped or crashed run from its events (§6.9
+  "The executor"), detached as a start is, its output appended to the run's `output.log`; the lines a stop
+  wrote are removed from the runs log first, so the resumed run's record is its only `kind: run` line. A
+  running or ended run is refused.
+- **`run deliver RUN`** delivers the run's branch to its target again (§6.9 "Run worktrees, claims and
+  delivery"), under the delivery lock: exit 0 when delivered, else one line with the state and the reason;
+  once delivered, an ended run's worktree and branch are removed when clean. It pushes only when
+  `commits.push` is `agent` (`build push` in the worktree that has the target), never forcing.
+- **`run doctor [--runner R] [--json]`** probes each runner the mapping names (or R) headless, each probe
+  in a throwaway worktree of HEAD (removed after): a schema answer and a shell command (`git rev-parse
+  HEAD`) with a writing role, else a read-only one; a write (a file with a given word) where a writing role
+  maps to it; a read-only read where a read-only role does (it must read a file and must not write one; a
+  permission denial of the write counts as right). It lists each probe's result, what the runner refuses
+  or gets wrong, and a declared token or cost report it didn't give; exit 1 when anything is listed. A
+  runner refused here (the fake runner outside tests) is listed as refused. (The probes' prompts and
+  checks: assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md.)
+- **Never pushes** unless `commits.push` is `agent`, and never forces (the build pipeline's `push` stage
+  and `run deliver`).
+
 ## 7. Phases
 
 <!-- What is built, what is next, what is deliberately out of scope. -->

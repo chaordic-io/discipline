@@ -8,11 +8,15 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
+| 2026-12-31 | [The runner's command nodes run the CLI in the run's worktree](decisions/2026-12-31-the-runner-s-command-nodes-run-the-cli-in-the-run-s-worktree.md) | technical | agent | build |  |
 | 2026-12-31 | [The run graph bounds growth along the chain of expansions, and logs each change as one event line](decisions/2026-12-31-the-run-graph-bounds-growth-along-the-chain-of-expansions-an.md) | technical | agent | build |  |
 | 2026-12-31 | [The role mapping's names and capabilities are checked by runners.py, its types by the config schema](decisions/2026-12-31-the-role-mapping-s-names-and-capabilities-are-checked-by-run.md) | technical | agent | build |  |
 | 2026-12-31 | [The Claude Code adapter reads the one JSON result of claude -p and keeps recorded outputs raw](decisions/2026-12-31-the-claude-code-adapter-reads-the-one-json-result-of-claude-.md) | technical | agent | build, review |  |
+| 2026-12-31 | [The build's review stage runs the review pipeline inside the build run's own graph](decisions/2026-12-31-the-build-s-review-stage-runs-the-review-pipeline-inside-the.md) | technical | agent | build |  |
+| 2026-12-31 | [The build pipeline is a program of steps, replayed from the run's events on resume](decisions/2026-12-31-the-build-pipeline-is-a-program-of-steps-replayed-from-the-r.md) | technical | agent | build |  |
 | 2026-12-31 | [Runs get their own worktrees in phase 2, and the runner needs no sandbox](decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs.md) | product | people (maintainer) | build, review |  |
 | 2026-12-31 | [Runner liveness reads process-tree CPU time from ps, not streamed harness output](decisions/2026-12-31-runner-liveness-reads-process-tree-cpu-time-from-ps-not-stre.md) | technical | agent | build, review |  |
+| 2026-12-31 | [run stop signals the run's process, which ends its children's process groups and leaves the run resumable](decisions/2026-12-31-run-stop-signals-the-run-s-process-which-ends-its-children-s.md) | technical | agent | build |  |
 | 2026-12-31 | [Pipeline files have fixed stage kinds and roles, checked by their own rules in pipelines.py](decisions/2026-12-31-pipeline-files-have-fixed-stage-kinds-and-roles-checked-by-t.md) | technical | agent | build, review |  |
 | 2026-12-31 | [Claims and locks are O_EXCL files under a flock in git's common directory, a process known by its pid and start time](decisions/2026-12-31-claims-and-locks-are-o-excl-files-under-a-flock-in-git-s-com.md) | technical | agent | build, review |  |
 | 2026-12-31 | [A new file goes to the unit with most files in its nearest folder, and tasks cover their files, widen their paths and are ordered](decisions/2026-12-31-a-new-file-goes-to-the-unit-with-most-files-in-its-nearest-f.md) | product | people (maintainer) | build |  |

@@ -54,12 +54,16 @@ WRITING_BASH = [
     (r"(--fix\b|--write\b|\s-w\b(?=.*\b(gofmt|goimports|prettier)\b)|\bgofmt\b[^|;&]*\s-w\b|\bruff\s+format\b|\bblack\b(?![^|;&]*--check)|\bprettier\b[^|;&]*--write)",
      "formats or fixes files"),
     (r"(\s-u\b|--update-?snapshots?\b|--updateSnapshot\b|--update-goldens?\b|\s-update\b|--snapshot-update\b)", "updates snapshots or golden files"),
-    (r"\bdiscipline\s+(review\s+(plan|record|mark|baseline|answer|requeue|cover(?![^|;&\n#`$]*--dry-run))|lenses\s+(apply|new)|init|decisions\s+(new|confirm|index|migrate)|tasks\s+(new|start|built|set)|assumptions\s+(add|settle)|config\s+migrate(?![^|;&\n#`$]*--dry-run)|pipelines\s+init\b|work(?!\s+--list))\b",
+    (r"\bdiscipline\s+(review\s+(plan|record|mark|baseline|answer|requeue|cover(?![^|;&\n#`$]*--dry-run))|lenses\s+(apply|new)|init|decisions\s+(new|confirm|index|migrate)|tasks\s+(new|start|built|set)|assumptions\s+(add|settle)|config\s+migrate(?![^|;&\n#`$]*--dry-run)|pipelines\s+init\b|run\s+(build|review|stop|resume|deliver|doctor)\b|work(?!\s+--list))\b",
      "writes the review loop's state or the project's records"),
 ]
 
 
 BUILDERS = {"discipline:builder"}
+# `discipline run build|review|stop|resume|deliver|doctor` is refused to every guarded role (the reader, a
+# builder, a slicer): it makes worktrees and branches, starts agents, signals processes, merges and pushes,
+# all of which the guard refuses through raw git (review finding cli#1, run 1798700190675). `doctor` too:
+# it makes a throwaway worktree. `discipline run --help` stays allowed.
 # `discipline review cover` is left out of the builder's review commands on purpose: a builder or repairer
 # runs it when `tasks built` can't choose a unit for a file the task added and names the command
 # (docs/proposals/tasks-cover-their-files.md §3.5); `tasks built --strict` then accepts the units change only
@@ -68,7 +72,7 @@ BUILDERS = {"discipline:builder"}
 BUILDER_BASH = [
     (r"\bgit\s+(commit|push|reset|checkout|switch|stash|rebase|merge|cherry-pick|am|tag|branch\s+-[dDmM]|worktree|update-ref|clean)\b",
      "changes the repository's history, branch or worktrees"),
-    (r"\bdiscipline\s+(tasks\s+(new|start|built|set)|review\s+(plan|record|mark|baseline|answer|requeue)|assumptions\s+(add|settle)|config\s+migrate(?![^|;&\n#`$]*--dry-run)|pipelines\s+init\b|build\b|init\b)",
+    (r"\bdiscipline\s+(tasks\s+(new|start|built|set)|review\s+(plan|record|mark|baseline|answer|requeue)|assumptions\s+(add|settle)|config\s+migrate(?![^|;&\n#`$]*--dry-run)|pipelines\s+init\b|run\s+(build|review|stop|resume|deliver|doctor)\b|build\b|init\b)",
      "changes the build or review loop's state, which the workflow does"),
 ]
 BUILD_ALLOWED = ("docs/",)
@@ -80,7 +84,7 @@ SLICER_BASH = [
     BUILDER_BASH[0],
     (r"\bdiscipline\s+(tasks\s+(start|built|set)|review\s+(plan|record|mark|baseline|answer|requeue|cover(?![^|;&\n#`$]*--dry-run))"
      r"|assumptions\s+(add|settle)"
-     r"|decisions\s+(new|confirm|index|migrate)|proposals\s+accept|lenses\s+(apply|new)|config\s+migrate(?![^|;&\n#`$]*--dry-run)|pipelines\s+init\b|build\b|init\b|work(?!\s+--list))",
+     r"|decisions\s+(new|confirm|index|migrate)|proposals\s+accept|lenses\s+(apply|new)|config\s+migrate(?![^|;&\n#`$]*--dry-run)|pipelines\s+init\b|run\s+(build|review|stop|resume|deliver|doctor)\b|build\b|init\b|work(?!\s+--list))",
      "changes the build or review loop's state or records outside the proposal's tasks, which the workflow does"),
 ]
 # The commands a slicing agent may run that write records, and must write them for its own proposal only.

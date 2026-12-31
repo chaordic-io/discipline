@@ -62,6 +62,17 @@
                                       show the one in effect and where it came from, write the defaults
                                       filled from the settings (never overwriting), diff the project's
                                       copy against the default
+    discipline run build [--max N] [--budget steps=N,minutes=M,usd=X] [--target BRANCH] [--foreground]
+    discipline run review [--units U ...] [--lenses L ...] [--max-units N] [--budget ...] [--foreground]
+                                      the loops as a graph in the CLI (DAG runner, phase 2, in progress),
+                                      each run in its own worktree and branch, detached unless
+                                      --foreground; --stop-at/--stop-at-5h: the usage guard (Claude Code)
+    discipline run stop|resume|deliver RUN
+                                      stop a run (its agents ended, resumable), continue it from its
+                                      events, or retry a delivery that waited
+    discipline run doctor [--runner R]
+                                      probe each mapped runner headless in a throwaway worktree: a
+                                      write, a read-only read, a shell command, a schema answer
     discipline config migrate [--dry-run]
                                       the older JSON configs (profile, project, units) as YAML, the
                                       same value checked before the JSON file is deleted
@@ -98,6 +109,7 @@ COMMANDS = {
     "report": ("report", "main"),
     "config": ("config", "main"),
     "pipelines": ("pipelines", "main"),
+    "run": ("run", "main"),
 }
 
 
