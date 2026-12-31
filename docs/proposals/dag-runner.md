@@ -1,9 +1,9 @@
 ---
 title: The DAG runner - discipline run, pipeline files, run worktrees and delivery by merge, run status with ETA, the Claude Code adapter
-status: proposal             # proposal | accepted | building | built | dropped
+status: accepted             # proposal | accepted | building | built | dropped
 date: 2026-12-30
-accepted-by:                 # who accepted it (names or roles); set by `discipline proposals accept`
-accepted:                    # the date it was accepted
+accepted-by: [maintainer]    # who accepted it (names or roles); set by `discipline proposals accept`
+accepted: 2026-12-31         # the date it was accepted
 area: [build, review]
 decisions: []                # the docs/decisions/ files this proposal led to
 ---
@@ -362,3 +362,4 @@ The maintainer, 2026-12-30, in the conversation this proposal came from:
    (§3.3).
 4. (a) merge only.
 5. (a) one small live run.
+- Accepted by maintainer, 2026-12-31. Recommendations accepted.
