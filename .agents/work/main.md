@@ -32,7 +32,8 @@ when they want (dag-runner#a93 first); then phase 3 (a proposal of its own, harn
 <!-- The step being worked on now and the files it touches: written before the step starts, set back to
 "nothing" when it is done. A session that finds a step here knows the last one stopped in the middle
 of it, and checks those files for half-done edits before going on. -->
-nothing
+parallel-tests (accepted 2027-01-01, c428a40): tasks 01-03 built by `discipline run build --proposal
+parallel-tests --max 3 --budget usd=20 --foreground`; each task alone (the gate's own files).
 
 ## Goal of this branch
 
