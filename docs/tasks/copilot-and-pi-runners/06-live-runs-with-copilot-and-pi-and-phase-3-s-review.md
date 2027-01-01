@@ -20,6 +20,8 @@ beside Claude Code's with `bench report` (no margin). Results (ran, cost, nudges
 review figures) in the proposal's Built section; any defect found becomes a fix task with a
 regression test.
 
+Models: on the Copilot allowance, OpenAI (`gpt-*`) models only, never `claude-*`, for `copilot` and for Pi on `github-copilot` (decision 2027-01-01-on-the-copilot-allowance-agents-use-openai-models-not-anthro).
+
 <!-- What to build, precisely enough for an agent that knows nothing else: the proposal's build step,
 the spec sections and decisions it rests on, and what done looks like (the acceptance tests). -->
 

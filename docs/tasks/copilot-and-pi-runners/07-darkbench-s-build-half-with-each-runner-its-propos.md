@@ -20,6 +20,8 @@ maintainer's, mounted like the Claude Code login of its A5), and a `discipline-r
 pilot's instances with each, compared with the Claude Code runner arm by `report --compare` (no margin);
 the results in this proposal's Built section.
 
+Models: on the Copilot allowance, OpenAI (`gpt-*`) models only, never `claude-*`, for `copilot` and for Pi on `github-copilot` (decision 2027-01-01-on-the-copilot-allowance-agents-use-openai-models-not-anthro).
+
 <!-- What to build, precisely enough for an agent that knows nothing else: the proposal's build step,
 the spec sections and decisions it rests on, and what done looks like (the acceptance tests). -->
 
