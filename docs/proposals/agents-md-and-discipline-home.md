@@ -1,9 +1,9 @@
 ---
 title: AGENTS.md and .discipline/ - the method's home out of Claude Code's places, with the migration (harness-independence phase 6)
-status: proposal             # proposal | accepted | building | built | dropped
+status: accepted             # proposal | accepted | building | built | dropped
 date: 2027-01-01
-accepted-by:                 # who accepted it (names or roles); set by `discipline proposals accept`
-accepted:                    # the date it was accepted
+accepted-by: [Wille Faler]   # who accepted it (names or roles); set by `discipline proposals accept`
+accepted: 2027-01-01         # the date it was accepted
 area: [method, build]
 decisions: []                # the docs/decisions/ files this proposal led to
 ---
@@ -297,5 +297,6 @@ Wille Faler, 2027-01-01, asked as multiple choice.
 4. (a) `.agents/` stays as it is.
 5. (a) The old places are read through 0.9.x with a warning; 0.10.0 stops, with a migration note.
 6. (a) This repository migrates itself in the last step.
+- Accepted by Wille Faler, 2027-01-01. Recommendations accepted.
 
 ## Built
