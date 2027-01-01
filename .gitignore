@@ -29,3 +29,6 @@ build/
 
 # a maintainer's checkout of darkbench (its own repository, pushed from the host), for the runner benchmark
 /darkbench/
+
+# this repository's test runner's durations of the last run, for its order (.github/run_tests.py)
+/.github/.test-durations.json

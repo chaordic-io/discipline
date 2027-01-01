@@ -10,6 +10,7 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 |---|---|---|---|---|---|
 | 2027-01-01 | [The review benchmark reviews each case in a throwaway repository borrowing objects, set up by the arm's own CLI](decisions/2027-01-01-the-review-benchmark-reviews-each-case-in-a-throwaway-reposi.md) | technical | agent | review |  |
 | 2027-01-01 | [The review benchmark matches by file, line window and kind, and reports a percentile paired bootstrap](decisions/2027-01-01-the-review-benchmark-matches-by-file-line-window-and-kind-an.md) | technical | agent | review |  |
+| 2027-01-01 | [The parallel test runner runs each module as a one-module discover and counts in a separate process](decisions/2027-01-01-the-parallel-test-runner-runs-each-module-as-a-one-module-di.md) | technical | agent | gate |  |
 | 2027-01-01 | [The benchmark's pre-registration: a TOML subset read and written in bench/prereg.py, hashed as canonical JSON](decisions/2027-01-01-the-benchmark-s-pre-registration-a-toml-subset-read-and-writ.md) | technical | agent | bench |  |
 | 2027-01-01 | [bench/ reads the review records through the plugin's library from the checkout](decisions/2027-01-01-bench-reads-the-review-records-through-the-plugin-s-library-.md) | technical | agent | review |  |
 | 2026-12-31 | [The runner's command nodes run the CLI in the run's worktree](decisions/2026-12-31-the-runner-s-command-nodes-run-the-cli-in-the-run-s-worktree.md) | technical | agent | build |  |

@@ -1,7 +1,7 @@
 ---
 title: '.github/run_tests.py: test modules in parallel processes, slowest first, failures in full, a summary, fewer tests than discovered fails'
 proposal: docs/proposals/parallel-tests.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [.github/run_tests.py, plugins/discipline/tests/test_run_tests.py, .gitignore] # the paths this task changes; nobody else edits them meanwhile
 depends-on: []               # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
@@ -9,6 +9,12 @@ alone: yes                   # yes: committed in a batch of its own (migrations,
 spec: []                     # the docs/SPEC.md section(s)
 acceptance: [plugins/discipline/tests/test_run_tests.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2027-01-01T15:25:27.191Z'
+base: 80dfeb75d2e98017e351f608c8b1a9c138e3eaed
+built: '2027-01-01T15:35:20.383Z'
+built-tree: f8ec23ba2fd0d198646965946be5be059d85d781
+units: [packaging, records]
+blocked-by:
 ---
 
 ## Brief
@@ -32,3 +38,16 @@ result. Never run against this repository's own suite from a test.
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- Each module runs as a one-module `unittest discover -s <folder> -p <module>.py` from the folder's
+  parent (the same cwd, `sys.path` and module name as `make test`'s discover); the expected counts come
+  from one loading process per folder. Decision:
+  docs/decisions/2027-01-01-the-parallel-test-runner-runs-each-module-as-a-one-module-di.md.
+- Conventions: positional paths (folders or test files) default to the two test folders, for
+  `.github/affected.py` in step 2; `--durations FILE` overrides the durations file (the tests use a
+  temporary one); a partial run keeps the other modules' durations and drops those whose file is gone;
+  an unreadable durations file is ignored; a module with no tests passes (Python 3.12+ exits 5 there).
+- Measured once on 2027-01-01 (16 cores, the whole suite, 8 processes): 1612 tests in 39 modules, 100 s,
+  all passing.
+
+- `plugins/discipline/tests/test_run_tests.py` added to review unit records as `plugins/discipline/tests/test_run_tests.py` (21 of 36 covered files in plugins/discipline/tests/ are in records; by `discipline tasks built`)

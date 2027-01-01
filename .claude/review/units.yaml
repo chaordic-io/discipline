@@ -142,6 +142,7 @@ units:
       - plugins/discipline/src/discipline/runstatus.py
       - plugins/discipline/tests/test_eta.py
       - plugins/discipline/tests/test_runstatus.py
+      - plugins/discipline/tests/test_run_tests.py
     lenses:
       - security
       - behaviour

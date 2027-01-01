@@ -1445,3 +1445,14 @@
 {"at": 1798809748709, "hash": "9d7750b92a008fdd", "lens": "architecture", "unit": "bench"}
 {"at": 1798809748709, "hash": "9d7750b92a008fdd", "lens": "duplication", "unit": "bench"}
 {"at": 1798809748709, "hash": "9d7750b92a008fdd", "lens": "simplicity", "unit": "bench"}
+{"at": 1798818089273, "hash": "ad84394fea177f4b", "lens": "security", "unit": "records"}
+{"at": 1798818089273, "hash": "ad84394fea177f4b", "lens": "behaviour", "unit": "records"}
+{"at": 1798818089273, "hash": "ad84394fea177f4b", "lens": "tests", "unit": "records"}
+{"at": 1798818089273, "hash": "ad84394fea177f4b", "lens": "architecture", "unit": "records"}
+{"at": 1798818089273, "hash": "ad84394fea177f4b", "lens": "duplication", "unit": "records"}
+{"at": 1798818089273, "hash": "ad84394fea177f4b", "lens": "simplicity", "unit": "records"}
+{"at": 1798818089273, "hash": "d5fa5c414265b994", "lens": "contracts", "unit": "records"}
+{"at": 1798818089273, "hash": "8f7fd3de6246eefd", "lens": "supply-chain", "unit": "packaging"}
+{"at": 1798818089273, "hash": "8f7fd3de6246eefd", "lens": "security", "unit": "packaging"}
+{"at": 1798818089273, "hash": "8f7fd3de6246eefd", "lens": "contracts", "unit": "packaging"}
+{"at": 1798818089273, "hash": "8f7fd3de6246eefd", "lens": "architecture", "unit": "packaging"}
