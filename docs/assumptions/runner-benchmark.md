@@ -81,4 +81,128 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] One JSON file per case
   - [ ] Other:
 
+- [ ] **A12. Which pairs are pending for a case?** — built (task runner-benchmark/03 · bench/bench.py setup())
+  Proposal §3.3 says "only that unit and its lenses pending". A full review is the same for both arms and doesn't depend on which trees are still pinned.
+  - [x] The case's unit under every lens it has, reviewed in full (requeued) _(recommended, built)_
+  - [ ] Only the case's lens, in full
+  - [ ] A diff against the unit's previous tree, as the original review saw it
+  - [ ] Other:
+
+- [ ] **A13. How is 0.8.1's workflow scoped to the case's unit under `claude -p`?** — built (task runner-benchmark/03 · bench/bench.py workflow_argv())
+  Passing arguments to a workflow under claude -p hasn't been verified; darkbench only ran one without arguments.
+  - [x] The bare prompt `/discipline:review-loop`, scoped by the ledger _(recommended, built)_
+  - [ ] Pass the workflow's `units` argument in the prompt
+  - [ ] Other:
+
+- [ ] **A14. In the workflow arm, do the JSON configs replace the YAML ones or sit beside them?** — built (task runner-benchmark/03 · bench/bench.py write_json_configs())
+  Newer CLIs refuse two sources of truth, and a project on 0.8.1 has only the JSON files.
+  - [x] Replace them _(recommended, built)_
+  - [ ] Keep both
+  - [ ] Other:
+
+- [ ] **A15. Which model do the arms run?** — built (task runner-benchmark/03 · bench/bench.py workflow_argv()/runner_argv())
+  Proposal §3.1 says one model for every role, "as in both defaults".
+  - [x] Each harness's default, with no --model _(recommended, built)_
+  - [ ] An explicit --model option
+  - [ ] Other:
+
+- [ ] **A16. Which cost goes in a results line?** — built (task runner-benchmark/03 · bench/bench.py cost_of())
+  0.8.1 writes no step lines, and the runner reports no overall total.
+  - [x] The harness's total when it reports one, otherwise the sum of the step lines _(recommended, built)_
+  - [ ] Always the sum of the step lines
+  - [ ] Other:
+
+- [ ] **A17. Is a runner run that leaves units unfinished (failedUnits) counted as failed?** — built (task runner-benchmark/03 · bench/bench.py collect_runner())
+  An unmarked unit means its review is incomplete, so its findings are partial.
+  - [x] Yes _(recommended, built)_
+  - [ ] No, only an abort or a non-zero exit
+  - [ ] Other:
+
+- [ ] **A18. How far may a finding's line be from its case's line and still match?** — built (task runner-benchmark/04 · bench/report.py WINDOW; bench/bench.py report --window)
+  The proposal (§3.3) and evals.md say only "nearby line". Five lines allows for small code moves without reaching the next function.
+  - [x] ±5 lines (default; `--window` changes it) _(recommended, built)_
+  - [ ] ±3 lines
+  - [ ] ±10 lines
+  - [ ] Other:
+
+- [ ] **A19. Is a finding on the right file and line but with a different kind a match?** — built (task runner-benchmark/04 · bench/report.py classify)
+  Reviewers choose kinds as free slugs, so two arms can give different slugs for the same defect. The brief lists kind mismatch as a tricky input without saying how to treat it.
+  - [x] No: it is reported as `near` and counted separately _(recommended, built)_
+  - [ ] Yes: file and line alone decide
+  - [ ] Ambiguous: counted with the ambiguous matches
+  - [ ] Other:
+
+- [ ] **A20. How are failed reviews (ok: false) counted?** — built (task runner-benchmark/04 · bench/report.py report (skipped.failed))
+  Scoring them as zero would mix "the arm crashed" into recall.
+  - [x] Left out of every measure, and counted per arm beside the report _(recommended, built)_
+  - [ ] Scored as finding nothing
+  - [ ] Other:
+
+- [ ] **A21. What is "the spread between attempts", and what is `tooWide` compared against?** — built (task runner-benchmark/04 · bench/report.py spread, flags)
+  §3.6 gives no formula. §Q 1a, which was turned down as a margin, read spread as how far the headline figure moves between attempts.
+  - [x] The range across attempts of the arm's overall figure; `tooWide` when the interval is wider than the larger arm's spread, unknown with fewer than two attempts _(recommended, built)_
+  - [ ] The mean per-case disagreement between attempts
+  - [ ] The smaller arm's spread
+  - [ ] Other:
+
+- [ ] **A22. Which bootstrap interval is reported?** — built (task runner-benchmark/04 · bench/report.py paired_bootstrap)
+  The proposal says "90% paired bootstrap" without naming the interval. Whether darkbench uses the same interval is to be checked when its D3 step is built.
+  - [x] Percentile (5th to 95th of 2000 seeded resamples of cases) _(recommended, built)_
+  - [ ] BCa
+  - [ ] Studentised
+  - [ ] Other:
+
+- [ ] **A23. Are other cases and known non-issues on the same tree and unit targets of a review?** — built (task runner-benchmark/04 · bench/report.py targets_of)
+  One pinned tree can hold several harvested defects. Without these targets, a finding on a nearby different defect could be mistaken for the case.
+  - [x] Yes: a finding matching another case counts neither as the case found nor as a known non-issue _(recommended, built)_
+  - [ ] Only the case and its non-issues
+  - [ ] Other:
+
+- [ ] **A24. What seed is pre-registered for drawing the 60 review cases?** — built (task runner-benchmark/05 · bench/preregistration.toml [review] seed)
+  §3.3 says the sample is drawn with a fixed seed but doesn't give one; fixing it before any data is what pre-registering means.
+  - [x] 20261231 (the date the proposal was accepted), fixed now before any data _(recommended, built)_
+  - [ ] Leave it open and let the pilot choose it
+  - [ ] Other:
+
+- [ ] **A25. How many attempts per case and arm does the review half's full run take?** — built (task runner-benchmark/05 · bench/preregistration.toml [review] attempts)
+  The proposal sizes the build half's full run at 3 attempts but says nothing for the review half. The report needs at least 2 attempts to show a spread.
+  - [x] 3, the same as the build half's full run (§3.5) _(recommended, built)_
+  - [ ] 2, the same as the pilot
+  - [ ] 1, with no spread between attempts
+  - [ ] Other:
+
+- [ ] **A26. Are results lines without any pre-registration hash refused too?** — built (task runner-benchmark/05 · bench/report.py refused_by; bench.py report)
+  The brief says lines with another hash are refused. Lines with none (for example written before this task) are not data of this pre-registration either.
+  - [x] Yes: counted as 'none' next to the other hashes _(recommended, built)_
+  - [ ] No: only lines carrying a different hash are refused
+  - [ ] Other:
+
+- [ ] **A27. Does the report also refuse lines run at a commit other than the one registered for their arm, or on cases that aren't registered?** — built (task runner-benchmark/05 · bench/report.py refused_by)
+  The hash alone doesn't stop a person passing a different --commit to `review`. Refusing at report time covers that without a second check to keep in step.
+  - [x] Yes, counted separately, and only once those values are filled in (empty ones refuse nothing) _(recommended, built)_
+  - [ ] No: only the hash is checked
+  - [ ] Yes, and `bench.py review` also refuses to run at an unregistered commit
+  - [ ] Other:
+
+- [ ] **A28. Are the report's analysis settings (level, resamples, bootstrap seed, line window) part of the pre-registration?** — built (task runner-benchmark/05 · bench/preregistration.toml [analysis]; bench.py report)
+  Fixing the analysis before the data is standard for a pre-registration. The brief's list doesn't name it.
+  - [x] Yes: [analysis] gives the report's defaults, and a flag that differs is shown as a departure _(recommended, built)_
+  - [ ] No: only the measures, cases, seed, attempts and commits the brief lists
+  - [ ] Other:
+
+- [ ] **A29. Does the pilot run against a draft pre-registration, so its lines carry a hash the full run's report will refuse?** — built (task runner-benchmark/05 · bench/preregistration.toml header; bench.py review)
+  The pilot (task 06) is what fixes the runner's commit and the cases, so it can't run against a finished file. Its data is kept apart from the full run's this way.
+  - [x] Yes: the open values (the runner's commit, the cases, darkbench's instances and hash) stay empty until the pilot fills them in, and `review` runs with them empty _(recommended, built)_
+  - [ ] No: require every value before any run
+  - [ ] Other:
+
+- [ ] **A30. The report uses every successful line of a case and arm, beyond the pre-registered number of attempts** — built (bench/report.py:260)
+  Review (behaviour): The pre-registration fixes review.attempts = 3, and the report refuses lines from another hash, commit or case. It never checks the number of attempts, though. If a case is reviewed a 4th or 5th time under the same hash, because a run looked off or was simply re-run, report.py:260 adds every one of those lines to the case's mean and to the spread between attempts. Extra attempts for chosen cases and arms then shift the paired means, and pre-registering the attempts is meant to prevent exactly that. Neither §3.6 nor the assumptions (a20–a29) say what happens to lines past the registered count.
+  - [x] Use only the first `attempts` successful lines per case and arm in file order, and refuse the rest, counted as `extraAttempt` and shown with the other refusals. While `attempts` is unset, refuse none. _(recommended, built)_
+  - [ ] Use every successful line, as now
+  - [ ] Use only the first `attempts` successful lines per case and arm in file order, and refuse the rest, counted as `extraAttempt` next to the other refusals
+  - [ ] Use every line, but report cases with more than `attempts` lines as a departure from the pre-registration
+  - [ ] Other:
+  <!-- review: {"file": "bench/report.py", "lens": "behaviour", "title": "The report uses every successful line of a case and arm, beyond the pre-registered number of attempts", "unit": "bench"} -->
+
 ## Settled

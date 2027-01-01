@@ -1,13 +1,19 @@
 ---
 title: 'The matcher and the report: findings matched by file, line and kind; the paired bootstrap; per measure the difference, its 90% interval and width beside the attempts'' spread'
 proposal: docs/proposals/runner-benchmark.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [bench/]               # the paths this task changes; nobody else edits them meanwhile
 depends-on: [runner-benchmark/03] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: []                     # the docs/SPEC.md section(s)
 acceptance: [bench/tests/]   # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2027-01-01T13:05:40.570Z'
+base: 4b2b484317ae919039b61d7d5840120ab8be603a
+built: '2027-01-01T13:10:39.046Z'
+built-tree: 8711095ae6046049d561c072465072cfa5c7bfc3
+units: [bench]
+blocked-by:
 ---
 
 ## Brief
@@ -30,3 +36,11 @@ matcher's tricky inputs (line drift, two findings on one line, kind mismatch).
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- `bench/report.py` (the matcher, the paired bootstrap, the report) and `bench/bench.py report`; tests in
+  `bench/tests/test_report.py`. The choices are in
+  docs/decisions/2027-01-01-the-review-benchmark-matches-by-file-line-window-and-kind-an.md.
+- Assumed (reported to the loop for docs/assumptions/runner-benchmark.md): a line window of ±5; a kind
+  mismatch on the right file and line is `near`, not a match; failed reviews are left out and counted; the
+  spread between attempts is the range of the per-attempt figures, and `tooWide` compares with the larger
+  arm's spread.

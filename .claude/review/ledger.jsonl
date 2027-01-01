@@ -1439,3 +1439,9 @@
 {"at": 1798807693189, "hash": "9b8dafab9ef17625", "lens": "security", "unit": "packaging"}
 {"at": 1798807693189, "hash": "9b8dafab9ef17625", "lens": "contracts", "unit": "packaging"}
 {"at": 1798807693189, "hash": "9b8dafab9ef17625", "lens": "architecture", "unit": "packaging"}
+{"at": 1798809748709, "hash": "9d7750b92a008fdd", "lens": "security", "unit": "bench"}
+{"at": 1798809748709, "hash": "9d7750b92a008fdd", "lens": "behaviour", "unit": "bench"}
+{"at": 1798809748709, "hash": "9d7750b92a008fdd", "lens": "tests", "unit": "bench"}
+{"at": 1798809748709, "hash": "9d7750b92a008fdd", "lens": "architecture", "unit": "bench"}
+{"at": 1798809748709, "hash": "9d7750b92a008fdd", "lens": "duplication", "unit": "bench"}
+{"at": 1798809748709, "hash": "9d7750b92a008fdd", "lens": "simplicity", "unit": "bench"}

@@ -1,0 +1,42 @@
+# The runner benchmark's pre-registration (docs/proposals/runner-benchmark.md §3.6), committed before the
+# full run. Its hash (`python3 bench/bench.py preregistration`) is the SHA-256 of its values in a canonical
+# form: comments, key order and spacing don't change it, any value does. `bench.py review` writes it into
+# every results line, and `bench.py report` refuses lines with another hash (the pilot's, run on a draft of
+# this file, included). Empty values ("" and []) are still open: `bench.py preregistration` lists them,
+# and they are written in, from the pilot (task runner-benchmark/06), before the full run starts.
+# No margin: the maintainer judges from the intervals (§Q-a 1).
+
+[benchmark]
+proposal = "docs/proposals/runner-benchmark.md"
+difference = "runner - workflow-0.8.1"
+
+# The discipline commit each arm runs (§3.1, §3.4): the workflow arm is v0.8.1 as released, as darkbench's
+# `discipline` adapter pins it; the runner arm one commit of main, its full SHA.
+[commits]
+"workflow-0.8.1" = "ec7b4e9470d9583d96645449e762b15f7b236edf"
+runner = ""
+
+# The review half, here (§3.3): the measures `bench.py report` gives, the cases by id (drawn by
+# `bench.py harvest --sample 60 --seed <seed>`, stratified by lens, §Q-a 5), and the attempts per case and arm.
+[review]
+measures = ["recall", "nonIssues", "findings", "cost", "seconds"]
+sample = 60
+seed = 20261231
+cases = []
+attempts = 3
+
+# The report's analysis (§3.6): the paired percentile bootstrap over cases at this level, with these
+# resamples and seed; a finding matches within this many lines of its case.
+[analysis]
+level = 0.9
+resamples = 2000
+seed = 0
+window = 5
+
+# The build half, on darkbench (§3.2): its pre-registered headline and each component, the instances (by
+# id), the attempts per instance and arm, and the hash of darkbench's own pre-registration this pairs with.
+[build]
+measures = ["headline", "shippable-rate", "false-done-rate", "time-to-done", "list-price-cost", "pass^k"]
+instances = []
+attempts = 3
+darkbench-preregistration = ""

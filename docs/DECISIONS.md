@@ -8,6 +8,9 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
+| 2027-01-01 | [The review benchmark reviews each case in a throwaway repository borrowing objects, set up by the arm's own CLI](decisions/2027-01-01-the-review-benchmark-reviews-each-case-in-a-throwaway-reposi.md) | technical | agent | review |  |
+| 2027-01-01 | [The review benchmark matches by file, line window and kind, and reports a percentile paired bootstrap](decisions/2027-01-01-the-review-benchmark-matches-by-file-line-window-and-kind-an.md) | technical | agent | review |  |
+| 2027-01-01 | [The benchmark's pre-registration: a TOML subset read and written in bench/prereg.py, hashed as canonical JSON](decisions/2027-01-01-the-benchmark-s-pre-registration-a-toml-subset-read-and-writ.md) | technical | agent | bench |  |
 | 2027-01-01 | [bench/ reads the review records through the plugin's library from the checkout](decisions/2027-01-01-bench-reads-the-review-records-through-the-plugin-s-library-.md) | technical | agent | review |  |
 | 2026-12-31 | [The runner's command nodes run the CLI in the run's worktree](decisions/2026-12-31-the-runner-s-command-nodes-run-the-cli-in-the-run-s-worktree.md) | technical | agent | build |  |
 | 2026-12-31 | [The run graph bounds growth along the chain of expansions, and logs each change as one event line](decisions/2026-12-31-the-run-graph-bounds-growth-along-the-chain-of-expansions-an.md) | technical | agent | build |  |
