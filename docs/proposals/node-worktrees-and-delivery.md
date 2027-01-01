@@ -1,9 +1,9 @@
 ---
 title: Node worktrees and delivery - rebase, squash, pull requests and merge queues, detect then ask (harness-independence phase 5)
-status: proposal             # proposal | accepted | building | built | dropped
+status: accepted             # proposal | accepted | building | built | dropped
 date: 2027-01-01
-accepted-by:                 # who accepted it (names or roles); set by `discipline proposals accept`
-accepted:                    # the date it was accepted
+accepted-by: [Wille Faler]   # who accepted it (names or roles); set by `discipline proposals accept`
+accepted: 2027-01-01         # the date it was accepted
 area: [build]
 decisions: []                # the docs/decisions/ files this proposal led to
 ---
@@ -309,5 +309,6 @@ Wille Faler, 2027-01-01, asked as multiple choice.
    follows `commits.push` wherever the method describes it, here and in the docs and skills: nothing
    states "a person pushes" as a rule of the method; this repository's `commits.push: user` is its
    setting, changeable like any other.
+- Accepted by Wille Faler, 2027-01-01. Recommendations accepted.
 
 ## Built
