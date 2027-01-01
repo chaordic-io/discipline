@@ -4,7 +4,7 @@
 PLUGIN := plugins/discipline
 DISCIPLINE := $(PLUGIN)/bin/discipline
 
-.PHONY: check lint test discipline validate
+.PHONY: check lint test test-serial discipline validate
 
 check: lint test discipline validate
 
@@ -17,8 +17,15 @@ lint:
 	node $(PLUGIN)/tests/parse_workflow.js $(PLUGIN)/workflows/*.js
 	for f in $(PLUGIN)/tests/*.js; do node --check "$$f" || exit 1; done
 
-# The plugin's tests, then bench/'s (the runner benchmark's tools, docs/proposals/runner-benchmark.md §3.3).
+# The plugin's tests and bench/'s (the runner benchmark's tools, docs/proposals/runner-benchmark.md §3.3),
+# one process per test module, at most min(cores, 8) at once, the slowest first
+# (docs/proposals/parallel-tests.md §3.2); `-j` comes from the script's default.
 test:
+	python3 .github/run_tests.py
+
+# The same tests in one process per suite, as before parallel-tests: for debugging an interaction
+# between tests (parallel-tests §Q-a 3). Not part of the gate.
+test-serial:
 	cd $(PLUGIN) && python3 -m unittest discover -s tests
 	cd bench && python3 -m unittest discover -s tests
 

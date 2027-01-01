@@ -48,7 +48,12 @@ it: its build steps become tasks in `docs/tasks/` (`discipline tasks new`), buil
   test` (the unit tests), `make discipline` (`discipline check` from this checkout) and `make validate`
   (the plugin and marketplace manifests, where the `claude` CLI is installed). It must pass before any
   work is called done, and before every commit.
-- One test module: `cd plugins/discipline && python3 -m unittest tests.test_tasks`.
+- `make test` runs the plugin's and bench/'s tests through `.github/run_tests.py`: one process per test
+  module, at most min(cores, 8) at once, the slowest first; failing modules' output in full, then a
+  summary. `make test-serial` runs them the old way, one `unittest discover` per suite, for debugging
+  an interaction between tests (not part of the gate).
+- One test module: `cd plugins/discipline && python3 -m unittest tests.test_tasks`, or
+  `python3 .github/run_tests.py plugins/discipline/tests/test_tasks.py`.
 - The CLI from the checkout: `plugins/discipline/bin/discipline <command>`.
 - Releasing: `plugin.json`, `src/discipline/__init__.py`, `CHANGELOG.md` (a dated heading) and the
   README pin lines carry the same version as the tag. Pushing a `v*` tag runs

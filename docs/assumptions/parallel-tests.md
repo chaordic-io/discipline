@@ -29,4 +29,28 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] No positional arguments; every run rewrites the whole file
   - [ ] Other:
 
+- [ ] **A4. Should the affected gate run bench/'s tests in the same run_tests.py run as the plugin's, or in a second run after them?** — built (task parallel-tests/02 · .github/affected.py command()/main())
+  §3.2 only says the chosen modules (and bench/'s) go to run_tests.py. One run is faster, and a failure no longer stops the other suite from running.
+  - [x] One run_tests.py run with both (paths plus bench/tests) _(recommended, built)_
+  - [ ] Two runs, the plugin's then bench/'s, as before
+  - [ ] Other:
+
+- [ ] **A5. Does a change to .github/run_tests.py run the full gate in the affected gate?** — built (task parallel-tests/02 · .github/affected.py FULL)
+  make test is now that script, so a change to it should check the whole suite through the changed runner.
+  - [x] Yes: it is added to FULL, the gate's own definition _(recommended, built)_
+  - [ ] No: it falls back to test_plugin, like any other file
+  - [ ] Other:
+
+- [ ] **A6. Does make test pass -j explicitly?** — built (task parallel-tests/02 · Makefile test target)
+  §Q-a 1 settles min(cores, 8), and the script already defaults to it; a second copy in the Makefile could drift from it.
+  - [x] No: it uses run_tests.py's default, min(cores, 8) _(recommended, built)_
+  - [ ] Make passes -j $(nproc capped at 8)
+  - [ ] Other:
+
+- [ ] **A7. Task parallel-tests/02 could not be finished inside its paths: the build loop widened them by plugins/discipline/tests/test_plugin.py. Does the widening stand?** — built (task parallel-tests/02 · plugins/discipline/tests/test_plugin.py)
+  Why: plugins/discipline/tests/test_plugin.py: The task's Tests section asks for a test of affected.py's change. affected.py's existing tests are AffectedGateScriptTest in this file: it needs a test that command() gives one run_tests.py command (plugin module paths, plus bench/tests when bench is true), and `.github/run_tests.py` added to the full-gate files in test_the_gates_definition_and_the_entry_points_run_the_full_gate.
+  - [x] Confirmed: the task needed these paths, and the widening stands _(recommended, built)_
+  - [ ] It should have been a task of its own
+  - [ ] Other:
+
 ## Settled

@@ -13,9 +13,12 @@ second), then the unit tests chosen by `select`:
 - a test module: itself;
 - any other file (hooks, workflows, skills, templates, README, CHANGELOG, manifests): the tests whose
   source names it (its file name, or the skill's folder for a skill), else `test_plugin` (the claims);
-- the gate's own definition (Makefile, this script, CI, pyproject): the full gate;
+- the gate's own definition (Makefile, this script, `run_tests.py`, CI, pyproject): the full gate;
 - a file under `bench/` (the runner benchmark's tools, not the plugin), or a CLI module `bench/` imports
   (transitively, as above): `bench/`'s own tests too (`bench_affected`).
+
+The chosen tests run through `.github/run_tests.py` (one process per module, in parallel, as `make
+test`), in one run with bench/'s when both are chosen (`command`).
 
 Exit status: that of the first check that fails, else 0; 2 on usage.
 """
@@ -32,7 +35,7 @@ SRC = f"{PLUGIN}/src/discipline/"
 TESTS = f"{PLUGIN}/tests/"
 BENCH = "bench/"
 ENTRY = {"cli", "__main__", "__init__"}
-FULL = ("Makefile", ".github/affected.py", ".github/workflows/", f"{PLUGIN}/pyproject.toml")
+FULL = ("Makefile", ".github/affected.py", ".github/run_tests.py", ".github/workflows/", f"{PLUGIN}/pyproject.toml")
 # The names list is either parenthesised (and may span lines) or runs to the end of the line; comments are
 # stripped first (`COMMENT`), so a `)` inside one doesn't end a parenthesised list.
 COMMENT = re.compile(r"#[^\n]*")
@@ -107,6 +110,16 @@ def bench_affected(files: list[str], root: Path) -> bool:
     return any(importers(m, root) & used for m in changed)
 
 
+def command(chosen: list[str], bench: bool) -> list[str]:
+    """The `run_tests.py` command for the chosen plugin test modules (`tests.test_x`, as `select` gives
+    them) and, when `bench`, bench/'s test folder: paths relative to the repository root, the plugin's
+    modules in the order given, then bench/'s folder."""
+    paths = [f"{TESTS}{m.split('.', 1)[1]}.py" for m in chosen]
+    if bench:
+        paths.append(f"{BENCH}tests")
+    return [sys.executable, ".github/run_tests.py", *paths]
+
+
 def main(argv: list[str]) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
@@ -124,14 +137,8 @@ def main(argv: list[str]) -> int:
     if not chosen and not bench:
         print("affected: no tests for these files")
         return 0
-    if chosen:
-        print("affected:", " ".join(chosen), flush=True)
-        if (rc := subprocess.run([sys.executable, "-m", "unittest", *chosen], cwd=root / PLUGIN).returncode) != 0:
-            return rc
-    if bench:
-        print("affected: bench/ tests", flush=True)
-        return subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests"], cwd=root / BENCH).returncode
-    return 0
+    print("affected:", " ".join(chosen + (["bench/ tests"] if bench else [])), flush=True)
+    return subprocess.run(command(chosen, bench), cwd=root).returncode
 
 
 if __name__ == "__main__":

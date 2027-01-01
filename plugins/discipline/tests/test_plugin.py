@@ -1438,10 +1438,22 @@ class AffectedGateScriptTest(unittest.TestCase):
                          ["tests.test_hooks", "tests.test_plugin"])
 
     def test_the_gates_definition_and_the_entry_points_run_the_full_gate(self) -> None:
-        for f in ("Makefile", ".github/affected.py", ".github/workflows/check.yml",
+        for f in ("Makefile", ".github/affected.py", ".github/run_tests.py", ".github/workflows/check.yml",
                   "plugins/discipline/pyproject.toml", "plugins/discipline/bin/discipline",
                   "plugins/discipline/src/discipline/cli.py", "plugins/discipline/src/discipline/__init__.py"):
             self.assertIsNone(self.select("README.md", f), f)
+
+    def test_the_chosen_tests_run_through_run_tests_py_in_one_run(self) -> None:
+        """docs/proposals/parallel-tests.md §3.2: the chosen plugin modules (as paths, in the order given) and
+        bench/'s tests when bench/ is affected go to one `.github/run_tests.py` run, not one unittest process."""
+        command = self.affected["command"]
+        run = [sys.executable, ".github/run_tests.py"]
+        self.assertEqual(command(["tests.test_hooks", "tests.test_plugin"], False),
+                         [*run, "plugins/discipline/tests/test_hooks.py", "plugins/discipline/tests/test_plugin.py"])
+        self.assertEqual(command(["tests.test_top"], True), [*run, "plugins/discipline/tests/test_top.py", "bench/tests"])
+        self.assertEqual(command([], True), [*run, "bench/tests"])
+        for path in command(self.select("plugins/discipline/src/discipline/base.py"), True)[2:]:
+            self.assertTrue((REPO / path).exists() or (self.root / path).exists(), path)
 
     def test_imports_reads_every_form(self) -> None:
         text = ("from discipline import a, b  # noqa\nfrom . import c\nfrom .d import x\n"

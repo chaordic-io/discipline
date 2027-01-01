@@ -22,6 +22,13 @@ without asking), per-run stacks for end-to-end and smoke tests (naming, keep/reu
 
 <!-- How the test suites reach real services; template databases; how to run one package; how to narrow
 the browser suite; where failure traces land. -->
+- `make test`: `.github/run_tests.py`, each test module in its own process, at most min(cores, 8) at
+  once (`-j N` to change it), the slowest first from `.github/.test-durations.json` (git-ignored,
+  rewritten after each run). It fails when fewer tests ran than a serial discover collects.
+- `make test-serial`: the two `unittest discover` runs (the plugin's, then bench/'s) in one process
+  each, as before; use it when a test fails only in parallel, to tell an interaction from a bug.
+- `.github/affected.py` (the affected gate) runs its chosen modules, and bench/'s tests when they are
+  affected, through `run_tests.py` too.
 
 ## Deployment
 
