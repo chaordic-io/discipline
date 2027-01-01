@@ -304,6 +304,10 @@ Wille Faler, 2027-01-01, asked as multiple choice:
 4. (c) The live runs, phase 3's 60 review cases once per runner, and darkbench's build half with each
    runner (step 7; darkbench's part is a proposal of its own).
 5. (a) Built after phase 3's pilot.
+
+Later the same day (decision 2027-01-01-on-the-copilot-allowance-agents-use-openai-models-not-anthro): on the Copilot allowance, OpenAI
+models, never Anthropic ones, for the `copilot` runner and for Pi on the `github-copilot` provider; the
+spike picks the cheapest capable GPT model on the allowance and pins it in `runners:`.
 - Accepted by Wille Faler, 2027-01-01. Recommendations accepted.
 
 ## Built
