@@ -3,8 +3,8 @@
 # (`/discipline:build-loop`) does.
 #
 # `discipline pipelines init` writes this file into `.discipline/pipelines/build.yaml`, filled from the
-# project's settings (`build.maxTasks`, `build.batch`, `build.concurrency`); `discipline pipelines diff
-# --default` shows how a project's copy differs from the plugin's current default.
+# project's settings (`build.maxTasks`, `build.batch`, `build.concurrency`, and the keys of `delivery:`);
+# `discipline pipelines diff --default` shows how a project's copy differs from the plugin's current default.
 #
 # What a copy may change: drop an optional stage (`answers`; `push`), reorder stages that don't depend on
 # each other (`slice` and `pending`), and tune the numbers. What it may not (the fixed rules, checked by
@@ -76,7 +76,10 @@ stages:
     repairs: 1
     concurrency: 1
     idle: 10
-  # The run branch's commit delivered to the target by merge, one delivery at a time.
+  # The run branch's commit delivered to the target, one delivery at a time: by merge, or by rebase with
+  # `integrate: rebase`; with `unit: proposal` to the proposal's branch, which lands on the target by the
+  # `integrate` chosen once its last task is done. The keys the project's `delivery:` settings give
+  # (target, unit, via, integrate, queue, autoMerge) are filled in here.
   - kind: deliver
     concurrency: 1
     idle: 10

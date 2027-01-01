@@ -80,3 +80,26 @@ commits:
   push: user
   granularity: task
   since: <YYYY-MM-DD>
+
+# How a run's work reaches its target (`discipline run build`). Every key is optional; left out (as here),
+# a run merges its branch into the branch the primary worktree has checked out, one delivery at a time.
+# `discipline check` refuses `queue: merge-queue` without `via: pr`, and `via: pr` with no git remote, and
+# warns when `unit` and `commits.granularity` disagree (`unit` decides). Proposal branches, rebase and squash
+# are built: `integrate: rebase` rebases a `unit: run` delivery, and with `unit: proposal` a run delivers to
+# the proposal's branch, which lands on the target by the `integrate` chosen once its last task is done
+# (`squash` needs `unit: proposal`). Pull requests (`via: pr`) and merge queues (`queue: merge-queue`)
+# arrive in later releases (CHANGELOG.md); until then a run delivers without them, by `integrate`.
+# - `target`: the branch delivered to (`--target` overrides it); the branch checked out where the run starts
+#   when absent.
+# - `unit`: run | proposal; `proposal` delivers to a branch per proposal first; run when absent.
+# - `via`: merge | pr; `pr` pushes the branch and opens a pull request; merge when absent.
+# - `integrate`: merge | rebase | squash; merge when absent.
+# - `queue`: local | merge-queue; `merge-queue` needs `via: pr`; local when absent.
+# - `autoMerge`: true lets a pull request merge itself once its checks pass; false when absent.
+# delivery:
+#   target: main
+#   unit: run
+#   via: merge
+#   integrate: merge
+#   queue: local
+#   autoMerge: false

@@ -3,6 +3,7 @@ the tasks, their commits (by trailer) and review outcomes, and the assumptions w
 git repositories, through the `discipline` command."""
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,7 +13,8 @@ PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_tasks import PROPOSAL, TaskRepo  # noqa: E402
-from discipline import trace  # noqa: E402
+from discipline import frontmatter, trace, worktrees  # noqa: E402
+from test_team import clean_env  # noqa: E402
 
 
 class TraceTest(unittest.TestCase):
@@ -242,6 +244,64 @@ class FixesTrailerTest(unittest.TestCase):
                 self.assertEqual(trace.resolve_fix(value, Path(d))["kind"], kind, value)
         self.assertEqual(trace.fixes_text([{"ref": "x/01", "kind": "task"}, {"ref": "y", "kind": "unresolved"}]),
                          "x/01, y (unresolved)")
+
+
+class RewrittenCommitTest(unittest.TestCase):
+    """A commit a rebase delivery rewrote (docs/SPEC.md §6.9, delivery by rebase), once it is gone, is looked up
+    in the rewrite map by the readers of commit IDs: a task's `base`, a `Fixes:` value, `discipline trace`."""
+
+    def setUp(self):
+        self.repo = r = TaskRepo()
+        r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+        r.commit("a task")
+        path = Path(worktrees.create(r.root, "r1", "main")["path"])
+        (path / "src" / "run.py").write_text("r = 1\n")
+        subprocess.run(["git", "add", "-A"], cwd=path, check=True, env=clean_env())
+        subprocess.run(["git", "commit", "-q", "-m", "run work"], cwd=path, check=True, env=clean_env())
+        self.old = r.git("rev-parse", "discipline/run/r1").strip()
+        r.write("src/main.py", "m = 1\n")
+        r.commit("main moved")
+        done = worktrees.deliver(r.root, "r1", "main", integrate="rebase")
+        assert done["state"] == "delivered", done
+        self.new = done["commit"]
+        # The task started at the run's commit (a base may name a commit: an older record, a person's edit).
+        rel = "docs/tasks/invoicing/01-numbers.md"
+        frontmatter.update_fields(r.root / rel, base=self.old)
+        r.git("add", "--", rel)
+        r.git("commit", "-q", "-m", f"a fix\n\nFixes: {self.old[:10]}")
+        worktrees.finish(r.root, "r1", "main")
+        r.git("reflog", "expire", "--expire=now", "--all")
+        r.git("gc", "-q", "--prune=now")
+        assert r.try_git("cat-file", "-e", f"{self.old}^{{commit}}").returncode != 0, "the old commit is gone"
+
+    def tearDown(self):
+        self.repo.close()
+
+    def test_trace_resolves_a_rewritten_base_through_the_map(self):
+        v = json.loads(self.repo.ok("trace", "invoicing/01", "--json"))
+        t = v["tasks"][0]
+        self.assertEqual((t["base"], t["baseWas"]), (self.new, self.old))
+        md = self.repo.ok("trace", "invoicing/01")
+        self.assertIn(f"- Base: `{self.new[:12]}`, rebased from `{self.old[:12]}` (the rewrite map)", md)
+
+    def test_a_fixes_value_naming_a_rewritten_commit_resolves(self):
+        got = trace.resolve_fix(self.old[:10], self.repo.root)
+        self.assertEqual(got, {"ref": self.old[:10], "kind": "commit", "commit": self.new, "rewritten": True})
+        self.assertEqual(trace.fixes_text([got]), f"{self.old[:10]} (rebased as {self.new[:12]})")
+        v = json.loads(self.repo.ok("trace", "docs/tasks/invoicing/01-numbers.md", "--json"))
+        fix = next(c for c in v["commits"] if c["subject"] == "a fix")
+        self.assertEqual(fix["fixes"], [got], "the file trace shows the commit it names as rebased")
+        md = self.repo.ok("trace", "docs/tasks/invoicing/01-numbers.md")
+        self.assertIn(f"Fixes: {self.old[:10]} (rebased as {self.new[:12]})", md)
+
+    def test_a_base_that_still_exists_is_left_alone(self):
+        r = self.repo
+        rel = "docs/tasks/invoicing/01-numbers.md"
+        head = r.git("rev-parse", "HEAD").strip()
+        frontmatter.update_fields(r.root / rel, base=head)
+        t = json.loads(r.ok("trace", "invoicing/01", "--json"))["tasks"][0]
+        self.assertEqual(t["base"], head)
+        self.assertNotIn("baseWas", t)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 ---
 title: Node worktrees and delivery - rebase, squash, pull requests and merge queues, detect then ask (harness-independence phase 5)
-status: accepted             # proposal | accepted | building | built | dropped
+status: building             # proposal | accepted | building | built | dropped
 date: 2027-01-01
 accepted-by: [Wille Faler]   # who accepted it (names or roles); set by `discipline proposals accept`
 accepted: 2027-01-01         # the date it was accepted

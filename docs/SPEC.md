@@ -1306,7 +1306,10 @@ sandbox). In one view, each part described below:
     second-verifier, `fix` fixer, `delta` delta-reviewer); the bounds are `repairs: 1` (repair,
     batch-repair) and `maxDelta: 2` (delta); the build `plan` has `maxTasks`, `batch {tasks, lines?}` and
     `proposals: accepted` (as `slice` has), the review `plan` `maxUnits: 8`; the reviewers, skeptics and
-    second verifiers run 8 at once, as the review loop runs one per unit.
+    second verifiers run 8 at once, as the review loop runs one per unit;
+  - the build `deliver` stage may have the keys of the `delivery:` settings ("Run worktrees, claims and
+    delivery"), with the same values; the default has none of them, so without a `delivery:` block the
+    pipeline, and its hash, are phase 2's.
 - **The hash** of a pipeline is the SHA-256 of its canonical JSON (keys sorted, no spaces), for the run's
   evidence line.
 - **The fixed rules,** checked by `discipline check` and when a run starts, each broken one refused in a
@@ -1316,7 +1319,7 @@ sandbox). In one view, each part described below:
   depends on (`commit` before `verify` or `review` among them; stages that don't depend on each other,
   such as `slice` and `pending`, may be reordered); a value of the wrong type (`concurrency` and the
   build `plan`'s numbers whole numbers of at least 1, the bounds of at least 0, `idle` a positive
-  number); a stage's `role` other than its kind's, or a role on a stage the CLI does; a writing role
+  number, the `deliver` stage's keys the `delivery:` settings' values); a stage's `role` other than its kind's, or a role on a stage the CLI does; a writing role
   (builder, repairer, batch-repairer, fixer, slicer, answers) marked read-only, or a read-only one given
   write; `proposals` other than `accepted`; and a role its runner can't do (task 04's resolution,
   "Roles to runners"). A key the pipeline doesn't read is a warning, and one starting with `_` a comment.
@@ -1324,13 +1327,14 @@ sandbox). In one view, each part described below:
   could build an unaccepted proposal.)
   `discipline check` also warns (never fails) for each value of a project copy that the default fills
   from the build settings (below) and that differs from those settings now, naming `discipline pipelines
-  diff --default <name>`: a run reads the copy, so a later change to `build.maxTasks`, `build.batch` or
-  `build.concurrency` doesn't reach it.
+  diff --default <name>`: a run reads the copy, so a later change to `build.maxTasks`, `build.batch`,
+  `build.concurrency` or a key of `delivery:` doesn't reach it.
 - **`discipline pipelines show [build|review]`** prints each pipeline in effect (both without a name),
   where it came from and its hash, then the file and any broken rule; exit 1 when a rule is broken.
 - **`discipline pipelines init`** writes the defaults into `.discipline/pipelines/`, comments kept,
   filled from the project settings: `build.maxTasks` and `build.batch` into the build `plan`,
-  `build.concurrency` into `build`, `verify` and `repair`; a malformed setting leaves the default. The
+  `build.concurrency` into `build`, `verify` and `repair`, each key `delivery:` gives into `deliver`; a
+  malformed setting leaves the default. The
   review pipeline's limits are the review loop's defaults, as the settings have none yet. A file that exists is kept, and init says
   so.
 - **`discipline pipelines diff --default [build|review]`** prints a unified diff of the project's copy
@@ -1404,13 +1408,109 @@ docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner
   - a merge that conflicts (the files named), or whose gate fails (its output's end), stops delivery for
     that run; the target is never touched and the run's branch keeps the work.
   Each outcome (`delivered`, `waiting`, `stopped`, with how, the commit and the reason) goes into the
-  run's `run.json` as `delivery`, for a retry. Nothing is pushed or forced. Rebase, squash and pull
-  requests are phase 5.
+  run's `run.json` as `delivery`, for a retry. Nothing is pushed or forced. Squash and rebase are below;
+  pull requests are phase 5.
+- **The `delivery:` settings** (phase 5, docs/proposals/node-worktrees-and-delivery.md §3.1, task 01): `delivery:
+  {target, unit, via, integrate, queue, autoMerge}` in the project settings, each key optional, absent meaning
+  phase 2's behaviour above: `target` the branch the primary worktree has checked out, `unit: run` (or
+  `proposal`), `via: merge` (or `pr`), `integrate: merge` (or `rebase`, `squash`), `queue: local` (or
+  `merge-queue`), `autoMerge: false` (or `true`); `target` a branch name, a string that isn't empty. The
+  schema refuses any other value, and a key it doesn't know, as a `discipline check` problem (section
+  `delivery`; the readers fall back on phase 2's value). `discipline check` also refuses, one line each, the
+  combinations that can't work: `queue: merge-queue` without `via: pr`, `integrate: squash` without `unit:
+  proposal` (squash lands a proposal's branch; assumed 2027-01-01, not confirmed;
+  docs/assumptions/node-worktrees-and-delivery.md#a17), and `via: pr` in a repository with no
+  git remote (`git remote` lists none; outside a repository too). It warns when `delivery.unit` and
+  `commits.granularity` disagree (`unit: proposal` with `granularity: task`, or `unit: run` with
+  `granularity: proposal`), naming both: `delivery.unit` decides. Nothing is checked without a `delivery:`
+  block, nor the granularity when it gives no `unit`. The build pipeline's `deliver` stage is filled from these settings
+  ("Pipeline files"). The deliveries other than phase 2's and the proposal branches below arrive with the
+  later tasks of that proposal.
+- **Proposal branches and their landing** (`unit: proposal`; node-worktrees-and-delivery §3.2, task 02,
+  `worktrees.start_on_proposal`, `land_proposal`; the build pipeline reads `unit` and `integrate` from its
+  `deliver` stage):
+  - a build run builds one proposal: with `unit: proposal` a run that doesn't name exactly one with
+    `--proposal` stops after its first plan, building nothing, saying so (assumed 2027-01-01, not confirmed;
+    docs/assumptions/node-worktrees-and-delivery.md#a6). Before that plan the run is put on
+    `discipline/proposal/<name>`, made from the target's head when it doesn't exist: the run's branch, while
+    it has nothing of its own, is moved to the proposal branch's tip (a fast-forward, or `git reset --keep`
+    when the target moved past the branch's start), so a later run builds on the proposal's earlier tasks
+    (assumed 2027-01-01, not confirmed; docs/assumptions/node-worktrees-and-delivery.md#a7). The branch is
+    written into the run's `run.json` (`proposalBranch`), and every delivery of the run (its batches, its
+    record, `discipline run deliver`) goes there by the delivery above, gated as there; nothing is pushed
+    after a batch, as the target didn't move;
+  - at the run's end, after its record, the proposal lands on the target once its last task is done: every
+    task file of the proposal on its branch is `built` with a commit carrying its `Task:` trailer between
+    the target and the branch's tip, or `dropped`, or `built` on the target already (assumed 2027-01-01, not
+    confirmed; docs/assumptions/node-worktrees-and-delivery.md#a8). Until then nothing changes, and the run
+    says which tasks it waits for;
+  - `integrate: squash`: first each task's committed tree (the tree of the newest commit with its `Task:`
+    trailer) is pinned as `refs/discipline/tasks/<proposal>/<NN>` (a ref to the tree itself); then, in a
+    temporary worktree at the target, `git merge --squash` of the branch, each task file's `built-tree` set
+    to its pinned tree (so `discipline trace` and the ledger still show each task's own diff), the full gate
+    on exactly that tree, and one commit titled with the proposal's title, listing its tasks, with every
+    task's `Task:` trailer, `Proposal: <name>`, each `Fixes:` and `Approved-by:` its tasks' commits carried,
+    and `Verified:` from the gate that ran. The target then moves as a delivery moves it (fast-forward in the
+    worktree that has it, or compare-and-swap of its ref), never forced: a target that moved meanwhile
+    leaves the delivery `waiting`; a conflict or a failing gate stops it (`stopped`), the run stopping with
+    "the landing of <name> stopped"; either way the target and the proposal branch are untouched.
+    `integrate: merge` lands the branch as a run's is delivered (fast-forward, or a gated merge);
+    `integrate: rebase` lands it as a run's is delivered by rebase (below), the branch's batches having gone
+    there by merge; `squashed` is then the branch's tip before the rebase, which holds the runs' work;
+  - once landed, the proposal branch is deleted locally (kept, with why, while a worktree has it checked
+    out or it moved), and on the target's remote (`branch.<target>.remote`, else `origin`) with `git push
+    --delete` only when `commits.push` is `agent` and the remote has it; the landing is pushed as a batch is
+    (`build push`, when agents push). The outcome goes into `run.json` as `delivery` (and the landed tip as
+    `squashed`), and the run's result as `landed`.
+- **Delivery by rebase** (`integrate: rebase`, offered, never a default; node-worktrees-and-delivery §3.3, §Q-a 4,
+  task 03, `worktrees.deliver(..., integrate)`; the build pipeline passes the `deliver` stage's `integrate` with
+  `unit: run`, and the mode goes into `run.json` as `integrate`, so `discipline run deliver` retries it):
+  - a target that hasn't moved is fast-forwarded, as by merge, with no gate; one that has: in a temporary
+    worktree at the run's commit, `git rebase <target>` (merge commits left out, and a commit whose change the
+    target has already dropped, as git does), then each rebased commit, oldest first, checked out and gated by
+    the full gate on exactly its tree (the gate cache skips a tree that passed before); only when every one
+    passes does the target move to the last, as a delivery moves it (fast-forward in the worktree that has it,
+    or compare-and-swap), never forced. There is no merge commit;
+  - a conflict (the files and the commit named), or a commit whose gate fails ("commit <n> of <m>", its output's
+    end), stops the delivery (`stopped`); a target that moved meanwhile makes it wait (`waiting`): either way the
+    target is untouched and the run's branch is as it was, as the rebase happened in the temporary worktree,
+    which is removed whatever happens;
+  - delivered, the run's branch follows to the rebased commits (`git reset --keep` in its worktree, which keeps
+    uncommitted changes; elsewhere its ref moved only from where it was), so its next batch builds on them; when
+    git refuses, `branchKept` says why (assumed 2027-01-01, not confirmed; docs/assumptions/node-worktrees-and-delivery.md#a10);
+  - the outcome carries `gates` (each commit, the commit it was, its subject, the seconds its gate took and its
+    `Verified:` value, `gate (cached)` when the cache had it), `gateSeconds` (their sum), `rewrites` and
+    `dropped`; the build run's log says "delivered to <target> (rebase), <n> commits gated in <s> s (<each>)",
+    and its result lists the gates with each delivery (and with the landing);
+  - **the rewrite map:** once the target moved, each old-to-new pair is appended to `<git common
+    dir>/discipline/rewrites.jsonl` (`{old, new, run, target, at}`, a line each) and to the run's `run.json`
+    (`rewrites`, every pair of its deliveries). The pairs are read with `git log`, not from a `post-rewrite`
+    hook (docs/decisions/2027-01-01-the-rewrite-map-pairs-a-rebase-s-commits-from-git-log.md): the commits
+    replayed and those made, paired in order by what a rebase keeps (author, author date, message); a dropped
+    commit pairs with none;
+  - **its readers:** a commit ID that is gone is looked up there (`worktrees.rewritten`: a full or abbreviated
+    ID of at least 4 hexadecimal digits naming one entry, followed through later rewrites to a commit the
+    repository has): a task's `base` (read as the commit the map leads to wherever a task is read, with
+    `discipline trace` showing both, "Base: `<new>`, rebased from `<old>`"), a `Fixes:` value (kind `commit`,
+    shown "(rebased as <new>)"), and so `discipline trace`. An ID that resolves is never looked up, and no git
+    command runs unless the map names it. Ledger trees, snapshot bases and pinned task trees are trees, which a
+    rebase doesn't rewrite. The rebased commits keep their messages, `Verified:` included: each was gated again
+    on its new tree. The gate time per commit is in the run's log and result, and `discipline run status` shows
+    it (`gates`, "Run status and the ETA" below).
+- **Checked** (git 2.39, 2027-01-01, against real repositories in the tests): `git rebase` in a detached worktree
+  leaves every branch where it was (with `-c rebase.updateRefs=false`); a conflict stops it with a non-zero exit,
+  the unmerged files listed and `REBASE_HEAD` naming the commit; the rebased commits keep their author, author
+  date and message; after `git reflog expire --expire=now --all` and `git gc --prune=now` the old commits are gone.
+- **Checked** (git 2.39, 2027-01-01, against real repositories in the tests): a ref may point at a tree
+  (`git update-ref` with a tree's ID; `git cat-file -t` reads it as a tree, and `git diff` between two such
+  refs gives a task's own diff); `git merge --squash` stages the branch's changes onto a target that moved
+  since the branch was made, and reports a conflict with a non-zero exit and the unmerged files.
 - **Checked** (git 2.x, 2026-12-31, against real repositories in the tests): `git merge --ff-only` in a
   worktree with uncommitted changes to other files fast-forwards and keeps them, untracked files
   included; with uncommitted changes to a file the fast-forward changes, it refuses and changes nothing.
 - **The end of a run:** its claims are released; its worktree and branch are removed when the branch is
-  in the target and the worktree holds nothing uncommitted, and kept otherwise, with the reason in `run.json` as `kept`.
+  in the target (with `unit: proposal`: in its proposal branch, or in the tip that landed) and the worktree
+  holds nothing uncommitted, and kept otherwise, with the reason in `run.json` as `kept`.
 - **The gate cache** is in git's common directory (§6.1), so a pass counts in every worktree.
 
 #### The executor (task dag-runner/07, `run.py`)
@@ -1547,8 +1647,9 @@ start (and a resume) prints the run id with its process, its output file, how to
 status <id>`) and how to stop it (`discipline run stop <id>`).
 - **Starting:** `run build [--proposal P ...] [--max N]` and `run review [--units U ...] [--lenses L ...] [--max-units N]`,
   both with `[--budget steps=N,minutes=M,usd=X] [--target BRANCH] [--stop-at PCT] [--stop-at-5h PCT]
-  [--foreground [--json]]`. The target defaults to the branch checked out where the command runs (a
-  detached HEAD is refused: name it with `--target`). Before anything is made, a start checks the target
+  [--foreground [--json]]`. The target defaults to the project settings' `delivery.target` (§6.9 "The
+  `delivery:` settings"), else the branch checked out where the command runs (a detached HEAD is refused:
+  name it with `--target`). Before anything is made, a start checks the target
   branch exists, the pipelines and the runners (§6.9 "Roles to runners", "Pipeline files"), the usage guard
   and a USD budget (below); a refusal is one line on standard error with exit 1, and no run is made.
 - **Scoped to proposals** (task dag-runner/13): `run build --proposal P ...` (a name, `P.md` or its path;
@@ -1621,7 +1722,8 @@ and, for a stall, the process table.
 - **`discipline run status`** lists every run of the repository that is running or stopped, and those that
   finished in the last day, newest first: its id, state, scope and target, progress (nodes done of those
   known), elapsed time, cost so far, the ETA while it runs, its stalls, a delivery that waits or stopped,
-  and why it stopped. A run is `finished` when its last event is `run-stopped` with `done`, `stopped` when
+  its last delivery by rebase that gated commits ("last gated delivery: delivered (rebase) to main: 3 commits
+  gated in 12 s"), and why it stopped. A run is `finished` when its last event is `run-stopped` with `done`, `stopped` when
   that event is resumable or when its process is gone without one (a crash: "resume it with `discipline
   run resume <run>`"), `running` while its process is alive (§6.9 "The run commands").
 - **`discipline run status RUN`**: its nodes as done, running, waiting (ready or not), failed, blocked
@@ -1629,7 +1731,10 @@ and, for a stall, the process table.
   or, running, when it started and its last activity (its start or last heartbeat); elapsed time; cost
   and tokens so far (the `finished` events'); the ETA; stalls; a waiting delivery's reason and "deliver
   with `discipline run deliver <run>`" (left out once the target has the run's branch, delivered by hand),
-  or a delivery that stopped with what it names; a stopped run's reason, what a person does next and a
+  or a delivery that stopped with what it names; each delivery by rebase that gated commits (a deliver node's,
+  a landing's, or run.json's `delivery` from a `run deliver` by hand, each listed once), with its state, target,
+  the seconds its gates took and, a line each, every commit gated (oldest first, a stopped one's failing commit
+  last) with its seconds, its `Verified:` value and its subject; a stopped run's reason, what a person does next and a
   kept worktree's reason.
 - **Stalls:** a running node past its idle limit since its last event, when the run's processes gained
   no CPU time over one second (two samples of the process table, taken only when a node is past its
@@ -1639,8 +1744,10 @@ and, for a stall, the process table.
   run's watch ends after the draw that shows it no longer running, the list's on Ctrl-C. **`--json`**
   prints one object (one per draw with `--watch`) with `shape: 1`: a run's `id, pipeline, scope, state,
   pid, target, branch, worktree, created, elapsed, progress {done, known}, counts, cost, tokens, eta,
-  nodes, stalls, delivery, stopped`; the list `{shape, runs}`, each run with `id, pipeline, scope, state,
-  target, created, elapsed, progress, cost, tokens, eta, stalls, delivery, stopped`. A change that drops or
+  nodes, stalls, delivery, gates, stopped` (`gates`: `[{node, state, how, target, commit, gateSeconds, gates:
+  [{commit, subject, seconds, verified}]}]`, empty when no delivery gated commits); the list `{shape, runs}`,
+  each run with `id, pipeline, scope, state, target, created, elapsed, progress, cost, tokens, eta, stalls,
+  delivery, gates, stopped`. A change that drops or
   renames a key raises `shape`.
 - **The ETA** (`eta.py`): a range from the median to the 90th percentile (nearest rank) of how long the
   rest of a running run takes. Agent nodes are estimated from the `kind: step` lines of the runs log (the

@@ -165,6 +165,7 @@ class Task:
     fixes: list[str] = field(default_factory=list)  # `fixes:` the commits or tasks it fixes (a `Fixes:` trailer)
     widened: list[str] = field(default_factory=list)  # the paths `build widen` added to `owns`: once per task
     error: str = ""
+    base_was: str = ""   # the `base` the file records, when it named a commit a rebase rewrote and it is gone
 
     @property
     def number(self) -> int:
@@ -192,13 +193,28 @@ def load(path: Path) -> Task:
     if meta is None:
         return Task(tid, path, error="no front matter")
     lst = lambda k: [v for v in frontmatter.as_list(meta.get(k)) if v and not v.startswith("<")]  # noqa: E731
+    base = _one(meta, "base")
+    moved = rewritten_base(base)
     return Task(tid, path, _one(meta, "title"), _one(meta, "proposal"), _one(meta, "status"), lst("owns"),
                 lst("depends-on"), _one(meta, "exclusive").lower() in ("yes", "true"), lst("spec"), lst("acceptance"),
-                _one(meta, "tracker"), _one(meta, "started"), _one(meta, "base"), _one(meta, "built"), lst("units"),
+                _one(meta, "tracker"), _one(meta, "started"), moved or base, _one(meta, "built"), lst("units"),
                 _one(meta, "blocked-by"), _one(meta, "from"), built_tree=_one(meta, "built-tree"),
                 alone=_one(meta, "alone").lower() in ("yes", "true"), batch=lst("batch"),
                 approved=_one(meta, "approved"), approved_by=_one(meta, "approved-by"),
-                approved_tree=_one(meta, "approved-tree"), fixes=lst("fixes"), widened=lst("widened"))
+                approved_tree=_one(meta, "approved-tree"), fixes=lst("fixes"), widened=lst("widened"),
+                base_was=base if moved else "")
+
+
+def rewritten_base(base: str) -> str:
+    """What a rebase made of a task's `base` when it names a commit that is gone (docs/SPEC.md §6.9, delivery by
+    rebase): its entry in the rewrite map (`worktrees.rewritten`); "" otherwise, the usual case (a base is a
+    snapshot tree, which no rebase rewrites). No git command runs unless the map names it."""
+    if not base:
+        return ""
+    name = base.strip().lower()
+    if not any(old.startswith(name) for old in worktrees.rewrite_map(review.ROOT)) or review.tree_exists(base):
+        return ""
+    return worktrees.rewritten(review.ROOT, base)
 
 
 def all_tasks(directory: Path | None = None) -> list[Task]:

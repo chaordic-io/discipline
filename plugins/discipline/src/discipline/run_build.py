@@ -10,7 +10,12 @@ tasks built earlier (`pending`); `build plan`; per task `build prepare` (the tas
 agent `builder`, `build integrate`, `tasks built --strict [--affected]`, one `repairer` (and one widening of
 its paths, `build widen`); when the batch closes, the review stage, then `build commit [--reviewed]` with
 the one batch repair (`build repair`, agent `batch-repairer`), the delivery of the commit to the target
-(`worktrees.deliver`), `build push` only when `commits.push` is `agent`; and the run's record.
+(`worktrees.deliver`), `build push` only when `commits.push` is `agent`; and the run's record. With
+`delivery.unit: proposal` (the `deliver` stage's `unit`), the run builds one proposal on its branch
+(`worktrees.start_on_proposal`, before the first plan), and at its end the proposal lands on the target once
+its last task is done (`worktrees.land_proposal`, by squash, merge or rebase), then is pushed when agents push.
+With `delivery.integrate: rebase` (and `unit: run`) each delivery rebases the run's commits onto a target that
+moved, gating each (`worktrees.deliver`); the time those gates took is in the run's log and result.
 
 The review stage is the review pipeline (`run_review.Review`, `pipelines/review.yaml`) over the units the
 batch changed: a `review` node the review's steps grow from, as the build loop runs the review loop. A review
@@ -29,7 +34,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import pipelines, run_review, runners, runs, worktrees
+from . import config, pipelines, run_review, runners, runs, worktrees
 from .graph import WHOLE_TREE
 from .run import (PROMPT_HASH, PROMPTS, RUNS_LOG, UNSAFE, Context, Executor, Step, Stopped, agent_steps, clean_env,
                   execute_pipeline, load_pipeline, resume_pipeline, run_lines, stages_of, start_pipeline)
@@ -240,6 +245,20 @@ class Build:
     def agents_push(self) -> bool:
         return (self.settings.get("commits") or {}).get("push") == "agent" and "push" in self.stages
 
+    @property
+    def integrate(self) -> str:
+        """How the run's own deliveries integrate: `rebase` when the `deliver` stage says so and the run delivers to
+        its target (with `unit: proposal` its batches go to the proposal's branch by merge), else `merge`."""
+        d = self.delivery
+        return "rebase" if d["integrate"] == "rebase" and d["unit"] != "proposal" else "merge"
+
+    @property
+    def delivery(self) -> dict:
+        """The delivery the pipeline's `deliver` stage names (filled from the `delivery:` settings), each key
+        absent meaning phase 2's: `unit: run`, `integrate: merge`."""
+        stage = self.stages.get("deliver") or {}
+        return {k: stage.get(k, config.DELIVERY_DEFAULTS[k]) for k in ("unit", "integrate")}
+
     # ---- the program ----------------------------------------------------------------------------------
 
     def __call__(self, ctx: Context):
@@ -270,14 +289,37 @@ class Build:
         self.held_this_round: list[dict] = []
         self.build_node: dict[str, str] = {}
         self.reviews: list[dict] = []
+        self.proposal = ""
+        self.refused = ""
         try:
-            yield from self.rounds()
+            if self.delivery["unit"] == "proposal":
+                yield from self.start_proposal()
+            if not self.stopped:
+                yield from self.rounds()
         except Stopped as e:
             self.stopped = self.stopped or f"{e}: the run stops; what it built and verified stays on its branch"
             self.results["budget"] = str(e)
         yield from self.end()
         return {"stopped": self.stopped, **self.results, "logs": self.logs,
                 "run": {"started": ctx.started_ms, "tasks": self.tasks_started, "repairs": self.repairs}}
+
+    def start_proposal(self):
+        """`delivery.unit: proposal` (docs/proposals/node-worktrees-and-delivery.md §3.2): a run builds one
+        proposal, on its branch `discipline/proposal/<name>` (made from the target when missing), and its
+        batches are delivered there; the proposal lands on the target at the run's end once its last task is
+        done (`land`)."""
+        names = [str(n) for n in self.opts.get("proposals") or []]
+        # A refusal stops the run after its first plan, which tells it whether agents commit its record.
+        if len(names) != 1:
+            self.refused = ("`delivery.unit` is proposal: a run builds one proposal, on the proposal's branch; start it "
+                            "with `--proposal <name>`" + (f" (it names {len(names)})" if names else ""))
+            return
+        got = yield self.call("proposal-branch", "proposal-branch", proposal=names[0])
+        if not isinstance(got, dict) or not got.get("branch"):
+            self.refused = f"could not put the run on the branch of {names[0]}: {_out(got or {})[-300:]}"
+            return
+        self.proposal = names[0]
+        self.log(f"building {names[0]} on {got['branch']}" + (" (made from the target)" if got.get("made") else ""))
 
     def rounds(self):
         r = self.results
@@ -306,6 +348,9 @@ class Build:
                 return
             r["rounds"] = rnd
             self.settings = plan.get("settings") or {}
+            if self.refused:
+                self.stopped = self.refused
+                return
             self.limits = (plan.get("batch") or {}).get("limits") or {"tasks": 1, "lines": None}
             limit = self.opts.get("maxTasks") or (self.settings.get("build") or {}).get("maxTasks") or 8
             if not (plan.get("quota") or {}).get("ok", True):
@@ -768,7 +813,10 @@ class Build:
             if why:
                 self.stopped = self.stopped or why
                 return
-            if self.agents_push:
+            if self.agents_push and self.proposal:
+                self.log(f"not pushed: {_names(batch)} went to the branch of {self.proposal}, which lands on the target "
+                         "when its last task is done")
+            elif self.agents_push:
                 if r["delivered"] and r["delivered"][-1]["state"] == "delivered":
                     p = yield self.cmd(f"push:{rnd}", ["build", "push"], cwd="@target")
                     if p.get("ok"):
@@ -788,12 +836,11 @@ class Build:
     def deliver(self, what: str):
         """The run branch's commits delivered to the target (`worktrees.deliver`): "" when delivered or waiting
         (the run goes on on its branch), else why the run stops."""
-        d = yield self.call(f"deliver:{what}", "deliver", kind="deliver")
+        d = yield self.call(f"deliver:{what}", "deliver", kind="deliver", integrate=self.integrate)
         d = d if isinstance(d, dict) else {"state": "stopped", "reason": "the delivery step failed"}
-        self.results["delivered"].append({"after": what, "state": d.get("state"), "how": d.get("how", ""),
-                                          "commit": d.get("commit", ""), "reason": d.get("reason", "")})
+        self.results["delivered"].append(delivered_row(what, d))
         if d.get("state") == "delivered":
-            self.log(f"delivered to {d.get('target')} ({d.get('how')})")
+            self.log(f"delivered to {d.get('target')} ({d.get('how')}){gates_text(d)}")
             return ""
         if d.get("state") == "waiting":
             self.log(f"the delivery waits: {d.get('reason')}")
@@ -830,10 +877,52 @@ class Build:
         if self.agents_commit:
             got = yield self.call("record-commit", "record-commit", final=True)
             if isinstance(got, dict) and got.get("committed"):
-                d = yield self.call("deliver:record", "deliver", kind="deliver", final=True)
+                d = yield self.call("deliver:record", "deliver", kind="deliver", final=True, integrate=self.integrate)
                 if isinstance(d, dict):
-                    r["delivered"].append({"after": "record", "state": d.get("state"), "how": d.get("how", ""),
-                                           "commit": d.get("commit", ""), "reason": d.get("reason", "")})
+                    r["delivered"].append(delivered_row("record", d))
+            if self.proposal:
+                yield from self.land()
+
+    def land(self):
+        """The run's proposal landed on the target once its last task is done (`worktrees.land_proposal`): by
+        squash, one gated commit with every task's trailers, or by merge; then pushed when agents push."""
+        r = self.results
+        name = self.proposal
+        d = yield self.call(f"land:{name}", "land", kind="deliver", final=True, proposal=name,
+                            integrate=self.delivery["integrate"], remote=self.agents_push)
+        d = d if isinstance(d, dict) else {}
+        state = d.get("state") or "stopped"
+        if state == "pending":
+            self.log(f"{name} stays on its branch until its last task is done: {'; '.join(d.get('waiting') or [])}")
+            return
+        r["landed"] = {k: d.get(k) for k in ("state", "how", "commit", "target", "tasks", "pinned", "verified",
+                                              "branchDeleted", "reason", "gates", "gateSeconds") if k in d}
+        if state == "delivered":
+            self.log(f"{name} landed on {d.get('target')} ({d.get('how')}){gates_text(d)}")
+            if self.agents_push:
+                p = yield self.cmd(f"push:{name}", ["build", "push"], cwd="@target", final=True)
+                if p.get("ok"):
+                    r.setdefault("pushed", []).extend(d.get("tasks") or [])
+                else:
+                    r["failures"].append({"id": name, "why": f"landed, not pushed: {_out(p)[-400:]}"})
+                    self.stop_at_end(f"the push failed after {name} landed: the commit stays; a person decides "
+                                     "whether to push it, never with --force")
+            return
+        if state == "waiting":
+            self.log(f"the landing of {name} waits: {d.get('reason')}")
+            r["deliveryWaits"] = d.get("reason", "")
+            return
+        why = d.get("reason") or _out(d)[-400:] or "the landing step failed"
+        r["failures"].append({"id": name, "why": f"not landed: {why}"})
+        self.stop_at_end(f"the landing of {name} stopped: {why}")
+
+    def stop_at_end(self, why: str) -> None:
+        """A stop found at the run's end: it replaces "nothing left to build" (which it isn't, then), and follows
+        any other reason."""
+        if not self.stopped or self.results.get("nothingLeft"):
+            self.stopped = why
+        else:
+            self.stopped = f"{self.stopped}; {why}"
 
 
 # ---- the calls the program makes in this process --------------------------------------------------------
@@ -844,10 +933,48 @@ def call_review_units(x: Executor, node) -> tuple[str, dict]:
     return "done", {"units": list(node.inputs.get("units") or [])}
 
 
+def delivered_row(after: str, d: dict) -> dict:
+    """A delivery as the run's result lists it (`delivered`): with a rebase's per-commit gates and their time."""
+    row = {"after": after, "state": d.get("state"), "how": d.get("how", ""), "commit": d.get("commit", ""),
+           "reason": d.get("reason", "")}
+    if d.get("gates"):
+        row["gates"] = [{k: g.get(k) for k in ("commit", "subject", "seconds", "verified")} for g in d["gates"]]
+        row["gateSeconds"] = d.get("gateSeconds")
+    return row
+
+
+def gates_text(d: dict) -> str:
+    """The per-commit gates of a delivery by rebase, for the run's log: ", 3 commits gated in 12.0 s (abc123
+    4.0 s, ...)"; "" when none ran (a fast-forward, a merge)."""
+    gates = [g for g in d.get("gates") or [] if isinstance(g, dict)]
+    if not gates:
+        return ""
+    each = ", ".join(f"{str(g.get('commit') or '')[:7]} {g.get('seconds')} s"
+                     + (" cached" if "cached" in str(g.get("verified") or "") else "") for g in gates)
+    return f", {len(gates)} commit{'s' if len(gates) != 1 else ''} gated in {d.get('gateSeconds')} s ({each})"
+
+
 def call_deliver(x: Executor, node) -> tuple[str, dict]:
     info = x.run.info()
-    result = worktrees.deliver(x.worktree, x.run.id, str(info.get("target") or ""))
+    result = worktrees.deliver(x.worktree, x.run.id, str(info.get("target") or ""),
+                               integrate=str(node.inputs.get("integrate") or "merge"))
     return ("done" if result.get("state") in ("delivered", "waiting") else "failed"), result
+
+
+def call_proposal_branch(x: Executor, node) -> tuple[str, dict]:
+    """The run put on its proposal's branch (`worktrees.start_on_proposal`)."""
+    info = x.run.info()
+    return "done", worktrees.start_on_proposal(x.worktree, x.run.id, str(node.inputs.get("proposal") or ""),
+                                               str(info.get("target") or ""))
+
+
+def call_land(x: Executor, node) -> tuple[str, dict]:
+    """The run's proposal landed on its target when done (`worktrees.land_proposal`)."""
+    info = x.run.info()
+    result = worktrees.land_proposal(x.worktree, x.run.id, str(node.inputs.get("proposal") or ""),
+                                     str(info.get("target") or ""), str(node.inputs.get("integrate") or "squash"),
+                                     remote=bool(node.inputs.get("remote")))
+    return ("done" if result.get("state") in ("delivered", "waiting", "pending") else "failed"), result
 
 
 def call_record(x: Executor, node) -> tuple[str, dict]:
@@ -898,7 +1025,7 @@ def call_record_commit(x: Executor, node) -> tuple[str, dict]:
 
 
 CALLS = {"review-units": call_review_units, "deliver": call_deliver, "record": call_record, "record-commit": call_record_commit,
-         **run_review.CALLS}
+         "proposal-branch": call_proposal_branch, "land": call_land, **run_review.CALLS}
 
 
 # ---- starting and resuming a run --------------------------------------------------------------------
@@ -935,6 +1062,9 @@ NEXT = (
     ("budget", "start another run, with a larger budget if the work needs one"),
     ("blocking", "answer the blocking question in docs/assumptions/, then start the run again"),
     ("delivery stopped", "resolve what the delivery names in the run's branch, then deliver it (`discipline run deliver`)"),
+    ("landing of", "resolve what it names on the proposal's branch (discipline/proposal/<name>), then start a run for "
+                   "the proposal again: its end lands it"),
+    ("`delivery.unit` is proposal", "start the run with `--proposal <name>`"),
     ("push failed", "decide whether to push the delivered commit by hand: never with --force"),
 )
 

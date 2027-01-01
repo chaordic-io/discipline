@@ -553,6 +553,175 @@ class RunBuildTest(unittest.TestCase):
         self.assertIn("discipline run deliver", out["next"])
         self.assertFalse(out["worktree"]["removed"])
 
+    # ---- delivery per proposal (docs/proposals/node-worktrees-and-delivery.md §3.2) ----------------------
+
+    SQUASH = {"unit": "proposal", "integrate": "squash"}
+    PB = "discipline/proposal/invoicing"
+
+    def test_a_proposal_of_two_tasks_lands_as_one_squash_commit_with_both_trailers(self):
+        r = self.repo(delivery=self.SQUASH)
+        before = r.git("rev-parse", "main").strip()
+        out = self.run_build(r, {"builder": [*builds("invoicing/01"), *builds("invoicing/02")]}, review=False,
+                             proposals=["invoicing"])
+        self.assertEqual((out["committed"], out["stopped"]), (["invoicing/01", "invoicing/02"], "nothing left to build"))
+        self.assertEqual([d["state"] for d in out["delivered"]], ["delivered"] * 3, "each batch and the record to the branch")
+        self.assertEqual((out["landed"]["state"], out["landed"]["how"]), ("delivered", "squash"), out["landed"])
+        # One commit on main, titled with the proposal's, carrying both tasks' trailers and the gate that ran.
+        self.assertEqual(r.log("-2"), ["Invoicing", "tasks and settings"])
+        self.assertEqual(r.git("rev-parse", "main^").strip(), before)
+        trailers = r.git("log", "-1", "--format=%(trailers:only,unfold)", "main").strip().splitlines()
+        # The gate ran on the squashed tree; its pass on the same code earlier (the batches') may be reused.
+        self.assertIn(trailers.pop(), ["Verified: gate", "Verified: gate (cached)"])
+        self.assertEqual(trailers, ["Task: invoicing/01", "Task: invoicing/02", "Proposal: invoicing"])
+        self.assertTrue((r.root / "src/billing/numbers.py").is_file())
+        self.assertTrue((r.root / "src/pages/numbers.py").is_file())
+        # Each task's committed tree pinned, and its built-tree pointing at it.
+        for tid in ("invoicing/01", "invoicing/02"):
+            tree = r.git("rev-parse", f"refs/discipline/tasks/{tid}").strip()
+            self.assertEqual(out["landed"]["pinned"][tid], tree)
+            rel = next(str(p.relative_to(r.root)) for p in (r.root / "docs/tasks").glob(f"{tid}-*.md"))
+            self.assertEqual(r.meta(rel)["built-tree"], tree)
+            self.assertEqual(r.meta(rel)["status"], "built")
+        # The proposal branch and the run's worktree and branch are gone.
+        self.assertEqual(r.git("branch", "--list", "discipline/*").strip(), "")
+        self.assertTrue(out["worktree"]["removed"], out["worktree"])
+        self.assertIn("invoicing landed on main (squash)", out["logs"])
+
+    def test_a_proposal_not_done_stays_on_its_branch_and_a_later_run_builds_on_it(self):
+        r = self.repo(delivery=self.SQUASH)
+        before = r.git("rev-parse", "main").strip()
+        first = self.run_build(r, {"builder": builds("invoicing/01")}, review=False, proposals=["invoicing"], maxTasks=1)
+        self.assertEqual(first["committed"], ["invoicing/01"])
+        self.assertNotIn("landed", first)
+        self.assertEqual(r.git("rev-parse", "main").strip(), before, "nothing of an unfinished proposal reaches main")
+        self.assertIn("Numbers", r.log(self.PB))
+        self.assertTrue(first["worktree"]["removed"], "its work is safe on the proposal's branch")
+        self.assertTrue(any("stays on its branch" in line and "invoicing/02 is ready" in line for line in first["logs"]),
+                        first["logs"])
+        # The next run starts on the proposal's branch: task 01 is built there, so only 02 is built, then it lands.
+        second = self.run_build(r, {"builder": builds("invoicing/02")}, review=False, proposals=["invoicing"])
+        self.assertEqual((second["built"], second["landed"]["state"]), (["invoicing/02"], "delivered"), second)
+        self.assertEqual(r.log("-2"), ["Invoicing", "tasks and settings"])
+        self.assertIn("Task: invoicing/01", r.git("log", "-1", "--format=%B", "main"))
+
+    def test_a_failing_gate_on_the_squash_stops_the_run_and_leaves_main(self):
+        r = self.repo(delivery=self.SQUASH)
+        before = r.git("rev-parse", "main").strip()
+        real = run_build.call_land
+
+        def failing_gate_then_land(x, node):
+            # The gate fails only on the squashed tree: the proposal branch's tip is given a failing gate.
+            project = x.worktree / ".claude/review/project.yaml"
+            text = project.read_text()
+            self.assertIn("gate: 'true'\n", text)
+            project.write_text(text.replace("gate: 'true'\n", "gate: echo squash fails; exit 1\n"))
+            subprocess.run(["git", "commit", "-q", "-am", "the gate fails from here"], cwd=x.worktree, check=True, env=clean_env())
+            worktrees.deliver(x.worktree, x.run.id, "main")
+            return real(x, node)
+        with mock.patch.dict(run_build.CALLS, {"land": failing_gate_then_land}):
+            out = self.run_build(r, {"builder": [*builds("invoicing/01"), *builds("invoicing/02")]}, review=False,
+                                 proposals=["invoicing"])
+        self.assertIn("the landing of invoicing stopped: the gate fails", out["stopped"])
+        self.assertIn("start a run for the proposal again", out["next"])
+        self.assertEqual(r.git("rev-parse", "main").strip(), before)
+        self.assertIn("the gate fails from here", r.log(self.PB))
+
+    def test_when_agents_push_only_the_landed_proposal_is_pushed(self):
+        r = self.repo(push="agent", delivery=self.SQUASH)
+        remote = Path(r.root.parent / (r.root.name + "-remote.git"))
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True, env=clean_env())
+        self.addCleanup(lambda: shutil.rmtree(remote, ignore_errors=True))
+        r.git("remote", "add", "origin", str(remote))
+        project = r.read_config("project")
+        project["commits"]["pushDefault"] = True
+        r.write_config("project", project)
+        r.commit("agents push to main")
+        r.git("push", "-q", "-u", "origin", "main")
+        out = self.run_build(r, {"builder": [*builds("invoicing/01"), *builds("invoicing/02")]}, review=False,
+                             proposals=["invoicing"])
+        self.assertEqual((out["landed"]["state"], out["pushed"]), ("delivered", ["invoicing/01", "invoicing/02"]), out)
+        self.assertTrue(any("went to the branch of invoicing" in line for line in out["logs"]), "no push per batch")
+        log = subprocess.run(["git", "log", "--format=%s", "main"], cwd=remote, capture_output=True, text=True,
+                             env=clean_env()).stdout.splitlines()
+        self.assertEqual(log[:2], ["Invoicing", "agents push to main"])
+        heads = subprocess.run(["git", "for-each-ref", "--format=%(refname)"], cwd=remote, capture_output=True,
+                               text=True, env=clean_env()).stdout.split()
+        self.assertEqual(heads, ["refs/heads/main"], "the proposal branch never reaches the remote")
+
+    def test_a_run_with_unit_proposal_builds_one_proposal_named(self):
+        r = self.repo(delivery=self.SQUASH)
+        out = self.run_build(r, {}, review=False)
+        self.assertIn("`delivery.unit` is proposal", out["stopped"])
+        self.assertEqual((out["built"], self.fake.calls), ([], []))
+        self.assertEqual(out["next"], "start the run with `--proposal <name>`")
+        self.assertEqual(r.git("branch", "--list", "discipline/*").strip(), "", "no proposal branch, and the run's is gone")
+        self.assertTrue(out["worktree"]["removed"], out["worktree"])
+
+    def test_without_a_delivery_block_the_run_delivers_as_in_phase_2(self):
+        """Regression for §Q-a 1: no `delivery:` block, no proposal branch and no landing step."""
+        r = self.repo()
+        out = self.run_build(r, {"builder": builds("invoicing/01")}, review=False, proposals=["invoicing"], maxTasks=1)
+        self.assertEqual(r.log("-1", "--skip=1"), ["Numbers"])
+        self.assertNotIn("landed", out)
+        nodes = self.started(r.root, out["runId"])
+        self.assertFalse([n for n in nodes if n.startswith(("land", "proposal-branch"))], nodes)
+        self.assertEqual(r.git("branch", "--list", "discipline/proposal/*").strip(), "")
+
+    # ---- delivery by rebase (docs/proposals/node-worktrees-and-delivery.md §3.3) ---------------------------
+
+    def moving_main(self, r, call: str):
+        """The real `call`, after main moves once (a file of its own, so nothing conflicts)."""
+        real, moved = run_build.CALLS[call], []
+
+        def moved_then(x, node):
+            if not moved:
+                r.write("src/theirs.py", "theirs = 1\n")
+                r.commit("theirs")
+                moved.append(True)
+            return real(x, node)
+        return mock.patch.dict(run_build.CALLS, {call: moved_then})
+
+    def test_a_rebase_delivery_gates_each_commit_and_reports_the_time(self):
+        r = self.repo(delivery={"integrate": "rebase"})
+        with self.moving_main(r, "deliver"):
+            out = self.run_build(r, {"builder": builds("invoicing/01")}, review=False, maxTasks=1)
+        first = out["delivered"][0]
+        self.assertEqual((first["state"], first["how"]), ("delivered", "rebase"), out["delivered"])
+        self.assertEqual([g["subject"] for g in first["gates"]], ["Numbers"])
+        self.assertIsInstance(first["gateSeconds"], float)
+        self.assertTrue(any(line.startswith("delivered to main (rebase), 1 commit gated in ") for line in out["logs"]),
+                        out["logs"])
+        self.assertEqual(r.log("-3")[1:], ["Numbers", "theirs"], "the run's commit rebased onto main, then its record")
+        self.assertEqual(r.git("rev-list", "--merges", "--count", "main").strip(), "0", "no merge commit")
+        self.assertEqual(runs.Run.open(r.root, out["runId"]).info()["integrate"], "rebase")
+        self.assertTrue(out["worktree"]["removed"], out["worktree"])
+
+    def test_a_proposal_lands_by_rebase(self):
+        """docs/assumptions/node-worktrees-and-delivery.md#a9 refused this until task 03 built it."""
+        r = self.repo(delivery={"unit": "proposal", "integrate": "rebase"})
+        before = r.git("rev-parse", "main").strip()
+        with self.moving_main(r, "land"):
+            out = self.run_build(r, {"builder": [*builds("invoicing/01"), *builds("invoicing/02")]}, review=False,
+                                 proposals=["invoicing"])
+        self.assertEqual((out["landed"]["state"], out["landed"]["how"]), ("delivered", "rebase"), out)
+        self.assertEqual([d["how"] for d in out["delivered"]][:2], ["fast-forward"] * 2, "batches go to the branch by merge")
+        self.assertEqual(len(out["landed"]["gates"]), 3, "two tasks and the record, each gated on main")
+        self.assertIn("theirs", r.log("-4"))
+        self.assertEqual(r.git("rev-list", "--count", f"{before}..main").strip(), "4")
+        self.assertTrue(any("invoicing landed on main (rebase), 3 commits gated in" in line for line in out["logs"]))
+        self.assertEqual(r.git("branch", "--list", "discipline/*").strip(), "")
+
+    def test_the_gate_times_in_the_log(self):
+        self.assertEqual(run_build.gates_text({"how": "merge"}), "")
+        d = {"gates": [{"commit": "a" * 40, "seconds": 4.0, "verified": "gate"},
+                       {"commit": "b" * 40, "seconds": 0.2, "verified": "gate (cached)"}], "gateSeconds": 4.2}
+        self.assertEqual(run_build.gates_text(d), ", 2 commits gated in 4.2 s (aaaaaaa 4.0 s, bbbbbbb 0.2 s cached)")
+        row = run_build.delivered_row("commit:1", {"state": "delivered", "how": "rebase", **d,
+                                                   "rewrites": [{"old": "c", "new": "d"}]})
+        self.assertEqual(row["gateSeconds"], 4.2)
+        self.assertNotIn("rewrites", row, "the map is in run.json and rewrites.jsonl, not in the result")
+        self.assertNotIn("gates", run_build.delivered_row("x", {"state": "delivered", "how": "merge"}))
+
     # ---- answers, limits, waiting, pending ------------------------------------------------------------
 
     def test_nothing_ready_reports_what_waits(self):

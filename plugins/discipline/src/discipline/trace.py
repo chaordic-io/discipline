@@ -24,7 +24,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-from . import assumptions, decisions, frontmatter, review, tasks
+from . import assumptions, decisions, frontmatter, review, tasks, worktrees
 
 
 class TraceError(ValueError):
@@ -141,12 +141,18 @@ def _commit_of(root: str, name: str) -> str:
 
 def resolve_fix(value: str, root: Path | None = None) -> dict:
     """One `Fixes:` value as {ref, kind, commit}: `commit` when it is a commit name resolving in the
-    repository (`commit` its full name), `task` when it is a task id (`<proposal>/<NN>`, whether or not
-    its file is there: a task may be dropped or renamed later), else `unresolved` (kept, never dropped)."""
+    repository (`commit` its full name), or naming a commit a rebase rewrote that is gone (`commit` what the
+    rewrite map leads to, `worktrees.rewritten`, and `rewritten` true), `task` when it is a task id
+    (`<proposal>/<NN>`, whether or not its file is there: a task may be dropped or renamed later), else
+    `unresolved` (kept, never dropped)."""
     if COMMIT_NAME.fullmatch(value):
-        sha = _commit_of(str(root or review.ROOT), value.lower())
+        where = str(root or review.ROOT)
+        sha = _commit_of(where, value.lower())
         if sha:
             return {"ref": value, "kind": "commit", "commit": sha}
+        sha = worktrees.rewritten(where, value)
+        if sha:
+            return {"ref": value, "kind": "commit", "commit": sha, "rewritten": True}
     if tasks.parse_id(value):
         return {"ref": tasks.norm_id(value), "kind": "task", "commit": ""}
     return {"ref": value, "kind": "unresolved", "commit": ""}
@@ -154,7 +160,8 @@ def resolve_fix(value: str, root: Path | None = None) -> dict:
 
 def fixes_text(resolved: list[dict]) -> str:
     """The values of a commit's `Fixes:` trailer as `discipline trace` shows them, unresolved ones flagged."""
-    return ", ".join(f["ref"] + (" (unresolved)" if f["kind"] == "unresolved" else "") for f in resolved)
+    return ", ".join(f["ref"] + (" (unresolved)" if f["kind"] == "unresolved" else
+                                 f" (rebased as {f['commit'][:12]})" if f.get("rewritten") else "") for f in resolved)
 
 
 def fix_of(t: tasks.Task, views: dict[str, list[dict]] | None = None) -> tuple[bool, list[str]]:
@@ -298,8 +305,10 @@ def review_of(t: tasks.Task) -> list[dict]:
 
 
 def task_view(t: tasks.Task, rows: list[dict]) -> dict:
+    """A task as a trace shows it. `base` is what it started from (a snapshot tree; a commit a rebase rewrote and
+    that is gone reads as the commit the rewrite map leads to, with `baseWas` the recorded one)."""
     return {"id": t.id, "title": t.title, "state": tasks.state(t, rows), "owns": t.owns, "units": t.units,
-            "built": t.built, "from": t.source,
+            "built": t.built, "from": t.source, "base": t.base, **({"baseWas": t.base_was} if t.base_was else {}),
             "commits": [commit_view(c) for c in commits() if t.id in c["tasks"]],
             "review": review_of(t)}
 
@@ -695,6 +704,8 @@ def _task_md(t: dict) -> list[str]:
     if t["from"]:
         out.append(f"- Builds the answer to {t['from']}")
     out.append(f"- Owns: {', '.join(t['owns']) or '(nothing)'}; units: {', '.join(t['units']) or '(none yet)'}")
+    if t.get("baseWas"):
+        out.append(f"- Base: `{t['base'][:12]}`, rebased from `{t['baseWas'][:12]}` (the rewrite map)")
     out.append("- Commits: " + ("; ".join(f"`{c['short']}` {c['date']} {c['subject']} ({c['author']}; {_stamp(c)})"
                                           for c in t["commits"]) or "none with its `Task:` trailer"))
     if t["review"]:

@@ -1,13 +1,19 @@
 ---
 title: 'delivery: settings: schema, defaults as phase 2, refused combinations, the build pipeline filled from them, the drift warning'
 proposal: docs/proposals/node-worktrees-and-delivery.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/config.py, plugins/discipline/src/discipline/pipelines.py, plugins/discipline/src/discipline/pipelines/build.yaml, plugins/discipline/tests/test_config.py, plugins/discipline/tests/test_pipelines.py, plugins/discipline/skills/bootstrap/templates/claude/review/project.yaml] # the paths this task changes; nobody else edits them meanwhile
-depends-on: [] # task ids (<proposal>/<NN>) that must be done first
+depends-on: []               # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [§6.9]                 # the docs/SPEC.md section(s)
 acceptance: []               # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2027-01-01T22:20:28.857Z'
+base: 1509c68a0e57ec5cbcb9da9f67813aa1e4a0af6f
+built: '2027-01-01T22:27:52.778Z'
+built-tree: 8f16b78cb29ab6b866d8c380b9e82094cbc9025d
+units: [method, records]
+blocked-by:
 ---
 
 ## Brief

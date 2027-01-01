@@ -224,6 +224,55 @@ class StatusTest(unittest.TestCase):
                           "result": {"state": "delivered", "how": "fast-forward"}}])
         self.assertIsNone(runstatus.view(run, NOW, alive=True, **NO_CPU)["delivery"])
 
+    def test_the_gates_of_a_delivery_by_rebase(self):
+        """docs/SPEC.md §6.9, `integrate: rebase`: each rebased commit's gate time in `run status`, from the deliver
+        nodes' results (a landing's too), one that stopped with its failing commit last, and run.json's `delivery`
+        for a `run deliver` by hand; one already listed isn't listed twice, and a delivery without gates is left out."""
+        gates = [{"commit": "a" * 40, "was": "1" * 40, "subject": "first", "seconds": 4.0, "verified": "gate"},
+                 {"commit": "b" * 40, "was": "2" * 40, "subject": "second", "seconds": 0.5, "verified": "gate (cached)"}]
+        delivered = {"state": "delivered", "how": "rebase", "commit": "b" * 40, "target": "main", "gates": gates,
+                     "gateSeconds": 4.5, "rewrites": []}
+        stopped = {"state": "stopped", "how": "rebase", "commit": "", "target": "main", "reason": "the gate fails",
+                   "gates": [{**gates[0], "commit": "c" * 40, "seconds": 7.5, "verified": "failed"}]}
+        events = []
+        for i, (name, result) in enumerate([("deliver:commit:1", {"state": "delivered", "how": "fast-forward"}),
+                                            ("deliver:commit:2", delivered), ("deliver:commit:3", stopped)]):
+            events += [{"event": "added", "at": NOW - 50 + i, "nodes": [node(name, "deliver")], "edges": []},
+                       {"event": "started", "at": NOW - 50 + i, "node": name, "snapshot": ""},
+                       {"event": "finished", "at": NOW - 49 + i, "node": name,
+                        "state": "done" if result["state"] == "delivered" else "failed", "result": result}]
+        run = self.make(events, delivery={**stopped, "at": "2027-01-01T00:00:00Z"})
+        v = runstatus.view(run, NOW, alive=False, **NO_CPU)
+        self.assertEqual([(g["node"], g["state"], g["gateSeconds"]) for g in v["gates"]],
+                         [("deliver:commit:2", "delivered", 4.5), ("deliver:commit:3", "stopped", 7.5)])
+        self.assertEqual(v["gates"][0]["gates"][1], {"commit": "b" * 40, "subject": "second", "seconds": 0.5,
+                                                     "verified": "gate (cached)"})
+        text = runstatus.run_text(v, NOW)
+        self.assertIn("gated delivery deliver:commit:2: delivered (rebase) to main: 2 commits gated in 4.5 s", text)
+        self.assertIn("  aaaaaaaaaaaa  4 s  gate  first", text)
+        self.assertIn("  bbbbbbbbbbbb  0.5 s  gate (cached)  second", text)
+        self.assertIn("gated delivery deliver:commit:3: stopped (rebase) to main: 1 commit gated in 7.5 s", text)
+        self.assertIn("    last gated delivery: stopped (rebase) to main: 1 commit gated in 7.5 s", runstatus.list_text([v]))
+        self.assertEqual(runstatus.summary(v)["gates"], v["gates"])
+        # a delivery by hand later: only run.json has it; its sum read from the gates when missing
+        run.update(delivery={**delivered, "commit": "d" * 40, "gateSeconds": None, "at": "2027-01-01T00:00:00Z"})
+        v = runstatus.view(run, NOW, alive=False, **NO_CPU)
+        self.assertEqual([(g["node"], g["commit"][:1], g["gateSeconds"]) for g in v["gates"]],
+                         [("deliver:commit:2", "b", 4.5), ("deliver:commit:3", "", 7.5), ("", "d", 4.5)])
+        self.assertIn("gated delivery: delivered (rebase) to main: 2 commits gated in 4.5 s", runstatus.run_text(v, NOW))
+        # torn or odd records: nothing raised, only gates that are objects listed
+        bad = self.make([{"event": "added", "at": NOW - 9, "nodes": [node("deliver:commit:1", "deliver")], "edges": []},
+                         {"event": "finished", "at": NOW - 8, "node": "deliver:commit:1", "state": "done",
+                          "result": {"state": "delivered", "gates": [None, 5], "gateSeconds": "x"}}],
+                        delivery={"gates": [{"seconds": "slow"}]})
+        v = runstatus.view(bad, NOW, alive=False, **NO_CPU)
+        self.assertEqual(len(v["gates"]), 1)
+        self.assertEqual(v["gates"][0]["gateSeconds"], 0.0)
+        self.assertIn("  ? s", runstatus.run_text(v, NOW))
+        plain = runstatus.view(self.make(self.building()), NOW, alive=True, **NO_CPU)
+        self.assertEqual(plain["gates"], [])
+        self.assertNotIn("gated", runstatus.run_text(plain, NOW) + runstatus.list_text([plain]))
+
     def test_a_stall(self):
         events = self.building()
         events[3]["nodes"][0]["idle"] = 60  # the builder's idle limit: a minute; its last event was 30 s ago
@@ -329,7 +378,8 @@ class StatusTest(unittest.TestCase):
             every = json.loads(out.getvalue())
         self.assertEqual(sorted(one), sorted(["shape", "id", "pipeline", "scope", "state", "pid", "target", "branch", "worktree",
                                               "created", "elapsed", "progress", "counts", "cost", "tokens", "eta", "nodes",
-                                              "stalls", "delivery", "stopped"]))
+                                              "stalls", "delivery", "gates", "stopped"]))
+        # `gates` added by docs/SPEC.md §6.9 (a rebase's per-commit gate time); a new key keeps SHAPE
         self.assertEqual(one["shape"], runstatus.SHAPE)
         self.assertEqual(sorted(one["nodes"][0]), sorted(["id", "kind", "state", "role", "task", "started", "finished", "seconds",
                                                           "lastActivity", "idleFor", "idleLimit", "reason", "cost", "tokens"]))

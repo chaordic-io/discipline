@@ -8,6 +8,7 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
+| 2027-01-01 | [The rewrite map pairs a rebase's commits from git log](decisions/2027-01-01-the-rewrite-map-pairs-a-rebase-s-commits-from-git-log.md) | technical | agent | build |  |
 | 2027-01-01 | [The review benchmark reviews each case in a throwaway repository borrowing objects, set up by the arm's own CLI](decisions/2027-01-01-the-review-benchmark-reviews-each-case-in-a-throwaway-reposi.md) | technical | agent | review |  |
 | 2027-01-01 | [The review benchmark matches by file, line window and kind, and reports a percentile paired bootstrap](decisions/2027-01-01-the-review-benchmark-matches-by-file-line-window-and-kind-an.md) | technical | agent | review |  |
 | 2027-01-01 | [The parallel test runner runs each module as a one-module discover and counts in a separate process](decisions/2027-01-01-the-parallel-test-runner-runs-each-module-as-a-one-module-di.md) | technical | agent | gate |  |
@@ -19,12 +20,14 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 | 2027-01-01 | [The maintainer confirms the dag-runner assumptions as built](decisions/2027-01-01-the-maintainer-confirms-the-dag-runner-assumptions-as-built.md) | product | people (Wille Faler) | build, review |  |
 | 2027-01-01 | [The maintainer confirms the dag-runner assumptions a95 to a100 as built](decisions/2027-01-01-the-maintainer-confirms-the-dag-runner-assumptions-a95-to-a1.md) | product | people (Wille Faler) | build |  |
 | 2027-01-01 | [The maintainer confirms the configs-in-yaml assumptions as built](decisions/2027-01-01-the-maintainer-confirms-the-configs-in-yaml-assumptions-as-b.md) | product | people (Wille Faler) | method |  |
+| 2027-01-01 | [The delivery settings are checked in config, and fill only the keys a project gives into the deliver stage](decisions/2027-01-01-the-delivery-settings-are-checked-in-config-and-fill-only-th.md) | technical | agent | build |  |
 | 2027-01-01 | [The delivery lock's wait is a build setting, 30 minutes by default](decisions/2027-01-01-the-delivery-lock-s-wait-is-a-build-setting-30-minutes-by-de.md) | product | people (Wille Faler) | build |  |
 | 2027-01-01 | [The benchmark's pre-registration: a TOML subset read and written in bench/prereg.py, hashed as canonical JSON](decisions/2027-01-01-the-benchmark-s-pre-registration-a-toml-subset-read-and-writ.md) | technical | agent | bench |  |
 | 2027-01-01 | [The affected gate runs its chosen tests through run_tests.py in one run, and run_tests.py counts as the gate's definition](decisions/2027-01-01-the-affected-gate-runs-its-chosen-tests-through-run-tests-py.md) | technical | agent | gate |  |
 | 2027-01-01 | [Phases 5-8 are built before phase 4, which waits for the pilot and the Copilot and Pi logins](decisions/2027-01-01-phases-5-8-are-built-before-phase-4-which-waits-for-the-pilo.md) | product | people (Wille Faler) | build, method |  |
 | 2027-01-01 | [Phase 4 is Copilot and Pi; Codex and Antigravity move to phase 9; 0.9.0 after phase 8](decisions/2027-01-01-phase-4-is-copilot-and-pi-codex-and-antigravity-move-to-phas.md) | product | people (Wille Faler) | method, build |  |
 | 2027-01-01 | [bench/ reads the review records through the plugin's library from the checkout](decisions/2027-01-01-bench-reads-the-review-records-through-the-plugin-s-library-.md) | technical | agent | review |  |
+| 2027-01-01 | [A proposal branch lands at the run's end from commits and task files; runs start on it](decisions/2027-01-01-a-proposal-branch-lands-at-the-run-s-end-from-commits-and-ta.md) | technical | agent | build |  |
 | 2027-01-01 | [A foreground run exits 3 when it stopped with work left](decisions/2027-01-01-a-foreground-run-exits-3-when-it-stopped-with-work-left.md) | product | people (Wille Faler) | build |  |
 | 2027-01-01 | [A foreground build whose remaining tasks all wait exits 3](decisions/2027-01-01-a-foreground-build-whose-remaining-tasks-all-wait-exits-3.md) | product | people (Wille Faler) | build |  |
 | 2027-01-01 | [A build run's result says nothingLeft when its plan had nothing more to build](decisions/2027-01-01-a-build-run-s-result-says-nothingleft-when-its-plan-had-noth.md) | technical | agent | build |  |

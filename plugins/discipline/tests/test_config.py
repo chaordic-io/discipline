@@ -984,6 +984,159 @@ class GitFolder(Folder):
                               env=clean_env(), cwd=self.root)
 
 
+class DeliveryTest(unittest.TestCase):
+    """The project settings' `delivery:` (docs/SPEC.md §6.9; docs/proposals/node-worktrees-and-delivery.md §3.1,
+    task 01): every key optional, absent meaning phase 2's behaviour; unknown values refused by the schema;
+    the combinations that can't work refused by `discipline check`, one line each, against real git
+    repositories (E5); `delivery.unit` against `commits.granularity` a warning naming both."""
+
+    def setUp(self):
+        self.f = GitFolder()
+
+    def tearDown(self):
+        self.f.close()
+
+    def issues(self, text: str) -> list:
+        value, lines = yamlconf.loads_with_lines(text, PROJECT_YAML)
+        return config.issues("project", value, PROJECT_YAML, lines, text)
+
+    def report(self, text: str) -> list:
+        self.f.write(PROJECT_YAML, text)
+        out = config.report(self.f.root)
+        self.assertEqual(out.errors, [])
+        return out.issues
+
+    def test_absent_means_phase_2(self):
+        want = {"target": None, "unit": "run", "via": "merge", "integrate": "merge", "queue": "local", "autoMerge": False}
+        for settings in ({}, {"delivery": None}, {"delivery": {}}, {"delivery": "pr"}, None, []):
+            self.assertEqual(config.delivery_settings(settings), want, settings)
+        self.assertEqual(self.report("gate: make check\ncommits:\n  granularity: proposal\n"), [],
+                         "nothing changes for a project without the block, whatever its granularity")
+        self.assertEqual(self.report("delivery: {}\n"), [])
+
+    def test_each_key_and_value(self):
+        for key, values in (("unit", ("run", "proposal")), ("via", ("merge", "pr")),
+                            ("integrate", ("merge", "rebase", "squash")), ("queue", ("local", "merge-queue")),
+                            ("autoMerge", (True, False)), ("target", ("main", "release/2.x"))):
+            for v in values:
+                text = f"delivery:\n  {key}: {yamlconf.dumps(v).strip()}\n"
+                self.assertEqual(self.issues(text), [], text)
+                self.assertEqual(config.delivery_settings(yamlconf.loads(text))[key], v, text)
+                self.f.write(PROJECT_YAML, text)
+                self.assertEqual(config.load("project", self.f.root)["delivery"][key], v)
+
+    def test_unknown_values_are_refused_by_the_schema(self):
+        for key, bad, words in (("unit", "task", '"run" or "proposal", not "task": write run or proposal'),
+                                ("via", "email", '"merge" or "pr", not "email": write merge or pr'),
+                                ("integrate", "ff", '"merge" or "rebase" or "squash"'),
+                                ("queue", "github", '"local" or "merge-queue"'),
+                                ("autoMerge", "yes", "true or false"),
+                                ("target", "''", "a branch name (a string that isn't empty)"),
+                                ("target", "3", "a branch name (a string that isn't empty)")):
+            text = f"delivery:\n  {key}: {bad}\n"
+            [issue] = self.issues(text)
+            self.assertEqual((issue.level, issue.section, issue.line), (config.PROBLEM, "delivery", 2), text)
+            self.assertIn(f"`delivery.{key}` in {PROJECT_YAML}:2 must be {words}", issue.message)
+            # The readers fall back on phase 2's behaviour; `discipline check` fails.
+            self.assertEqual(config.delivery_settings(yamlconf.loads(text))[key],
+                             config.DELIVERY_DEFAULTS[key], text)
+        [issue] = self.issues("delivery:\n  vai: pr\n")
+        self.assertEqual(issue.level, config.PROBLEM, "a misspelt key would deliver by merge without a word")
+        self.assertIn("`delivery` in .claude/review/project.yaml:2 has unknown fields vai", issue.message)
+        [issue] = self.issues("delivery: pr\n")
+        self.assertIn("must be a mapping {target?, unit?, via?, integrate?, queue?, autoMerge?}", issue.message)
+
+    def test_a_merge_queue_without_a_pull_request_is_refused(self):
+        self.f.git("remote", "add", "origin", "https://example.invalid/x.git")
+        for text in ("delivery:\n  queue: merge-queue\n", "delivery:\n  queue: merge-queue\n  via: merge\n"):
+            [issue] = self.report(text)
+            self.assertEqual((issue.level, issue.section, issue.line), (config.PROBLEM, "delivery", 2))
+            self.assertEqual(issue.message, f"`delivery.queue` in {PROJECT_YAML}:2 is merge-queue but `delivery.via` is "
+                                            "merge: a merge queue takes pull requests, so it needs `via: pr`")
+        self.assertEqual(self.report("delivery:\n  via: pr\n  queue: merge-queue\n"), [])
+        # A `via` the schema refuses is its line only, not a second one about the queue.
+        [issue] = self.report("delivery:\n  via: pull\n  queue: merge-queue\n")
+        self.assertIn("`delivery.via`", issue.message)
+        self.assertIn("must be", issue.message)
+
+    def test_squash_without_a_proposal_branch_is_refused(self):
+        """Assumed 2027-01-01 (docs/assumptions/node-worktrees-and-delivery.md): squash lands a proposal's
+        branch, so with `unit: run` it is a problem rather than a silent merge."""
+        for text in ("delivery:\n  integrate: squash\n", "delivery:\n  integrate: squash\n  unit: run\n"):
+            [issue] = self.report(text)
+            self.assertEqual((issue.level, issue.section, issue.line), (config.PROBLEM, "delivery", 2))
+            self.assertEqual(issue.message, f"`delivery.integrate` in {PROJECT_YAML}:2 is squash but `delivery.unit` "
+                                            "is run: squash lands a proposal's branch, so it needs `unit: proposal` "
+                                            "(or use `integrate: merge` or `rebase`)")
+        for ok in ("delivery:\n  unit: proposal\n  integrate: squash\n", "delivery:\n  integrate: rebase\n",
+                   "delivery:\n  integrate: merge\n"):
+            self.assertEqual(self.report(ok), [], ok)
+        # A `unit` the schema refuses is its line only, not a second one about squash.
+        [issue] = self.report("delivery:\n  unit: batch\n  integrate: squash\n")
+        self.assertIn("`delivery.unit`", issue.message)
+        self.assertIn("must be", issue.message)
+
+    def test_a_pull_request_with_no_remote_is_refused(self):
+        [issue] = self.report("delivery:\n  via: pr\n")
+        self.assertEqual((issue.level, issue.section, issue.line), (config.PROBLEM, "delivery", 2))
+        self.assertEqual(issue.message, f"`delivery.via` in {PROJECT_YAML}:2 is pr but the repository has no git remote: "
+                                        "a pull request needs one to push to (add it with `git remote add`, or use "
+                                        "`via: merge`)")
+        self.f.git("remote", "add", "upstream", "https://example.invalid/x.git")
+        self.assertEqual(self.report("delivery:\n  via: pr\n"), [])
+        # Both combinations broken: one line each.
+        self.f.git("remote", "remove", "upstream")
+        self.assertEqual(len(self.report("delivery:\n  via: pr\n  queue: merge-queue\n")), 1)
+        self.assertEqual(len(self.report("delivery:\n  queue: merge-queue\n  via: pr\n")), 1)
+        plain = Folder()  # not a repository at all: no remote either
+        try:
+            plain.write(PROJECT_YAML, "delivery:\n  via: pr\n")
+            self.assertEqual(len(config.report(plain.root).issues), 1)
+        finally:
+            plain.close()
+
+    def test_unit_and_granularity_that_disagree_are_a_warning_naming_both(self):
+        for unit, granularity in (("proposal", "task"), ("run", "proposal")):
+            text = f"commits:\n  granularity: {granularity}\ndelivery:\n  unit: {unit}\n"
+            [issue] = self.report(text)
+            self.assertEqual((issue.level, issue.section, issue.line), (config.WARNING, "delivery", 4))
+            self.assertIn(f"`delivery.unit` in {PROJECT_YAML}:4 is {unit} but `commits.granularity` is {granularity}",
+                          issue.message)
+            self.assertIn("`delivery.unit` decides", issue.message)
+        for unit, granularity in (("proposal", "proposal"), ("run", "task")):
+            self.assertEqual(self.report(f"commits:\n  granularity: {granularity}\ndelivery:\n  unit: {unit}\n"), [])
+        # No unit given, or no granularity: nothing to disagree.
+        self.assertEqual(self.report("commits:\n  granularity: proposal\ndelivery:\n  via: merge\n"), [])
+        self.assertEqual(self.report("delivery:\n  unit: proposal\n"), [])
+
+    def test_discipline_check_fails_and_warns(self):
+        self.f.write(PROJECT_YAML, "commits:\n  granularity: task\ndelivery:\n  unit: proposal\n  queue: merge-queue\n"
+                                   "  integrate: fast\n")
+        self.f.commit()
+        r = self.f.cli("check", "--json")
+        self.assertNotIn("Traceback", r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(r.returncode, 1)
+        delivery = [p for p in out["problems"] if p.startswith("delivery: ")]
+        self.assertEqual(len(delivery), 2, out["problems"])
+        self.assertIn("`delivery.integrate`", delivery[0] + delivery[1])
+        self.assertIn("is merge-queue but `delivery.via` is merge", delivery[0] + delivery[1])
+        self.assertTrue(any(w.startswith("delivery: `delivery.unit`") and "`commits.granularity` is task" in w
+                            for w in out["warnings"]), out["warnings"])
+
+    def test_the_template_block_is_commented_and_valid_uncommented(self):
+        text = (PLUGIN / "skills" / "bootstrap" / "templates" / "claude" / "review" / "project.yaml").read_text()
+        self.assertNotIn("delivery", yamlconf.loads(text), "nothing changes for a new project")
+        block = text[text.index("\n# delivery:\n") + 1:]
+        uncommented = "\n".join(line[2:] for line in block.splitlines() if line.startswith("# ") or line == "#")
+        value = yamlconf.loads(uncommented)
+        self.assertEqual(set(value["delivery"]), set(config.DELIVERY_DEFAULTS))
+        self.assertEqual([i.message for i in self.issues(uncommented)], [])
+        self.assertEqual({k: v for k, v in config.delivery_settings(value).items() if k != "target"},
+                         {k: v for k, v in config.DELIVERY_DEFAULTS.items() if k != "target"},
+                         "the example is phase 2's behaviour")
+
+
 class MigrateTest(unittest.TestCase):
     """`discipline config migrate` (docs/proposals/configs-in-yaml.md §3.5; docs/SPEC.md §5 "The config files
     and their loader"): each JSON-only config becomes YAML loading to the same value, `_comment` keys aside,

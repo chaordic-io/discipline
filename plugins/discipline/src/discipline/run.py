@@ -696,6 +696,13 @@ def parse_budget(text: str) -> dict:
     return out
 
 
+def settings_target(primary: Path) -> str:
+    """The project settings' `delivery.target` ("" when absent or malformed): a run's target when `--target`
+    isn't given (docs/SPEC.md §6.9 "The `delivery:` settings")."""
+    from . import config, pipelines  # noqa: PLC0415  (pipelines reads the settings through config; only a start needs it)
+    return config.delivery_settings(pipelines.settings(primary))["target"] or ""
+
+
 def current_branch(cwd: Path) -> str:
     """The branch checked out at `cwd` ("" when HEAD is detached)."""
     r = _git(cwd, "symbolic-ref", "--short", "-q", "HEAD", check=False)
@@ -1004,7 +1011,7 @@ def parser() -> argparse.ArgumentParser:
     def starting(sp):
         sp.add_argument("--budget", type=_budget, default={}, metavar="steps=N,minutes=M,usd=X",
                         help="stop gracefully once any is spent (usd only with runners that report cost)")
-        sp.add_argument("--target", default="", metavar="BRANCH", help="the branch it delivers to (default: the current one)")
+        sp.add_argument("--target", default="", metavar="BRANCH", help="the branch it delivers to (default: `delivery.target`, else the current one)")
         sp.add_argument("--stop-at", type=_positive(float), metavar="PCT", help="the usage guard: stop at this weekly usage (Claude Code only)")
         sp.add_argument("--stop-at-5h", type=_positive(float), metavar="PCT", help="the usage guard: stop at this 5-hour usage (Claude Code only)")
         sp.add_argument("--foreground", action="store_true", help="stay attached until the run ends (CI, tests): exit 0 when nothing is left to do, 3 when it stopped with work left")
@@ -1085,9 +1092,10 @@ def cmd_start(a, args: list[str], here: Path, primary: Path) -> int:
         return refuse("--json needs --foreground: a detached run's result is in its output")
     options = options_of(a)
     if not options["target"]:
-        options["target"] = current_branch(here)
+        options["target"] = settings_target(primary) or current_branch(here)
         if not options["target"]:
-            return refuse("HEAD is detached here: name the branch the run delivers to with --target")
+            return refuse("HEAD is detached here: name the branch the run delivers to with --target "
+                          "(or `delivery.target` in the project settings)")
     if not _git(primary, "rev-parse", "--verify", "--quiet", f"refs/heads/{options['target']}^{{commit}}", check=False).stdout.strip():
         return refuse(f"no branch {options['target']!r} to start the run from")
     try:

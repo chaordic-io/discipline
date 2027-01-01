@@ -69,11 +69,20 @@ _POS_NUM = (lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) an
 _BOOL = (lambda v: isinstance(v, bool), "true or false")
 _STR = (lambda v: isinstance(v, str), "a string")
 _MAP = (lambda v: isinstance(v, dict), "a mapping {tasks, lines?}")
+_BRANCH = (lambda v: isinstance(v, str) and bool(v.strip()), "a branch name (a string that isn't empty)")
+
+
+def _one_of(values: tuple) -> tuple:
+    return (lambda v: isinstance(v, str) and v in values, " or ".join(values))
+
+
 COMMON_KEYS = {"concurrency": _POS_INT, "idle": _POS_NUM}
+# The deliver stage's keys: the settings' `delivery:` (config.DELIVERY_VALUES), filled from them (`_fills`).
+DELIVER_KEYS = {"target": _BRANCH, **{k: _one_of(v) for k, v in config.DELIVERY_VALUES.items()}, "autoMerge": _BOOL}
 AGENT_KEYS = {"role": _STR, "readOnly": _BOOL}
 STAGE_KEYS: dict[str, dict[str, dict]] = {
     "build": {"slice": {"proposals": _STR}, "plan": {"proposals": _STR, "maxTasks": _POS_INT, "batch": _MAP},
-              "repair": {"repairs": _NAT_INT}, "batch-repair": {"repairs": _NAT_INT}},
+              "repair": {"repairs": _NAT_INT}, "batch-repair": {"repairs": _NAT_INT}, "deliver": DELIVER_KEYS},
     "review": {"plan": {"maxUnits": _POS_INT}, "delta": {"maxDelta": _NAT_INT}},
 }
 BATCH_KEYS = {"tasks": _POS_INT, "lines": _POS_INT}
@@ -360,20 +369,19 @@ _MISSING = object()
 
 def drift(name: str, value, settings_value: dict, source: str = "") -> list[str]:
     """A warning for each value the project's copy of `name` holds where the default is filled from the build
-    settings (`_fills`) and that differs from those settings now: `discipline run` reads the copy, so a later
+    or delivery settings (`_fills`) and that differs from those settings now: `discipline run` reads the copy, so a later
     change to the settings doesn't reach it (a warning, not a failure)."""
     if not isinstance(value, dict):
         return []
     stage_list = value.get("stages") if isinstance(value.get("stages"), list) else []
     out = []
-    for path, want in _fills(name, value, settings_value or {}):
+    for path, want, setting in _fills(name, value, settings_value or {}):
         have = _at(value, path)
         if have == want and type(have) is type(want):
             continue
         stage = stage_list[path[1]] if isinstance(path[1], int) and path[1] < len(stage_list) else {}
         kind = stage.get("kind") if isinstance(stage, dict) else "?"
         key = ".".join(map(str, path[2:]))
-        setting = f"build.{key}"
         shown = "missing" if have is _MISSING else _shown(have)
         out.append(f"{source or (FOLDER / f'{name}.yaml').as_posix()}: the {kind} stage's {key} is {shown} but the "
                    f"settings' {setting} is {_shown(want)}: `discipline run` reads this copy, not the settings "
@@ -389,28 +397,34 @@ def _positive_int(value) -> bool:
     return _POS_INT[0](value)
 
 
-def _fills(name: str, value: dict, settings_value: dict) -> list[tuple[tuple, object]]:
-    """The (key path, value) edits that fill the default `value` of `name` from the project settings:
-    `build.maxTasks` and `build.batch` into the plan stage, `build.concurrency` into the stages per task
-    (build, verify, repair). A setting missing or not a positive whole number leaves the default (the
-    settings' schema reports it). The review pipeline has no settings yet: its limits are the loop's
-    defaults (8 units, 2 delta passes)."""
+def _fills(name: str, value: dict, settings_value: dict) -> list[tuple[tuple, object, str]]:
+    """The (key path, value, setting) edits that fill the default `value` of `name` from the project
+    settings: `build.maxTasks` and `build.batch` into the plan stage, `build.concurrency` into the stages per
+    task (build, verify, repair), and each key of `delivery:` the settings give into the deliver stage. A
+    setting missing or malformed leaves the default (the settings' schema reports it), so a project without
+    a `delivery:` block gets phase 2's deliver stage as it was. The review pipeline has no settings yet: its
+    limits are the loop's defaults (8 units, 2 delta passes)."""
     if name != "build":
         return []
     b = settings_value.get("build") if isinstance(settings_value.get("build"), dict) else {}
     index = {s.get("kind"): i for i, s in enumerate(value.get("stages") or []) if isinstance(s, dict)}
-    edits: list[tuple[tuple, object]] = []
+    edits: list[tuple[tuple, object, str]] = []
     if "plan" in index:
         if _positive_int(b.get("maxTasks")):
-            edits.append((("stages", index["plan"], "maxTasks"), b["maxTasks"]))
+            edits.append((("stages", index["plan"], "maxTasks"), b["maxTasks"], "build.maxTasks"))
         batch = b.get("batch") if isinstance(b.get("batch"), dict) else {}
         for key in ("tasks", "lines"):
             if _positive_int(batch.get(key)):
-                edits.append((("stages", index["plan"], "batch", key), batch[key]))
+                edits.append((("stages", index["plan"], "batch", key), batch[key], f"build.batch.{key}"))
     if _positive_int(b.get("concurrency")):
         for kind in ("build", "verify", "repair"):
             if kind in index:
-                edits.append((("stages", index[kind], "concurrency"), b["concurrency"]))
+                edits.append((("stages", index[kind], "concurrency"), b["concurrency"], "build.concurrency"))
+    d = settings_value.get("delivery") if isinstance(settings_value.get("delivery"), dict) else {}
+    if "deliver" in index:
+        for key, (ok, _words) in DELIVER_KEYS.items():
+            if key in d and ok(d[key]):
+                edits.append((("stages", index["deliver"], key), d[key], f"delivery.{key}"))
     return edits
 
 
@@ -418,7 +432,7 @@ def default_text(name: str, settings_value: dict | None = None) -> str:
     """The plugin's default for `name`, its comments kept, filled from the project settings (`_fills`)."""
     text = yamlconf.read_file(default_file(name))
     value = yamlconf.loads(text, _plugin_source(name))
-    for path, v in _fills(name, value, settings_value or {}):
+    for path, v, _setting in _fills(name, value, settings_value or {}):
         text = yamlconf.set(text, path, v, _plugin_source(name))
     return text
 

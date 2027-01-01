@@ -19,6 +19,16 @@
   exactly that tree and committed with a `Verified:` line, then a fast-forward. A target checked out in a
   worktree is fast-forwarded with `git merge --ff-only` there; when git refuses, the delivery waits. A
   conflict, or a failing gate, stops the delivery and never touches the target. Nothing is pushed or forced.
+- **Delivery by rebase** (`deliver(..., integrate="rebase")`; node-worktrees-and-delivery §3.3): when the target
+  moved, the run's commits rebased onto it in a temporary worktree, each gated oldest first (the gate cache
+  skips a tree that passed), and the target moved to the last only when all pass; a conflict or a failing
+  commit leaves the target and the run's branch as they were. The old-to-new map goes to
+  `<git common dir>/discipline/rewrites.jsonl` and the run's run.json; `rewritten` looks a gone commit up there.
+- **Proposal branches** (`delivery.unit: proposal`; docs/proposals/node-worktrees-and-delivery.md §3.2):
+  `start_on_proposal` puts a run on `discipline/proposal/<name>` (made from the target when missing), and its
+  deliveries go there; `land_proposal` lands the branch once the proposal's last task is done: by squash
+  (each task's committed tree pinned under `refs/discipline/tasks/<proposal>/<NN>`, one gated commit with
+  every task's trailers) or by merge, the target moved as a delivery moves it; then the branch is deleted.
 
 Standard library only; POSIX (claims are guarded by `fcntl.flock`, as the runner's process groups need
 POSIX already).
@@ -50,6 +60,8 @@ LOCKS = "locks"
 GATE_CACHE = "gate.jsonl"
 WORKTREES = Path(".discipline") / "worktrees"
 BRANCH = "discipline/run/"
+PROPOSAL_BRANCH = "discipline/proposal/"   # a proposal's branch, with `delivery.unit: proposal`
+TASK_REFS = "refs/discipline/tasks/"       # each task's committed tree, pinned before its proposal is squashed
 KINDS = ("task", "unit", "path")
 DELIVERY = "delivery"                      # the lock one delivery at a time holds
 RUN_ENV = "DISCIPLINE_RUN"                 # the run a CLI command works for, set by the runner
@@ -542,7 +554,8 @@ def uncommitted(path: Path | str) -> list[str]:
 
 def finish(cwd: Path | str, run: str, target: str, reason: str = "") -> dict:
     """The end of a run: its claims released; its worktree and branch removed when its branch is
-    delivered (in the target) and the worktree holds nothing uncommitted, else kept, with the reason
+    delivered (in the target; with `delivery.unit: proposal`, in its proposal branch, or in the proposal
+    branch's tip that landed: `_on_proposal`) and the worktree holds nothing uncommitted, else kept, with the reason
     (`reason`, or why it wasn't delivered), which goes into the run's run.json as `kept`. Returns
     {run, branch, path, removed, reason}."""
     _check_run(run)
@@ -551,7 +564,7 @@ def finish(cwd: Path | str, run: str, target: str, reason: str = "") -> dict:
     branch, path = branch_of(run), primary / WORKTREES / run
     tip, into = _rev(primary, f"refs/heads/{branch}"), _rev(primary, f"refs/heads/{target}")
     why = reason
-    if not why and tip and not (into and _is_ancestor(primary, tip, into)):
+    if not why and tip and not (into and _is_ancestor(primary, tip, into)) and not _on_proposal(primary, run, tip):
         why = f"not delivered: {branch} has commits {target} doesn't"
     if not why and path.exists():
         dirty = uncommitted(path)
@@ -567,6 +580,16 @@ def finish(cwd: Path | str, run: str, target: str, reason: str = "") -> dict:
         _git(primary, "update-ref", "-d", f"refs/heads/{branch}", tip, check=False)
     out["removed"] = True
     return out
+
+
+def _on_proposal(primary: Path, run: str, tip: str) -> bool:
+    """Whether a run's work (`tip`) is delivered to its proposal's branch (run.json `proposalBranch`), or was in
+    that branch's tip when it landed on the target (run.json `squashed`)."""
+    info = _run_info(primary, run)
+    pb = info.get("proposalBranch")
+    held = [_rev(primary, f"refs/heads/{pb}") if isinstance(pb, str) and pb.startswith(PROPOSAL_BRANCH) else "",
+            str(info.get("squashed") or "")]
+    return any(c and _is_ancestor(primary, tip, c) for c in held)
 
 
 # --- delivery ----------------------------------------------------------------------------------------
@@ -600,7 +623,7 @@ def delivery_wait(root: Path | str) -> float:
 
 
 def deliver(cwd: Path | str, run: str, target: str, lock_timeout: float | None = None,
-            process: dict | None = None, poll: float = 0.2) -> dict:
+            process: dict | None = None, poll: float = 0.2, integrate: str | None = None) -> dict:
     """Deliver run `run`'s branch to the branch `target`, under the delivery lock (one delivery at a time
     across runs). Returns {state, how, commit, target, reason, ...}, also written into the run's run.json
     as `delivery`, for a later retry (dag-runner task 09):
@@ -612,17 +635,34 @@ def deliver(cwd: Path | str, run: str, target: str, lock_timeout: float | None =
     - `stopped`: merging the target conflicts (`conflicts` names the files), or the gate fails on the
       merged tree (`tail`); the target is untouched.
     The lock is waited for up to `lock_timeout` seconds; None reads `build.deliveryWait` from the
-    primary worktree's project settings (delivery_wait). Never pushes, never forces."""
+    primary worktree's project settings (delivery_wait). A run put on its proposal's branch
+    (`start_on_proposal`) delivers there instead of its target, by merge.
+    `integrate: rebase` (`delivery.integrate`; docs/proposals/node-worktrees-and-delivery.md §3.3): when the
+    target moved, the run's commits are rebased onto it in a temporary worktree and each is gated, oldest
+    first, before the target moves to the last (`_rebase`); `how` is then `rebase`, with `gates` (each
+    commit's gate and its seconds), `gateSeconds` and `rewrites` (old to new, also in the rewrite map,
+    `rewrites.jsonl`, and the run's run.json). Anything else delivers by merge. None: the mode the run's
+    run.json names (`integrate`, noted by the last delivery given one, so `discipline run deliver` retries
+    the same way), else merge. Never pushes, never forces."""
     _check_run(run)
     primary = primary_worktree(cwd)
     branch = branch_of(run)
+    info = _run_info(primary, run)
+    if integrate is None:
+        integrate = str(info.get("integrate") or "merge")
+    else:
+        _note(primary, run, integrate=integrate)
+    pb = info.get("proposalBranch")
+    if isinstance(pb, str) and pb.startswith(PROPOSAL_BRANCH) and target == info.get("target"):
+        target = pb  # `delivery.unit: proposal`: the run's work goes to its proposal's branch (`start_on_proposal`)
+        integrate = "merge"  # its batches land there as phase 2's do; the proposal lands by `integrate` (`land_proposal`)
     if branch == target:
         raise WorktreeError("a run delivers to another branch than its own")
     if lock_timeout is None:
         lock_timeout = delivery_wait(primary)
     try:
         with lock(primary, DELIVERY, run, lock_timeout, poll=poll, process=process):
-            result = _deliver(primary, run, branch, target)
+            result = _deliver(primary, run, branch, target, rebase=integrate == "rebase")
     except LockBusy as e:
         result = {"state": "waiting", "how": "", "commit": "", "target": target,
                   "reason": f"another delivery (run {e.holder.get('run')}) held the lock past {lock_timeout:g} s"}
@@ -630,7 +670,7 @@ def deliver(cwd: Path | str, run: str, target: str, lock_timeout: float | None =
     return result
 
 
-def _deliver(primary: Path, run: str, branch: str, target: str) -> dict:
+def _deliver(primary: Path, run: str, branch: str, target: str, rebase: bool = False) -> dict:
     tip = _rev(primary, f"refs/heads/{branch}")
     old = _rev(primary, f"refs/heads/{target}")
     if not tip:
@@ -642,6 +682,8 @@ def _deliver(primary: Path, run: str, branch: str, target: str) -> dict:
     extra: dict = {}
     if _is_ancestor(primary, old, tip):
         new, how = tip, "fast-forward"
+    elif rebase:
+        return _rebase_deliver(primary, run, branch, tip, target, old)
     else:
         merged = _merge(primary, run, tip, target, old)
         if merged["state"] != "merged":
@@ -650,6 +692,21 @@ def _deliver(primary: Path, run: str, branch: str, target: str) -> dict:
         extra = {"verified": merged["verified"]}
         _advance(primary, branch, tip, new)
     return {**_fast_forward(primary, target, old, new), "how": how, **extra}
+
+
+def _gate(tmp: Path) -> tuple[dict, str | None]:
+    """The full gate (`discipline gate --json`) run in the temporary worktree `tmp`: (its answer, None) when it
+    passed, else (its answer, the end of its output)."""
+    g = _cli(tmp, "gate", "--json")
+    try:
+        gate = json.loads(g.stdout.strip().splitlines()[-1]) if g.stdout.strip() else {}
+    except ValueError:
+        gate = {}
+    if not isinstance(gate, dict):
+        gate = {}
+    if g.returncode != 0 or gate.get("passed") is not True:
+        return gate, str(gate.get("tail") or (g.stderr or g.stdout).strip())[-2000:]
+    return gate, None
 
 
 def _merge(primary: Path, run: str, tip: str, target: str, old: str) -> dict:
@@ -669,13 +726,8 @@ def _merge(primary: Path, run: str, tip: str, target: str, old: str) -> dict:
             return {"state": "stopped", "how": "merge", "commit": "", "target": target, "conflicts": conflicts,
                     "reason": f"merging {target} into the run's work: {what}; delivery stops for this run, its "
                               "branch keeps the work, and the target is untouched"}
-        g = _cli(tmp, "gate", "--json")
-        try:
-            gate = json.loads(g.stdout.strip().splitlines()[-1]) if g.stdout.strip() else {}
-        except ValueError:
-            gate = {}
-        if g.returncode != 0 or not isinstance(gate, dict) or gate.get("passed") is not True:
-            tail = str((gate.get("tail") if isinstance(gate, dict) else "") or (g.stderr or g.stdout).strip())[-2000:]
+        gate, tail = _gate(tmp)
+        if tail is not None:
             return {"state": "stopped", "how": "merge", "commit": "", "target": target, "tail": tail,
                     "reason": f"the gate fails on {target} merged into the run's work; delivery stops for this run, "
                               f"and the target is untouched:\n{tail}"}
@@ -721,3 +773,517 @@ def _fast_forward(primary: Path, target: str, old: str, new: str) -> dict:
             return {"state": "waiting", "commit": new, "target": target,
                     "reason": f"{target} moved during the delivery: the delivery waits, and the run's branch keeps the work"}
     return {"state": "delivered", "commit": new, "target": target, "reason": ""}
+
+
+# --- delivery by rebase, gated per commit, and the rewrite map (phase 5) -----------------------------------
+
+REWRITES = "rewrites.jsonl"                # <git common dir>/discipline/rewrites.jsonl: old commit -> new, per rebase
+HEX = re.compile(r"[0-9a-fA-F]{4,64}")     # a full or abbreviated commit ID
+
+
+def _rebase_deliver(primary: Path, run: str, branch: str, tip: str, target: str, old: str) -> dict:
+    """`integrate: rebase` when the target moved: `_rebase` makes and gates the rebased commits; only when every
+    one passed does the target move to the last (as `_fast_forward` moves it). Once it moved, the rewrite map
+    is written (`record_rewrites`) and the branch (`branch`, at `tip`) follows to the rebased commits
+    (`_follow`). A conflict or a failing gate stops the delivery; a target that moved meanwhile makes it wait:
+    either way the target and the branch are as they were."""
+    made = _rebase(primary, run, tip, target, old)
+    if made["state"] != "rebased":
+        return made
+    new = made["commit"]
+    keep = {k: made[k] for k in ("gates", "gateSeconds", "rewrites", "dropped")}
+    if new == old:  # every commit's change was in the target already: nothing to move it by
+        done = {"state": "delivered", "commit": old, "target": target, "reason": ""}
+    else:
+        done = _fast_forward(primary, target, old, new)
+    out = {**done, "how": "rebase", **keep}
+    if done["state"] == "delivered":
+        record_rewrites(primary, run, target, made["rewrites"])
+        kept = _follow(primary, branch, tip, new)
+        if kept:
+            out["branchKept"] = kept
+    return out
+
+
+def _rebase(primary: Path, run: str, tip: str, target: str, old: str) -> dict:
+    """In a temporary worktree at `tip`: `git rebase` onto the target (`old`), then each rebased commit, oldest
+    first, checked out and gated by the full gate on exactly its tree (the gate cache skips a tree that passed).
+    {state: rebased, commit, gates: [{commit, was, subject, seconds, verified}], gateSeconds, rewrites: [{old,
+    new}], dropped: [old]}, or {state: stopped, reason, conflicts | tail, gates so far}; the temporary worktree
+    is removed either way, so the run's branch is never touched."""
+    from .build import verified_value  # noqa: PLC0415 -- build imports modules that import this one
+    _ignore_worktrees(primary)
+    tmp = primary / WORKTREES / f"{run}.rebase-{secrets.token_hex(3)}"
+    _git(primary, "worktree", "add", "-q", "--detach", str(tmp), tip)
+    stop = {"state": "stopped", "how": "rebase", "commit": "", "target": target}
+    untouched = "delivery stops for this run, the target is untouched and the run's branch is as it was"
+    try:
+        # `rebase.updateRefs` would move other branches at the rebased commits; `-c` works on every git.
+        r = _git(tmp, "-c", "rebase.updateRefs=false", "-c", "rebase.autoStash=false", "rebase", "-q", old,
+                 check=False)
+        if r.returncode != 0:
+            conflicts = [f for f in _git(tmp, "diff", "--name-only", "--diff-filter=U", check=False).stdout.splitlines() if f]
+            at = _git(tmp, "log", "-1", "--format=%h %s", "REBASE_HEAD", check=False).stdout.strip()
+            _git(tmp, "rebase", "--abort", check=False)
+            what = (f"conflicts in {', '.join(conflicts[:10])}{' …' if len(conflicts) > 10 else ''}" if conflicts
+                    else (r.stderr or r.stdout).strip()[:400])
+            return {**stop, "conflicts": conflicts,
+                    "reason": f"rebasing the run's work onto {target}{f' (at {at})' if at else ''}: {what}; {untouched}"}
+        new = _rev(tmp, "HEAD")
+        rewrites, dropped = rewrite_pairs(tmp, old, tip, new)
+        listed = _git(tmp, "log", "--reverse", "--format=%H%x1f%s", f"{old}..{new}", check=False).stdout.splitlines()
+        was = {p["new"]: p["old"] for p in rewrites}
+        gates: list[dict] = []
+        for n, line in enumerate(listed, 1):
+            commit, _, subject = line.partition("\x1f")
+            _git(tmp, "checkout", "-q", "-f", "--detach", commit)
+            _git(tmp, "clean", "-q", "-f", "-d", check=False)
+            began = time.monotonic()
+            gate, tail = _gate(tmp)
+            row = {"commit": commit, "was": was.get(commit, ""), "subject": subject,
+                   "seconds": round(time.monotonic() - began, 1)}
+            if tail is not None:
+                gates.append({**row, "verified": "failed"})
+                return {**stop, "tail": tail, "gates": gates, "gateSeconds": _total(gates),
+                        "reason": f"the gate fails on {commit[:12]} ({subject}), commit {n} of {len(listed)} rebased onto "
+                                  f"{target}; {untouched}:\n{tail}"}
+            gates.append({**row, "verified": verified_value(gate=True, cached=bool(gate.get("reused")))})
+        return {"state": "rebased", "commit": new, "gates": gates, "gateSeconds": _total(gates),
+                "rewrites": rewrites, "dropped": dropped}
+    finally:
+        _remove_worktree(primary, tmp)
+
+
+def _total(gates: list[dict]) -> float:
+    return round(sum(float(g.get("seconds") or 0) for g in gates), 1)
+
+
+def rewrite_pairs(cwd: Path | str, onto: str, tip: str, new: str) -> tuple[list[dict], list[str]]:
+    """The old-to-new pairs of a rebase of `tip` onto `onto` that made `new`, read from `git log` (no hook
+    needed): the commits it replayed (`onto..tip`, merges left out, oldest first) and those it made
+    (`onto..new`), paired in order by what a rebase keeps (the author, their date and the message). A commit
+    the rebase dropped (its change in `onto` already) pairs with none: ([{old, new}], [dropped old])."""
+    fmt = "--format=%H%x1f%an%x1f%ae%x1f%ad%x1f%B%x1e"
+
+    def listed(spec: str) -> list[tuple[str, str]]:
+        out = _git(cwd, "log", "--reverse", "--no-merges", "--date=raw", fmt, spec, check=False).stdout
+        rows = []
+        for chunk in out.split("\x1e"):
+            sha, _, key = chunk.strip("\n").partition("\x1f")
+            if sha:
+                rows.append((sha, key.strip()))
+        return rows
+
+    olds, news = listed(f"{onto}..{tip}"), listed(f"{onto}..{new}")
+    pairs: list[dict] = []
+    dropped: list[str] = []
+    i = 0
+    for sha, key in news:
+        j = next((k for k in range(i, len(olds)) if olds[k][1] == key), None)
+        if j is None:
+            continue
+        dropped += [o for o, _ in olds[i:j]]
+        pairs.append({"old": olds[j][0], "new": sha})
+        i = j + 1
+    dropped += [o for o, _ in olds[i:]]
+    return pairs, dropped
+
+
+def _follow(primary: Path, branch: str, tip: str, new: str) -> str:
+    """Move `branch` from `tip` to `new` (its rebased commits, now in the target): in the worktree that has it
+    checked out by `git reset --keep` (which keeps uncommitted changes, and refuses when they would be lost),
+    else by moving the ref only if it is still at `tip`. "" when it moved, else why not (the branch keeps its
+    old commits, whose changes the target has)."""
+    where = checked_out_in(primary, branch)
+    if where is not None:
+        r = _git(where, "reset", "-q", "--keep", new, check=False)
+    else:
+        r = _git(primary, "update-ref", f"refs/heads/{branch}", new, tip, check=False)
+    if r.returncode == 0:
+        return ""
+    return f"{branch} stays at its commits before the rebase: {(r.stderr or r.stdout).strip()[:300] or 'it moved'}"
+
+
+def rewrites_file(cwd: Path | str) -> Path:
+    """The rewrite map: `<git common dir>/discipline/rewrites.jsonl`, one line per rewritten commit."""
+    return state_dir(cwd) / REWRITES
+
+
+def record_rewrites(cwd: Path | str, run: str, target: str, pairs: list[dict]) -> None:
+    """Append a rebase's old-to-new pairs to the rewrite map (`rewrites.jsonl`, each line {old, new, run,
+    target, at}), and to the run's run.json (`rewrites`: every pair of the run's deliveries)."""
+    if not pairs:
+        return
+    path = rewrites_file(cwd)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    at = _now()
+    with path.open("a", encoding="utf-8") as f:
+        for p in pairs:
+            f.write(json.dumps({"old": p["old"], "new": p["new"], "run": run, "target": target, "at": at},
+                               sort_keys=True) + "\n")
+    primary = primary_worktree(cwd)
+    had = _run_info(primary, run).get("rewrites")
+    _note(primary, run, rewrites=[*(had if isinstance(had, list) else []),
+                                  *({"old": p["old"], "new": p["new"]} for p in pairs)])
+
+
+@lru_cache(maxsize=32)
+def _rewrites_path(root: str) -> Path | None:
+    try:
+        return rewrites_file(root)
+    except (WorktreeError, OSError):
+        return None
+
+
+_MAPS: dict[str, tuple[tuple[int, int], dict[str, str]]] = {}  # the map read per file, with its (mtime, size)
+
+
+def rewrite_map(cwd: Path | str) -> dict[str, str]:
+    """{old commit: new commit} from the rewrite map, lower case ({} when there is none, outside a repository
+    too); a line that can't be read is skipped. Read again only when the file changed."""
+    path = _rewrites_path(str(Path(cwd).resolve()))
+    if path is None:
+        return {}
+    try:
+        st = path.stat()
+        key = (st.st_mtime_ns, st.st_size)
+        cached = _MAPS.get(str(path))
+        if cached and cached[0] == key:
+            return cached[1]
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {}
+    out: dict[str, str] = {}
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        old, new = (row.get("old"), row.get("new")) if isinstance(row, dict) else (None, None)
+        if isinstance(old, str) and isinstance(new, str) and HEX.fullmatch(old) and HEX.fullmatch(new):
+            out[old.lower()] = new.lower()
+    _MAPS[str(path)] = (key, out)
+    return out
+
+
+def _exists(cwd: Path | str, sha: str) -> bool:
+    return _git(cwd, "cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode == 0
+
+
+def rewritten(cwd: Path | str, name: str) -> str:
+    """What a rebase made of the commit `name` (a full or abbreviated ID, at least 4 hexadecimal digits): the
+    rewrite map followed from it, through later rewrites, to a commit the repository has; "" when the map
+    doesn't name it (or an abbreviation names several), or nothing it leads to is there. The readers of commit
+    IDs (a task's `base`, `Fixes:`, `discipline trace`) ask only when `name` itself is gone."""
+    name = str(name or "").strip().lower()
+    if not HEX.fullmatch(name):
+        return ""
+    found = rewrite_map(cwd)
+    olds = [o for o in found if o.startswith(name)]
+    if len(olds) != 1:
+        return ""
+    cur, seen = olds[0], set()
+    while cur in found and cur not in seen:
+        seen.add(cur)
+        cur = found[cur]
+        if _exists(cwd, cur):
+            return cur
+    return ""
+
+
+# --- proposal branches and their landing (phase 5) ---------------------------------------------------------
+
+def proposal_branch(name: str) -> str:
+    """A proposal's branch: `discipline/proposal/<name>` (WorktreeError unless `name` is a proposal's name,
+    which a branch and a ref are built from)."""
+    if not RUN_ID.match(name or ""):
+        raise WorktreeError(f"{name!r} is not a proposal's name")
+    return PROPOSAL_BRANCH + name
+
+
+def _run_info(primary: Path, run: str) -> dict:
+    """The run's run.json ({} when it has none)."""
+    folder = primary / ".discipline" / "runs" / run
+    if not (folder / "run.json").is_file():
+        return {}
+    from .runs import Run  # noqa: PLC0415 -- runs imports modules that import this one
+    return Run(folder).info()
+
+
+def start_on_proposal(cwd: Path | str, run: str, proposal: str, target: str) -> dict:
+    """Put run `run` on its proposal's branch (`delivery.unit: proposal`): the branch made from the target's
+    head when it doesn't exist; the run's branch, while it has nothing of its own (its tip is in the target),
+    moved to the proposal branch's tip, so the run builds on the proposal's earlier tasks (a fast-forward, or
+    `git reset --keep` when the target moved past the proposal branch's start: the target's newer work comes
+    in when the proposal lands). The proposal branch is written into the run's run.json (`proposalBranch`),
+    where `deliver` and `finish` read it. Returns {proposal, branch, made, commit, moved}."""
+    _check_run(run)
+    primary = primary_worktree(cwd)
+    pb = proposal_branch(proposal)
+    head = _rev(primary, f"refs/heads/{target}")
+    if not head:
+        raise WorktreeError(f"no branch {target!r} to make {pb} from")
+    ptip, made = _rev(primary, f"refs/heads/{pb}"), False
+    if not ptip:
+        _git(primary, "update-ref", f"refs/heads/{pb}", head, "0" * 40)  # only if it still doesn't exist
+        ptip, made = head, True
+    _note(primary, run, proposal=proposal, proposalBranch=pb)
+    branch = branch_of(run)
+    tip, moved = _rev(primary, f"refs/heads/{branch}"), ""
+    if tip and tip != ptip and not _is_ancestor(primary, ptip, tip) and _is_ancestor(primary, tip, head):
+        path = checked_out_in(primary, branch)
+        how = "fast-forward" if _is_ancestor(primary, tip, ptip) else "reset"
+        if path is not None:
+            r = (_git(path, "merge", "--ff-only", "-q", ptip, check=False) if how == "fast-forward"
+                 else _git(path, "reset", "-q", "--keep", ptip, check=False))
+        else:
+            r = _git(primary, "update-ref", f"refs/heads/{branch}", ptip, tip, check=False)
+        if r.returncode != 0:
+            raise WorktreeError(f"could not move {branch} to {pb}: {(r.stderr or r.stdout).strip()[:300]}")
+        moved = how
+    return {"proposal": proposal, "branch": pb, "made": made, "commit": ptip, "moved": moved}
+
+
+def _show(primary: Path, ref: str, path: str) -> str | None:
+    r = _git(primary, "show", f"{ref}:{path}", check=False)
+    return r.stdout if r.returncode == 0 else None
+
+
+def _meta(text: str | None) -> dict:
+    from . import frontmatter  # noqa: PLC0415 -- only a proposal's landing reads front matter
+    if text is None:
+        return {}
+    try:
+        meta, _ = frontmatter.split(text)
+    except frontmatter.FrontMatterError:
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def _trailers(primary: Path, spec: str) -> list[dict]:
+    """The commits of `spec` (a revision range), newest first, each {commit, tree, trailers: [(key, value)]}."""
+    out = _git(primary, "log", "--format=%H%n%T%n%(trailers:only,unfold)%x1e", spec, check=False).stdout
+    rows = []
+    for chunk in out.split("\x1e"):
+        lines = [line for line in chunk.strip("\n").split("\n") if line.strip()]
+        if len(lines) < 2:
+            continue
+        pairs = [(k.strip(), v.strip()) for k, sep, v in (line.partition(":") for line in lines[2:]) if sep]
+        rows.append({"commit": lines[0].strip(), "tree": lines[1].strip(), "trailers": pairs})
+    return rows
+
+
+def proposal_state(cwd: Path | str, proposal: str, target: str) -> dict:
+    """Whether the proposal's branch is ready to land on `target`: every task of the proposal (its files on the
+    proposal branch) built and committed there with its `Task:` trailer, or dropped, or built and on the target
+    already. {branch, tip, title, proposalFile, tasks: [{id, number, path, title, commit, tree}], approvedBy,
+    fixes, waiting: [why]}, `waiting` empty when it is ready; the tasks are those whose commits the branch
+    holds, in their order, each with the tree of its latest commit."""
+    from .tasks import NAME  # noqa: PLC0415 -- tasks imports this module lazily
+    primary = primary_worktree(cwd)
+    pb = proposal_branch(proposal)
+    ptip = _rev(primary, f"refs/heads/{pb}")
+    out: dict = {"branch": pb, "tip": ptip, "title": proposal, "proposalFile": f"docs/proposals/{proposal}.md",
+                 "tasks": [], "approvedBy": [], "fixes": [], "waiting": []}
+    if not ptip:
+        out["waiting"].append(f"no branch {pb}")
+        return out
+    folder = f"docs/tasks/{proposal}"
+    listed = _git(primary, "ls-tree", "--name-only", "-z", f"{ptip}:{folder}", check=False).stdout.split("\0")
+    files = sorted(n for n in listed if n and NAME.match(n))
+    if not files:
+        out["waiting"].append(f"{pb} holds no tasks of {proposal}")
+        return out
+    commits = _trailers(primary, f"refs/heads/{target}..{ptip}")
+    for name in files:
+        rel = f"{folder}/{name}"
+        number = NAME.match(name).group(1)
+        tid = f"{proposal}/{number}"
+        meta = _meta(_show(primary, ptip, rel))
+        status = str(meta.get("status") or "")
+        if isinstance(meta.get("proposal"), str) and meta["proposal"].strip():
+            out["proposalFile"] = meta["proposal"].strip()
+        if status == "dropped":
+            continue
+        mine = next((c for c in commits if ("Task", tid) in c["trailers"]), None)
+        if status == "built" and mine:
+            out["tasks"].append({"id": tid, "number": number, "path": rel, "title": str(meta.get("title") or tid),
+                                 "commit": mine["commit"], "tree": mine["tree"]})
+        elif status == "built" and str(_meta(_show(primary, f"refs/heads/{target}", rel)).get("status") or "") == "built":
+            continue  # landed on the target before
+        elif status == "built":
+            out["waiting"].append(f"{tid} is built but not committed on {pb}")
+        else:
+            out["waiting"].append(f"{tid} is {status or 'without a status'}")
+    title = _meta(_show(primary, ptip, out["proposalFile"])).get("title")
+    if isinstance(title, str) and title.strip():
+        out["title"] = " ".join(title.split())
+    ids = {t["id"] for t in out["tasks"]}
+    for c in reversed(commits):
+        if not any(k == "Task" and v in ids for k, v in c["trailers"]):
+            continue
+        out["approvedBy"] += [v for k, v in c["trailers"] if k == "Approved-by" and v not in out["approvedBy"]]
+        out["fixes"] += [v for k, v in c["trailers"] if k == "Fixes" and v not in out["fixes"]]
+    return out
+
+
+def task_ref(tid: str) -> str:
+    """Where a task's committed tree is pinned before its proposal is squashed:
+    `refs/discipline/tasks/<proposal>/<NN>`."""
+    return TASK_REFS + tid
+
+
+def squash_message(state: dict, proposal: str, verified: str) -> str:
+    """The squash commit's message: the proposal's title, the tasks it holds, then every task's `Task:`, the
+    `Proposal:`, each `Fixes:` and `Approved-by:` its tasks' commits carried, and the `Verified:` line."""
+    ts = state["tasks"]
+    lines = [state["title"], ""]
+    lines += [f"- {t['id']}: {t['title']}" for t in ts] + [""]
+    lines += [f"Task: {t['id']}" for t in ts] + [f"Proposal: {proposal}"]
+    lines += [f"Fixes: {f}" for f in state["fixes"]]
+    lines += [f"Approved-by: {who}" for who in state["approvedBy"]]
+    lines.append(f"Verified: {verified}")
+    return "\n".join(lines) + "\n"
+
+
+def land_proposal(cwd: Path | str, run: str, proposal: str, target: str, integrate: str = "squash",
+                  remote: bool = False, lock_timeout: float | None = None, process: dict | None = None,
+                  poll: float = 0.2) -> dict:
+    """Land a proposal's branch on `target` once its last task is done (`proposal_state`), under the delivery
+    lock. `integrate: squash`: each task's committed tree pinned under `task_ref`, then in a temporary worktree
+    at the target `git merge --squash` of the branch, each task's `built-tree` set to its pinned tree, the full
+    gate on exactly that tree, and one commit (`squash_message`); `merge`: the branch delivered as a run's is
+    (a fast-forward, or a gated merge); `rebase`: as a run's is by rebase (a fast-forward, or each rebased
+    commit gated, the rewrite map written; `squashed` is then the branch's tip before the rebase). The target then moves as a run's delivery moves it (fast-forward or
+    compare-and-swap, never forced). Returns {state, how, commit, target, reason, ...}:
+    - `pending`: a task of the proposal isn't done yet (`waiting` says which); nothing changed;
+    - `delivered`: the target holds the proposal; its branch is deleted locally (`branchDeleted`, or
+      `branchKept` with why), and on the target's remote too when `remote` (commits.push: agent) and it is there;
+    - `waiting`: the target moved or git refused to fast-forward it; `stopped`: a conflict or a failing gate.
+      Either way the target and the proposal branch are untouched.
+    Every outcome but `pending` goes into the run's run.json as `delivery`."""
+    _check_run(run)
+    if integrate not in ("squash", "merge", "rebase"):
+        raise WorktreeError(f"a proposal branch lands by squash, merge or rebase, not {integrate!r}")
+    primary = primary_worktree(cwd)
+    pb = proposal_branch(proposal)
+    if lock_timeout is None:
+        lock_timeout = delivery_wait(primary)
+    try:
+        with lock(primary, DELIVERY, run, lock_timeout, poll=poll, process=process):
+            result = _land(primary, run, proposal, pb, target, integrate, remote)
+    except LockBusy as e:
+        result = {"state": "waiting", "how": integrate, "commit": "", "target": target,
+                  "reason": f"another delivery (run {e.holder.get('run')}) held the lock past {lock_timeout:g} s"}
+    if result["state"] != "pending":
+        _note(primary, run, delivery={**result, "at": _now()})
+    return result
+
+
+def _land(primary: Path, run: str, proposal: str, pb: str, target: str, integrate: str, remote: bool) -> dict:
+    old = _rev(primary, f"refs/heads/{target}")
+    if not old:
+        raise WorktreeError(f"no branch {target!r} to deliver to")
+    state = proposal_state(primary, proposal, target)
+    ptip = state["tip"]
+    base = {"how": integrate, "target": target, "proposal": proposal, "branch": pb}
+    if state["waiting"]:
+        return {**base, "state": "pending", "commit": "", "waiting": state["waiting"],
+                "reason": f"{proposal} isn't done: {'; '.join(state['waiting'])}"}
+    if _is_ancestor(primary, ptip, old):
+        _note(primary, run, squashed=ptip)
+        return {**base, "state": "delivered", "how": "up to date", "commit": old, "reason": "", "squashed": ptip,
+                **_drop_branch(primary, pb, ptip, target, remote)}
+    if integrate in ("merge", "rebase"):
+        done = _deliver(primary, run, pb, target, rebase=integrate == "rebase")
+        if done["state"] == "delivered":
+            tip = _rev(primary, f"refs/heads/{pb}")
+            # What landed, as the run's work is held in it: the branch's tip before a rebase rewrote it.
+            held = ptip if integrate == "rebase" else tip
+            _note(primary, run, squashed=held)
+            done = {**done, "squashed": held, **_drop_branch(primary, pb, tip, target, remote)}
+        return {**base, **done}
+    pinned = {}
+    for t in state["tasks"]:
+        _git(primary, "update-ref", task_ref(t["id"]), t["tree"])
+        pinned[t["id"]] = t["tree"]
+    made = _squash(primary, run, state, proposal, target, old)
+    if made["state"] != "squashed":
+        return {**base, **made, "pinned": pinned}
+    done = _fast_forward(primary, target, old, made["commit"])
+    out = {**base, **done, "how": "squash", "verified": made["verified"], "pinned": pinned,
+           "tasks": [t["id"] for t in state["tasks"]], "squashed": ptip}
+    if done["state"] == "delivered":
+        _note(primary, run, squashed=ptip)
+        out.update(_drop_branch(primary, pb, ptip, target, remote))
+    return out
+
+
+def _squash(primary: Path, run: str, state: dict, proposal: str, target: str, old: str) -> dict:
+    """The squash commit made in a temporary worktree at the target (`old`), gated by the full gate on exactly
+    its tree: {state: squashed, commit, verified}, or {state: stopped, reason, conflicts | tail}; the
+    temporary worktree is removed either way."""
+    from .build import verified_value  # noqa: PLC0415 -- build imports modules that import this one
+    from .frontmatter import update_fields  # noqa: PLC0415
+    from .tasks import COMMENTS  # noqa: PLC0415 -- tasks imports this module lazily
+    _ignore_worktrees(primary)
+    tmp = primary / WORKTREES / f"{run}.squash-{secrets.token_hex(3)}"
+    _git(primary, "worktree", "add", "-q", "--detach", str(tmp), old)
+    stop = {"how": "squash", "commit": "", "target": target}
+    try:
+        r = _git(tmp, "merge", "--squash", "-q", state["tip"], check=False)
+        if r.returncode != 0:
+            conflicts = [f for f in _git(tmp, "diff", "--name-only", "--diff-filter=U", check=False).stdout.splitlines() if f]
+            what = (f"conflicts in {', '.join(conflicts[:10])}{' …' if len(conflicts) > 10 else ''}" if conflicts
+                    else (r.stderr or r.stdout).strip()[:400])
+            return {**stop, "state": "stopped", "conflicts": conflicts,
+                    "reason": f"squashing {state['branch']} onto {target}: {what}; the proposal branch keeps the work, "
+                              "and the target is untouched"}
+        for t in state["tasks"]:
+            path = tmp / t["path"]
+            if path.is_file():
+                try:
+                    update_fields(path, COMMENTS, **{"built-tree": t["tree"]})
+                except (ValueError, UnicodeDecodeError, OSError):
+                    continue
+                _git(tmp, "add", "--", t["path"])
+        gate, tail = _gate(tmp)
+        if tail is not None:
+            return {**stop, "state": "stopped", "tail": tail,
+                    "reason": f"the gate fails on {state['branch']} squashed onto {target}; the proposal branch keeps "
+                              f"the work, and the target is untouched:\n{tail}"}
+        runs_log = ".claude/review/runs.jsonl"
+        if _git(tmp, "status", "--porcelain", "--", runs_log, check=False).stdout.strip():
+            _git(tmp, "add", "--", runs_log)
+        verified = verified_value(gate=True, cached=bool(gate.get("reused")))
+        c = _git(tmp, "commit", "-q", "-F", "-", check=False, data=squash_message(state, proposal, verified))
+        if c.returncode != 0:
+            return {**stop, "state": "stopped",
+                    "reason": f"git commit of the squash failed: {(c.stderr or c.stdout).strip()[:400]}"}
+        return {"state": "squashed", "commit": _rev(tmp, "HEAD"), "verified": verified}
+    finally:
+        _remove_worktree(primary, tmp)
+
+
+def _drop_branch(primary: Path, pb: str, tip: str, target: str, remote: bool) -> dict:
+    """The landed proposal branch deleted locally (not while a worktree has it checked out, nor once it moved
+    past `tip`), and on the target's remote when `remote` and the remote has it. Never forced: the remote
+    branch goes by `git push --delete`."""
+    out: dict = {"branchDeleted": False}
+    where = checked_out_in(primary, pb)
+    if where is not None:
+        out["branchKept"] = f"{pb} is checked out in {where}"
+    elif _git(primary, "update-ref", "-d", f"refs/heads/{pb}", tip, check=False).returncode == 0:
+        out["branchDeleted"] = True
+    else:
+        out["branchKept"] = f"{pb} moved during the delivery"
+    if remote:
+        name = _git(primary, "config", "--get", f"branch.{target}.remote", check=False).stdout.strip()
+        if not name and "origin" in _git(primary, "remote", check=False).stdout.split():
+            name = "origin"
+        if name and _git(primary, "ls-remote", "--exit-code", "--heads", name, pb, check=False).returncode == 0:
+            r = _git(primary, "push", "-q", name, "--delete", pb, check=False)
+            out["remoteDeleted"] = r.returncode == 0
+            if r.returncode != 0:
+                out["remoteKept"] = (r.stderr or r.stdout).strip()[:300]
+    return out

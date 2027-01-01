@@ -17,7 +17,7 @@ from unittest import mock
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from discipline import runs, worktrees  # noqa: E402
+from discipline import frontmatter, runs, worktrees  # noqa: E402
 from test_tasks import TaskRepo  # noqa: E402
 from test_team import clean_env  # noqa: E402
 
@@ -669,6 +669,512 @@ class DeliveryTest(Base):
             worktrees.deliver(self.repo.root, "r1", "discipline/run/r1")
         with self.assertRaises(worktrees.WorktreeError):
             worktrees.deliver(self.repo.root, "r1", "no-such-branch")
+
+
+PB = "discipline/proposal/invoicing"
+
+
+class RebaseDeliveryTest(Base):
+    """`delivery.integrate: rebase` (docs/proposals/node-worktrees-and-delivery.md §3.3; docs/SPEC.md §6.9): the
+    run's commits rebased onto a target that moved, in a temporary worktree, each gated oldest first; the
+    target moves only when all pass; the old-to-new map in `<git common dir>/discipline/rewrites.jsonl`."""
+
+    def setUp(self):
+        super().setUp()
+        self.log = self.scratch / "gate.log"
+
+    def three_commits(self, gate: str = "") -> tuple[Path, list[str]]:
+        """A run with three commits on its branch (src/one.py; src/two.py; src/two.py removed and src/three.py), and main
+        moved meanwhile (src/main.py). The gate writes down the subject of the commit it ran on, then runs
+        `gate` (nothing when empty)."""
+        r = self.repo
+        self.set_project(gate=f"git log -1 --format=%s >> {self.log}" + (f" && {gate}" if gate else ""))
+        path = Path(worktrees.create(r.root, "r1", "main")["path"])
+        olds = [self.commit_in(path, "src/one.py", "a = 'one'\n", msg="one")]
+        olds.append(self.commit_in(path, "src/two.py", "b = 1\n", msg="two"))
+        (path / "src" / "two.py").unlink()
+        olds.append(self.commit_in(path, "src/three.py", "c = 1\n", msg="three"))
+        r.write("src/main.py", "m = 1\n")
+        r.commit("main moved")
+        return path, olds
+
+    def rewrites(self) -> list[dict]:
+        f = worktrees.rewrites_file(self.repo.root)
+        return [json.loads(line) for line in f.read_text().splitlines()] if f.is_file() else []
+
+    def test_a_clean_rebase_of_three_commits_gates_each_and_moves_the_target(self):
+        r = self.repo
+        path, olds = self.three_commits()
+        moved = self.rev("main")
+        done = worktrees.deliver(r.root, "r1", "main", integrate="rebase")
+        self.assertEqual((done["state"], done["how"]), ("delivered", "rebase"), done)
+        self.assertEqual(self.rev("main"), done["commit"])
+        news = r.git("log", "--reverse", "--format=%H", f"{moved}..main").split()
+        self.assertEqual(len(news), 3, "no merge commit: the three commits, rebased")
+        self.assertEqual(r.git("log", "--reverse", "--format=%s", f"{moved}..main").split(), ["one", "two", "three"])
+        self.assertEqual(r.git("rev-parse", f"{news[0]}^").strip(), moved)
+        self.assertEqual(self.log.read_text().splitlines(), ["one", "two", "three"], "each commit gated, oldest first")
+        self.assertEqual([g["commit"] for g in done["gates"]], news)
+        self.assertEqual([g["was"] for g in done["gates"]], olds)
+        self.assertTrue(all(isinstance(g["seconds"], float) and g["verified"] == "gate" for g in done["gates"]))
+        self.assertEqual(done["gateSeconds"], round(sum(g["seconds"] for g in done["gates"]), 1))
+        self.assertEqual(done["rewrites"], [{"old": o, "new": n} for o, n in zip(olds, news)])
+        self.assertEqual([(x["old"], x["new"], x["run"], x["target"]) for x in self.rewrites()],
+                         [(o, n, "r1", "main") for o, n in zip(olds, news)])
+        self.assertEqual(self.rev("discipline/run/r1"), news[-1], "the run's branch follows, so it builds on from there")
+        self.assertEqual((path / "src" / "main.py").read_text(), "m = 1\n")
+        self.assertEqual(self.worktree_count(), 2, "the temporary worktree is gone")
+        self.assertTrue(worktrees.finish(r.root, "r1", "main")["removed"], "delivered: the run's worktree goes")
+
+    def test_a_tree_that_passed_before_is_not_gated_again(self):
+        """A retry rebases onto the same target: commit one's tree passed the first time, so the gate cache
+        skips it (`gate (cached)`); commit two failed then (a flag outside the repository), and runs again."""
+        r = self.repo
+        flag = self.scratch / "flag"
+        flag.write_text("fail two\n")
+        self.three_commits(gate=f'test "$(git log -1 --format=%s)" != two -o ! -f {flag}')
+        first = worktrees.deliver(r.root, "r1", "main", integrate="rebase")
+        self.assertEqual(first["state"], "stopped", first)
+        flag.unlink()
+        again = worktrees.deliver(r.root, "r1", "main", integrate="rebase")
+        self.assertEqual(again["state"], "delivered", again)
+        self.assertEqual(self.log.read_text().splitlines(), ["one", "two", "two", "three"], "one isn't gated again")
+        self.assertEqual([g["verified"] for g in again["gates"]], ["gate (cached)", "gate", "gate"])
+
+    def test_a_conflict_stops_the_delivery_with_the_target_and_the_branch_untouched(self):
+        r = self.repo
+        self.set_project(gate=f"git log -1 --format=%s >> {self.log}")
+        path = Path(worktrees.create(r.root, "r1", "main")["path"])
+        self.commit_in(path, "src/one.py", "a = 'one'\n", msg="one")
+        tip = self.commit_in(path, "src/main.py", "from the run\n", msg="two")
+        r.write("src/main.py", "from main\n")
+        r.commit("main moved")
+        moved = self.rev("main")
+        done = worktrees.deliver(r.root, "r1", "main", integrate="rebase")
+        self.assertEqual((done["state"], done["how"], done["conflicts"]), ("stopped", "rebase", ["src/main.py"]), done)
+        self.assertIn("conflicts in src/main.py", done["reason"])
+        self.assertIn("two", done["reason"], "names the commit that conflicted")
+        self.assertEqual((self.rev("main"), self.rev("discipline/run/r1")), (moved, tip))
+        self.assertEqual(r.git("status", "--porcelain"), "")
+        self.assertEqual(self.worktree_count(), 2)
+        self.assertFalse(self.log.exists(), "no gate on a rebase that didn't happen")
+        self.assertEqual(self.rewrites(), [])
+
+    def test_a_middle_commit_failing_its_gate_leaves_the_target(self):
+        """Commit two fails only once rebased (src/two.py next to main's src/main.py); three passes again. The
+        target stays put, whatever the commits after it would do."""
+        r = self.repo
+        path, olds = self.three_commits(gate="test ! -f src/two.py -o ! -f src/main.py")
+        moved = self.rev("main")
+        done = worktrees.deliver(r.root, "r1", "main", integrate="rebase")
+        self.assertEqual((done["state"], done["how"]), ("stopped", "rebase"), done)
+        self.assertIn("commit 2 of 3", done["reason"])
+        self.assertIn("the target is untouched", done["reason"])
+        self.assertEqual([g["verified"] for g in done["gates"]], ["gate", "failed"])
+        self.assertEqual(self.log.read_text().splitlines(), ["one", "two"], "stops at the first commit that fails")
+        self.assertEqual(self.rev("main"), moved)
+        self.assertEqual(self.rev("discipline/run/r1"), olds[-1], "the run's branch is as it was")
+        self.assertEqual(self.worktree_count(), 2)
+        self.assertEqual(self.rewrites(), [], "nothing rewritten reached the target")
+
+    def test_a_target_that_hasnt_moved_is_fast_forwarded_without_a_gate(self):
+        r = self.repo
+        self.set_project(gate=f"git log -1 --format=%s >> {self.log}")
+        path = Path(worktrees.create(r.root, "r1", "main")["path"])
+        tip = self.commit_in(path, "src/one.py", "a = 'one'\n", msg="one")
+        done = worktrees.deliver(r.root, "r1", "main", integrate="rebase")
+        self.assertEqual((done["state"], done["how"], self.rev("main")), ("delivered", "fast-forward", tip))
+        self.assertFalse(self.log.exists())
+
+    def test_the_runs_branch_stays_when_git_refuses_to_move_it_over_an_uncommitted_change(self):
+        """Assumption a10 (docs/assumptions/node-worktrees-and-delivery.md): the target moves to the rebased
+        commits, but `git reset --keep` refuses to lose the uncommitted change in the run's worktree, so the
+        run's branch keeps its commits before the rebase, `branchKept` says why, and the change is intact."""
+        r = self.repo
+        r.write("src/shared.py", "s = 0\n")
+        r.commit("shared")
+        path = Path(worktrees.create(r.root, "r1", "main")["path"])
+        tip = self.commit_in(path, "src/one.py", "a = 'one'\n", msg="one")
+        r.write("src/shared.py", "s = 'main'\n")
+        r.commit("main moved")
+        (path / "src" / "shared.py").write_text("s = 'uncommitted'\n")
+        done = worktrees.deliver(r.root, "r1", "main", integrate="rebase")
+        self.assertEqual((done["state"], done["how"]), ("delivered", "rebase"), done)
+        self.assertEqual(self.rev("main"), done["commit"], "the target moves to the rebased commit")
+        self.assertEqual(self.rev("discipline/run/r1"), tip, "the run's branch stays at its old tip")
+        self.assertIn("discipline/run/r1 stays at its commits before the rebase", done["branchKept"])
+        self.assertEqual((path / "src" / "shared.py").read_text(), "s = 'uncommitted'\n", "the change is intact")
+
+    def test_the_runs_branch_follows_when_nothing_uncommitted_is_in_the_way(self):
+        r = self.repo
+        path = Path(worktrees.create(r.root, "r1", "main")["path"])
+        self.commit_in(path, "src/one.py", "a = 'one'\n", msg="one")
+        r.write("src/main.py", "m = 1\n")
+        r.commit("main moved")
+        (path / "src" / "one.py").write_text("a = 'kept'\n")
+        done = worktrees.deliver(r.root, "r1", "main", integrate="rebase")
+        self.assertEqual((done["state"], done["how"]), ("delivered", "rebase"), done)
+        self.assertNotIn("branchKept", done)
+        self.assertEqual(self.rev("discipline/run/r1"), done["commit"])
+        self.assertEqual((path / "src" / "one.py").read_text(), "a = 'kept'\n", "--keep keeps what it may")
+
+    def test_a_branch_not_checked_out_follows_only_from_its_old_tip(self):
+        """`_follow` without a worktree: a compare-and-swap of the ref, never forced."""
+        r = self.repo
+        path = Path(worktrees.create(r.root, "r1", "main")["path"])
+        old = self.commit_in(path, "src/one.py", "a = 1\n", msg="one")
+        moved = self.commit_in(path, "src/two.py", "b = 1\n", msg="two")
+        worktrees._remove_worktree(r.root, path)
+        main = self.rev("main")
+        kept = worktrees._follow(r.root, "discipline/run/r1", old, main)
+        self.assertIn("discipline/run/r1 stays at its commits before the rebase", kept)
+        self.assertEqual(self.rev("discipline/run/r1"), moved, "a branch that moved isn't moved again")
+        self.assertEqual(worktrees._follow(r.root, "discipline/run/r1", moved, main), "")
+        self.assertEqual(self.rev("discipline/run/r1"), main)
+
+    def test_the_mode_is_kept_in_run_json_for_a_retry(self):
+        """`discipline run deliver` calls `deliver` without a mode: it retries the way the run delivered."""
+        r = self.repo
+        run = runs.Run.create(r.root, time.time(), target="main")
+        rid = run.info()["id"]
+        path = Path(worktrees.create(r.root, rid, "main")["path"])
+        self.commit_in(path, "src/one.py", "a = 'one'\n", msg="one")
+        r.write("src/main.py", "m = 1\n")
+        r.commit("main moved")
+        first = worktrees.deliver(r.root, rid, "main", integrate="rebase")
+        self.assertEqual((first["state"], first["how"]), ("delivered", "rebase"), first)
+        self.commit_in(path, "src/three.py", "c = 1\n", msg="two")
+        r.write("src/two.py", "b = 1\n")
+        r.commit("main moved again")
+        again = worktrees.deliver(r.root, rid, "main")
+        self.assertEqual((again["state"], again["how"]), ("delivered", "rebase"), again)
+        info = run.info()
+        self.assertEqual(info["integrate"], "rebase")
+        self.assertEqual(info["rewrites"], first["rewrites"] + again["rewrites"], "every pair of the run's deliveries")
+        self.assertEqual(info["delivery"]["gates"], again["gates"])
+        self.assertEqual(r.git("rev-list", "--merges", "--count", "main").strip(), "0", "never a merge commit")
+
+    def test_the_rewrite_map_leads_a_gone_commit_to_its_rebased_one(self):
+        r = self.repo
+        _, olds = self.three_commits()
+        done = worktrees.deliver(r.root, "r1", "main", integrate="rebase")
+        news = [g["commit"] for g in done["gates"]]
+        r.git("reflog", "expire", "--expire=now", "--all")
+        r.git("gc", "-q", "--prune=now")
+        self.assertNotEqual(r.try_git("cat-file", "-e", f"{olds[1]}^{{commit}}").returncode, 0, "gone")
+        self.assertEqual(worktrees.rewritten(r.root, olds[1]), news[1])
+        self.assertEqual(worktrees.rewritten(r.root, olds[1][:10].upper()), news[1], "abbreviated, any case")
+        self.assertEqual(worktrees.rewritten(r.root, "not-a-commit"), "")
+        self.assertEqual(worktrees.rewritten(r.root, "0" * 40), "")
+
+    def test_the_rewrite_map_reader(self):
+        """Chains through later rewrites, skips lines it can't read, refuses an ambiguous abbreviation."""
+        r = self.repo
+        head = self.rev("HEAD")
+        f = worktrees.rewrites_file(r.root)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        a, b = "a" * 40, "ab" + "c" * 38
+        f.write_text("\n".join([json.dumps({"old": a, "new": "b" * 40}), "{not json", json.dumps({"old": 1, "new": 2}),
+                                json.dumps({"old": "b" * 40, "new": head}), json.dumps({"old": b, "new": head}), ""]))
+        self.assertEqual(worktrees.rewrite_map(r.root), {a: "b" * 40, "b" * 40: head, b: head})
+        self.assertEqual(worktrees.rewritten(r.root, a), head, "through b..., which is gone too")
+        self.assertEqual(worktrees.rewritten(r.root, "aaaa"), head)
+        self.assertEqual(worktrees.rewritten(r.root, "a"), "", "too short to be a commit name")
+        f.write_text(json.dumps({"old": a, "new": b}) + "\n" + json.dumps({"old": b, "new": a}) + "\n")
+        self.assertEqual(worktrees.rewritten(r.root, a), "", "a loop leads nowhere, and ends")
+        self.assertEqual(worktrees.rewritten(r.root, "a"), "")
+
+    def test_rewrite_pairs_pair_in_order_and_name_dropped_commits(self):
+        """A commit whose change the target has already is dropped by the rebase: it pairs with none."""
+        r = self.repo
+        path = Path(worktrees.create(r.root, "r1", "main")["path"])
+        one = self.commit_in(path, "src/one.py", "a = 'one'\n", msg="same")
+        two = self.commit_in(path, "src/two.py", "b = 1\n", msg="same")  # the same message, told apart by order
+        three = self.commit_in(path, "src/three.py", "c = 1\n", msg="three")
+        r.git("cherry-pick", two)
+        moved = self.rev("main")
+        done = worktrees.deliver(r.root, "r1", "main", integrate="rebase")
+        self.assertEqual(done["state"], "delivered", done)
+        news = r.git("log", "--reverse", "--format=%H", f"{moved}..main").split()
+        self.assertEqual(done["rewrites"], [{"old": one, "new": news[0]}, {"old": three, "new": news[1]}])
+        self.assertEqual(done["dropped"], [two])
+
+    def test_a_proposal_branch_lands_by_rebase(self):
+        r = self.repo
+        r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+        r.commit("a task")
+        self.set_project(gate=f"git log -1 --format=%s >> {self.log}")
+        run = runs.Run.create(r.root, time.time(), target="main")
+        rid = run.info()["id"]
+        path = Path(worktrees.create(r.root, rid, "main")["path"])
+        worktrees.start_on_proposal(r.root, rid, "invoicing", "main")
+        (path / "src" / "billing").mkdir(parents=True, exist_ok=True)
+        (path / "src" / "billing" / "n.py").write_text("n = 1\n")
+        frontmatter.update_fields(path / "docs/tasks/invoicing/01-numbers.md", status="built")
+        subprocess.run(["git", "add", "-A"], cwd=path, check=True, env=clean_env())
+        subprocess.run(["git", "commit", "-q", "-m", "Numbers\n\nTask: invoicing/01\nProposal: invoicing"], cwd=path,
+                       check=True, env=clean_env())
+        self.assertEqual(worktrees.deliver(r.root, rid, "main", integrate="rebase")["how"], "fast-forward",
+                         "batches go to the proposal branch, by merge")
+        ptip = self.rev(PB)
+        r.write("src/main.py", "m = 1\n")
+        r.commit("main moved")
+        done = worktrees.land_proposal(r.root, rid, "invoicing", "main", integrate="rebase")
+        self.assertEqual((done["state"], done["how"]), ("delivered", "rebase"), done)
+        self.assertEqual(r.git("log", "-1", "--format=%s", "main").strip(), "Numbers")
+        self.assertEqual(done["squashed"], ptip, "what landed holds the run's work")
+        self.assertEqual(done["rewrites"][0]["old"], ptip)
+        self.assertEqual(r.try_git("rev-parse", "-q", "--verify", PB).returncode, 1, "the proposal branch is deleted")
+        self.assertTrue(worktrees.finish(r.root, rid, "main")["removed"])
+
+
+class ProposalLandingTest(Base):
+    """`delivery.unit: proposal` (docs/proposals/node-worktrees-and-delivery.md §3.2; docs/SPEC.md §6.9): a run's
+    work goes to the proposal's branch, and the branch lands on the target once its last task is done, as one
+    gated squash commit with every task's trailers and each task's committed tree pinned."""
+
+    def setUp(self):
+        super().setUp()
+        r = self.repo
+        r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
+        r.ok("tasks", "new", "Pages", "--proposal", "invoicing", "--owns", "src/pages/")
+        r.commit("two tasks")
+        self.files = {"01": "docs/tasks/invoicing/01-numbers.md", "02": "docs/tasks/invoicing/02-pages.md"}
+
+    def new_run(self) -> tuple[str, Path]:
+        """A run with its record (run.json) and worktree, put on the proposal's branch."""
+        run = runs.Run.create(self.repo.root, time.time(), target="main")
+        rid = run.info()["id"]
+        run.update(target="main")
+        path = Path(worktrees.create(self.repo.root, rid, "main")["path"])
+        worktrees.start_on_proposal(self.repo.root, rid, "invoicing", "main")
+        return rid, path
+
+    def build_task(self, where: Path, nn: str, rel: str, text: str, title: str, *trailers: str) -> str:
+        """A task's work committed as `build commit` commits it: its file, its status built, its trailers."""
+        (where / rel).parent.mkdir(parents=True, exist_ok=True)
+        (where / rel).write_text(text)
+        frontmatter.update_fields(where / self.files[nn], status="built", **{"built-tree": "0" * 40})
+        message = f"{title}\n\nTask: invoicing/{nn}\nProposal: invoicing\n" + "".join(f"{t}\n" for t in trailers) + "Verified: gate\n"
+        subprocess.run(["git", "add", "-A"], cwd=where, check=True, env=clean_env())
+        subprocess.run(["git", "commit", "-q", "-F", "-"], cwd=where, input=message, text=True, check=True, env=clean_env())
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=where, check=True, capture_output=True, text=True,
+                              env=clean_env()).stdout.strip()
+
+    def both_built(self) -> tuple[str, Path, str, str]:
+        rid, path = self.new_run()
+        one = self.build_task(path, "01", "src/billing/numbers.py", "n = 1\n", "Numbers")
+        two = self.build_task(path, "02", "src/pages/page.py", "p = 1\n", "Pages", "Approved-by: Wille Faler")
+        done = worktrees.deliver(self.repo.root, rid, "main")
+        self.assertEqual((done["state"], done["target"]), ("delivered", PB), "the run's work goes to the proposal branch")
+        return rid, path, one, two
+
+    def test_the_proposal_branch_is_made_from_the_target_and_the_run_delivers_there(self):
+        r = self.repo
+        main = self.rev("main")
+        rid, path = self.new_run()
+        self.assertEqual(self.rev(PB), main)
+        self.build_task(path, "01", "src/billing/numbers.py", "n = 1\n", "Numbers")
+        self.assertEqual(worktrees.deliver(r.root, rid, "main")["target"], PB)
+        self.assertEqual(self.rev("main"), main, "nothing reaches the target before the proposal is done")
+        self.assertEqual(self.rev(PB), self.rev(f"discipline/run/{rid}"))
+        done = worktrees.finish(r.root, rid, "main")
+        self.assertTrue(done["removed"], "the run's work is on the proposal branch: its worktree goes")
+
+    def test_a_later_run_starts_on_the_proposal_branch_even_when_the_target_moved(self):
+        r = self.repo
+        rid, path = self.new_run()
+        self.build_task(path, "01", "src/billing/numbers.py", "n = 1\n", "Numbers")
+        worktrees.deliver(r.root, rid, "main")
+        worktrees.finish(r.root, rid, "main")
+        run2 = runs.Run.create(r.root, time.time() + 1, target="main")
+        second = run2.info()["id"]
+        run2.update(target="main")
+        p2 = Path(worktrees.create(r.root, second, "main")["path"])
+        self.assertEqual(worktrees.start_on_proposal(r.root, second, "invoicing", "main")["moved"], "fast-forward")
+        self.assertEqual((p2 / "src/billing/numbers.py").read_text(), "n = 1\n", "it builds on task 01's work")
+        worktrees.finish(r.root, second, "main")
+        r.write("src/other.py", "o = 1\n")
+        r.commit("main moved")
+        run3 = runs.Run.create(r.root, time.time() + 2, target="main")
+        third = run3.info()["id"]
+        run3.update(target="main")
+        p3 = Path(worktrees.create(r.root, third, "main")["path"])
+        self.assertEqual(worktrees.start_on_proposal(r.root, third, "invoicing", "main")["moved"], "reset")
+        self.assertEqual(self.rev(f"discipline/run/{third}"), self.rev(PB))
+        self.assertTrue((p3 / "src/billing/numbers.py").is_file())
+
+    def test_not_done_until_every_task_is_committed_and_nothing_changes(self):
+        r = self.repo
+        rid, path = self.new_run()
+        self.build_task(path, "01", "src/billing/numbers.py", "n = 1\n", "Numbers")
+        worktrees.deliver(r.root, rid, "main")
+        main, tip = self.rev("main"), self.rev(PB)
+        done = worktrees.land_proposal(r.root, rid, "invoicing", "main")
+        self.assertEqual(done["state"], "pending")
+        self.assertEqual(done["waiting"], ["invoicing/02 is ready"])
+        self.assertEqual((self.rev("main"), self.rev(PB)), (main, tip))
+        self.assertEqual(r.git("for-each-ref", "refs/discipline/tasks/").strip(), "", "nothing pinned")
+
+    def test_two_tasks_land_as_one_squash_commit_with_both_trailers_and_pinned_trees(self):
+        r = self.repo
+        self.set_project(gate=f"git rev-parse --show-toplevel > {self.scratch / 'where'}")
+        rid, path, one, two = self.both_built()
+        main = self.rev("main")
+        done = worktrees.land_proposal(r.root, rid, "invoicing", "main")
+        self.assertEqual((done["state"], done["how"], done["verified"]), ("delivered", "squash", "gate"), done)
+        squash = self.rev("main")
+        self.assertEqual(done["commit"], squash)
+        self.assertEqual(r.git("rev-parse", f"{squash}^").strip(), main, "one commit on the target, its parent the old tip")
+        self.assertEqual(r.try_git("rev-parse", "-q", "--verify", f"{squash}^2").returncode, 1, "not a merge")
+        self.assertEqual(r.git("log", "-1", "--format=%s", squash).strip(), "Invoicing", "titled with the proposal's title")
+        trailers = r.git("log", "-1", "--format=%(trailers:only,unfold)", squash).strip().splitlines()
+        self.assertEqual(trailers, ["Task: invoicing/01", "Task: invoicing/02", "Proposal: invoicing",
+                                    "Approved-by: Wille Faler", "Verified: gate"])
+        self.assertIn(".discipline/worktrees/", (self.scratch / "where").read_text(), "gated in a temporary worktree")
+        # Each task's committed tree is pinned, and its task file's built-tree points at it.
+        for nn, commit in (("01", one), ("02", two)):
+            ref = f"refs/discipline/tasks/invoicing/{nn}"
+            tree = r.git("rev-parse", f"{commit}^{{tree}}").strip()
+            self.assertEqual(r.git("rev-parse", ref).strip(), tree)
+            self.assertEqual(r.git("cat-file", "-t", ref).strip(), "tree")
+            self.assertEqual(frontmatter.read((r.root / self.files[nn]).read_text())["built-tree"], tree)
+        self.assertEqual(done["pinned"], {"invoicing/01": r.git("rev-parse", f"{one}^{{tree}}").strip(),
+                                          "invoicing/02": r.git("rev-parse", f"{two}^{{tree}}").strip()})
+        # Each task's own diff stays recoverable: 01's tree against main before it, 02's against 01's.
+        self.assertEqual(r.git("diff", "--name-only", main, "refs/discipline/tasks/invoicing/01", "--", "src").split(),
+                         ["src/billing/numbers.py"])
+        self.assertEqual(r.git("diff", "--name-only", "refs/discipline/tasks/invoicing/01",
+                               "refs/discipline/tasks/invoicing/02", "--", "src").split(), ["src/pages/page.py"])
+        # The proposal branch is gone, the run's worktree goes at its end, and the work is in the checkout.
+        self.assertTrue(done["branchDeleted"])
+        self.assertEqual(r.try_git("rev-parse", "-q", "--verify", PB).returncode, 1)
+        self.assertTrue(worktrees.finish(r.root, rid, "main")["removed"])
+        self.assertEqual((r.root / "src/pages/page.py").read_text(), "p = 1\n")
+        self.assertEqual(runs.Run.open(r.root, rid).info()["delivery"]["how"], "squash")
+        self.assertEqual(self.worktree_count(), 1, "the temporary worktree is removed")
+
+    def test_a_proposal_branch_checked_out_in_a_worktree_is_kept_and_says_where(self):
+        r = self.repo
+        rid, _, _, _ = self.both_built()
+        elsewhere = self.scratch / "elsewhere"
+        r.git("worktree", "add", "-q", str(elsewhere), PB)
+        tip = self.rev(PB)
+        done = worktrees.land_proposal(r.root, rid, "invoicing", "main")
+        self.assertEqual((done["state"], done["how"]), ("delivered", "squash"), done)
+        self.assertFalse(done["branchDeleted"])
+        self.assertIn(f"{PB} is checked out in", done["branchKept"])
+        self.assertIn("elsewhere", done["branchKept"])
+        self.assertEqual(self.rev(PB), tip, "the branch is untouched")
+
+    def test_a_proposal_branch_that_moved_past_the_landed_tip_is_kept(self):
+        """`_drop_branch` deletes the branch only at the tip that landed (a compare-and-swap, never forced)."""
+        r = self.repo
+        rid, path, one, two = self.both_built()
+        worktrees.finish(r.root, rid, "main")
+        done = worktrees._drop_branch(r.root, PB, one, "main", remote=False)
+        self.assertEqual(done, {"branchDeleted": False, "branchKept": f"{PB} moved during the delivery"})
+        self.assertEqual(self.rev(PB), two)
+
+    def test_a_failing_gate_on_the_squash_leaves_the_target_and_the_branch_untouched(self):
+        r = self.repo
+        self.set_project(gate="echo the squashed tree fails; exit 1")
+        rid, _, _, _ = self.both_built()
+        main, tip = self.rev("main"), self.rev(PB)
+        done = worktrees.land_proposal(r.root, rid, "invoicing", "main")
+        self.assertEqual(done["state"], "stopped")
+        self.assertIn("the squashed tree fails", done["tail"])
+        self.assertIn("the target is untouched", done["reason"])
+        self.assertEqual((self.rev("main"), self.rev(PB)), (main, tip))
+        self.assertEqual(self.worktree_count(), 2, "the temporary worktree is removed; the run's stays")
+        self.assertFalse(worktrees.finish(r.root, rid, "main")["reason"], "its work is safe on the proposal branch")
+
+    def test_a_target_moved_before_the_landing_gets_the_squash_on_top(self):
+        r = self.repo
+        rid, _, _, _ = self.both_built()
+        r.write("src/other.py", "o = 1\n")
+        r.commit("main moved")
+        moved = self.rev("main")
+        done = worktrees.land_proposal(r.root, rid, "invoicing", "main")
+        self.assertEqual((done["state"], done["how"]), ("delivered", "squash"), done)
+        self.assertEqual(r.git("rev-parse", "main^").strip(), moved)
+        self.assertEqual(r.git("show", "main:src/other.py"), "o = 1\n")
+        self.assertEqual(r.git("show", "main:src/billing/numbers.py"), "n = 1\n")
+
+    def test_a_target_that_moves_during_the_gate_waits_and_is_never_forced(self):
+        r = self.repo
+        self.set_project(gate=f"git -C {r.root} commit -q --allow-empty -m 'someone else'")
+        rid, _, _, _ = self.both_built()
+        tip = self.rev(PB)
+        done = worktrees.land_proposal(r.root, rid, "invoicing", "main")
+        self.assertEqual(done["state"], "waiting", done)
+        self.assertEqual(r.git("log", "-1", "--format=%s", "main").strip(), "someone else", "the target keeps their commit")
+        self.assertEqual(self.rev(PB), tip, "the proposal branch is kept for the next try")
+
+    def test_a_conflicting_squash_stops_and_leaves_the_target(self):
+        r = self.repo
+        rid, _, _, _ = self.both_built()
+        r.write("src/billing/numbers.py", "n = 2  # theirs\n")
+        r.commit("theirs")
+        main = self.rev("main")
+        done = worktrees.land_proposal(r.root, rid, "invoicing", "main")
+        self.assertEqual((done["state"], done["conflicts"]), ("stopped", ["src/billing/numbers.py"]), done)
+        self.assertEqual(self.rev("main"), main)
+
+    def test_integrate_merge_delivers_the_branch_as_a_run_s(self):
+        r = self.repo
+        rid, _, _, two = self.both_built()
+        done = worktrees.land_proposal(r.root, rid, "invoicing", "main", integrate="merge")
+        self.assertEqual((done["state"], done["how"]), ("delivered", "fast-forward"), done)
+        self.assertEqual(self.rev("main"), self.rev(f"discipline/run/{rid}"))
+        self.assertTrue(r.git("merge-base", "--is-ancestor", two, "main") == "")
+        self.assertEqual(r.try_git("rev-parse", "-q", "--verify", PB).returncode, 1)
+        # A mode that isn't one is refused. (Rebase was refused here until task 03 built it:
+        # docs/assumptions/node-worktrees-and-delivery.md#a9 "task 03 lifts it".)
+        with self.assertRaises(worktrees.WorktreeError):
+            worktrees.land_proposal(r.root, rid, "invoicing", "main", integrate="cherry-pick")
+
+    def pushed_proposal(self) -> str:
+        """Both tasks built, with a remote that has main and the proposal's branch."""
+        r = self.repo
+        remote = self.scratch / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True, env=clean_env())
+        r.git("remote", "add", "origin", str(remote))
+        r.git("push", "-q", "-u", "origin", "main")
+        rid, _, _, _ = self.both_built()
+        r.git("push", "-q", "origin", PB)
+        return rid
+
+    def test_the_remote_branch_is_kept_when_a_person_pushes(self):
+        r = self.repo
+        rid = self.pushed_proposal()
+        done = worktrees.land_proposal(r.root, rid, "invoicing", "main", remote=False)
+        self.assertEqual((done["state"], done["branchDeleted"]), ("delivered", True))
+        self.assertNotIn("remoteDeleted", done)
+        self.assertIn(PB, r.git("ls-remote", "--heads", "origin"))
+
+    def test_the_remote_branch_is_deleted_when_agents_push(self):
+        r = self.repo
+        rid = self.pushed_proposal()
+        done = worktrees.land_proposal(r.root, rid, "invoicing", "main", remote=True)
+        self.assertEqual((done["state"], done["branchDeleted"], done["remoteDeleted"]), ("delivered", True, True), done)
+        self.assertNotIn(PB, r.git("ls-remote", "--heads", "origin"))
+        self.assertIn("refs/heads/main", r.git("ls-remote", "--heads", "origin"), "nothing else goes")
+
+    def test_proposal_names_that_lead_elsewhere_are_refused(self):
+        for bad in ("", "../x", "a b", "-x"):
+            with self.assertRaises(worktrees.WorktreeError, msg=bad):
+                worktrees.proposal_branch(bad)
+
+    def test_the_squash_message_reads_back_as_trailers(self):
+        state = {"title": "Invoicing", "approvedBy": ["A Person"], "fixes": ["abc123"],
+                 "tasks": [{"id": "invoicing/01", "title": "Numbers"}, {"id": "invoicing/02", "title": "Pages"}]}
+        text = worktrees.squash_message(state, "invoicing", "gate (cached)")
+        self.assertEqual(text.splitlines()[0], "Invoicing")
+        out = subprocess.run(["git", "interpret-trailers", "--parse"], input=text, capture_output=True, text=True,
+                             check=True, env=clean_env()).stdout.splitlines()
+        self.assertEqual(out, ["Task: invoicing/01", "Task: invoicing/02", "Proposal: invoicing", "Fixes: abc123",
+                               "Approved-by: A Person", "Verified: gate (cached)"])
 
 
 class ProcessTest(unittest.TestCase):

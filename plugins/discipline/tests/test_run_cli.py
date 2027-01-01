@@ -119,6 +119,31 @@ class RunCliTest(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertRegex(again.stdout, r"^run \S+: nothing left to build\nnext: nothing: every task that can be built is built\n")
 
+    def test_the_target_defaults_to_the_delivery_target_setting_before_the_current_branch(self):
+        """docs/SPEC.md §6.9 "The `delivery:` settings": `delivery.target` is the branch delivered to; `--target`
+        overrides it, and the current branch is the target only when neither names one."""
+        r = self.repo()
+        project = r.read_config("project")
+        project["delivery"] = {"target": "develop"}
+        r.write_config("project", project)
+        r.commit("deliver to develop")
+        r.git("branch", "develop")
+        main = r.git("rev-parse", "main").strip()
+        out = self.json_of(self.cli(r, "build", "--max", "1", "--foreground", "--json",
+                                    script={"builder": builds("invoicing/01"), **REVIEWS}), run.WORK_LEFT)
+        self.assertEqual(out["committed"], ["invoicing/01"])
+        self.assertEqual(runs.Run.open(r.root, out["runId"]).info()["target"], "develop")
+        self.assertIn("Numbers", r.git("log", "--format=%s", "develop"))
+        self.assertEqual(r.git("rev-parse", "main").strip(), main, "the checked-out branch isn't delivered to")
+        explicit = self.json_of(self.cli(r, "build", "--target", "main", "--max", "1", "--foreground", "--json",
+                                         script={"builder": builds("invoicing/01"), **REVIEWS}), run.WORK_LEFT)
+        self.assertEqual(explicit["committed"], ["invoicing/01"], "main hadn't had invoicing/01 delivered")
+        self.assertEqual(runs.Run.open(r.root, explicit["runId"]).info()["target"], "main", "--target wins")
+        project["delivery"] = {"target": "nope"}
+        r.write_config("project", project)
+        r.commit("deliver to a branch that isn't there")
+        self.assertIn("no branch 'nope'", self.one_line_refusal(self.cli(r, "build", "--foreground"), 1))
+
     def test_run_build_with_proposals_builds_only_their_tasks_and_records_the_scope(self):
         """Task dag-runner/13 (the proposal's §3.1): `run build --proposal P` builds only P's tasks (the fake
         builder has steps for invoicing's alone: a shipping task picked would fail the run), records the scope in

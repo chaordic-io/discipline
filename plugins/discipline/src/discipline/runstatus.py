@@ -10,7 +10,9 @@ never writes or signals anything.
   activity of running nodes; stalls (`runners.Liveness`'s rule: past its idle limit with no event and no
   CPU time gained by the run's processes between two samples); cost so far; a waiting delivery's "deliver
   with `discipline run deliver <run>`" (unless the target has the run's branch since); a stopped run's
-  reason and what a person does next.
+  reason and what a person does next; the gates of each delivery by rebase (`gates`: each commit's seconds,
+  `gateSeconds` their sum), from the deliver nodes' results and run.json's `delivery` (a `run deliver` by
+  hand).
 - **A run's state:** `finished` (its last event `run-stopped` with `done`), `stopped` (a `run-stopped`
   that is resumable, or a process gone without one: a crash), `running` (its process alive).
 - **`--watch`** redraws when an events file changes (polled: standard library only); one run's watch ends
@@ -190,6 +192,46 @@ def delivery(run: runs.Run, graph: Graph, events: list[dict], primary: Path) -> 
             "next": f"resolve what it names on {branch}, then deliver with `discipline run deliver {run.id}`"}
 
 
+GATE_KEYS = ("commit", "subject", "seconds", "verified")
+
+
+def gated(graph: Graph, events: list[dict], info: dict) -> list[dict]:
+    """The deliveries by rebase that gated commits, oldest first: {node, state, how, target, commit,
+    gateSeconds, gates: [{commit, subject, seconds, verified}]}, from the deliver nodes' results (a landing's
+    too) and run.json's `delivery` (`worktrees.deliver` notes it there, a `run deliver` by hand too; one a
+    node's result already lists is not listed twice). A stopped one carries the gates that ran, its failing
+    commit last."""
+    out: list[dict] = []
+
+    def add(node: str, d: object) -> None:
+        if not isinstance(d, dict) or not isinstance(d.get("gates"), list):
+            return
+        gates = [{k: g.get(k) for k in GATE_KEYS} for g in d["gates"] if isinstance(g, dict)]
+        if not gates:
+            return
+        total = _number(d.get("gateSeconds"))
+        if total is None:
+            total = round(sum(_number(g["seconds"]) or 0.0 for g in gates), 1)
+        row = {"node": node, "state": str(d.get("state") or ""), "how": str(d.get("how") or ""),
+               "target": str(d.get("target") or ""), "commit": str(d.get("commit") or ""), "gateSeconds": total,
+               "gates": gates}
+        if not any(o["gates"] == row["gates"] and o["commit"] == row["commit"] for o in out):
+            out.append(row)
+    for e in events:
+        node = e.get("node")
+        if e.get("event") == "finished" and isinstance(node, str) and node in graph and graph[node].kind == "deliver":
+            add(node, e.get("result"))
+    add("", info.get("delivery"))
+    return out
+
+
+def gates_line(d: dict) -> str:
+    """One delivery's gates in a line: "delivered (rebase) to main: 3 commits gated in 12.0 s"."""
+    n = len(d["gates"])
+    return (f"{d['state'] or 'delivery'} ({d['how'] or 'rebase'})" + (f" to {d['target']}" if d["target"] else "")
+            + f": {n} commit{'s' if n != 1 else ''} gated in {d['gateSeconds']:g} s")
+
+
 def iso_seconds(value: object) -> float | None:
     """Seconds since the epoch of an ISO 8601 UTC time such as `2026-12-31T10:00:00Z`; None when it isn't one."""
     if not isinstance(value, str) or not value:
@@ -286,11 +328,11 @@ def view(run: runs.Run, now: float | None = None, alive: bool | None = None,
             "cost": round(sum(costs), 6) if costs else None, "tokens": sum(tokens) if tokens else None,
             "eta": estimate, "nodes": nodes,
             "stalls": stalls(nodes, info.get("pid"), now, sampler, sleep) if alive else [],
-            "delivery": delivery(run, graph, events, primary), "stopped": stop}
+            "delivery": delivery(run, graph, events, primary), "gates": gated(graph, events, info), "stopped": stop}
 
 
 SUMMARY_KEYS = ("shape", "id", "pipeline", "scope", "state", "target", "created", "elapsed", "progress", "cost",
-                "tokens", "eta", "stalls", "delivery", "stopped")
+                "tokens", "eta", "stalls", "delivery", "gates", "stopped")
 
 
 def summary(v: dict) -> dict:
@@ -357,6 +399,8 @@ def list_text(views: list[dict]) -> str:
             lines.append(f"    stalled: {', '.join(s['node'] for s in v['stalls'])}")
         if v["delivery"]:
             lines.append(f"    delivery {v['delivery']['state']}: {v['delivery']['next']}")
+        if v.get("gates"):
+            lines.append(f"    last gated delivery: {gates_line(v['gates'][-1])}")
         if v["state"] != "running":
             lines.append(f"    {'ended' if v['state'] == 'finished' else 'stopped'}: {why_stopped(v)}")
     return "\n".join(lines) + "\n"
@@ -394,6 +438,12 @@ def run_text(v: dict, now: float | None = None) -> str:
             out.append(f"  {n['state']:<8} {n['id']:<{width}}  {', '.join(extra)}".rstrip())
     for s in v["stalls"]:
         out.append(f"stalled: {s['node']}: {s['why']}")
+    for g in v.get("gates") or []:
+        out.append("gated delivery" + (f" {g['node']}" if g["node"] else "") + f": {gates_line(g)}")
+        for c in g["gates"]:
+            secs = _number(c["seconds"])
+            out.append(f"  {str(c['commit'] or '')[:12]}  {'?' if secs is None else f'{secs:g}'} s  "
+                       f"{c['verified'] or ''}  {c['subject'] or ''}".rstrip())
     if v["delivery"]:
         d = v["delivery"]
         out.append(f"delivery {d['state']}" + (f": {d['reason']}" if d["reason"] else ""))

@@ -404,6 +404,90 @@ class FilesTest(unittest.TestCase):
         self.assertIn(".discipline/pipelines/review.yaml:3", errs[1])
 
 
+# Phase 2's build pipeline (dag-runner), as its hash: a project without a `delivery:` block must run exactly it
+# (docs/proposals/node-worktrees-and-delivery.md §3.1).
+PHASE_2_BUILD = "49419d29caf260b9c13e1d6a28f09574b2faba76c396627037247d91449e7bdd"
+DELIVERY = ("delivery:\n  target: trunk\n  unit: proposal\n  via: pr\n  integrate: squash\n  queue: merge-queue\n"
+            "  autoMerge: true\n")
+
+
+class DeliveryTest(unittest.TestCase):
+    """The deliver stage filled from the settings' `delivery:` (node-worktrees-and-delivery §3.1, task 01)."""
+
+    def setUp(self):
+        self.repo = Folder()
+
+    def tearDown(self):
+        self.repo.close()
+
+    @staticmethod
+    def deliver(value) -> dict:
+        return next(s for s in value["stages"] if s["kind"] == "deliver")
+
+    def test_no_delivery_block_is_phase_2s_pipeline_exactly(self):
+        for settings in ({}, {"commits": {"granularity": "task"}}, {"delivery": None}, {"delivery": {}},
+                         {"delivery": "pr"}):
+            value = P.default_value("build", settings)
+            self.assertEqual(P.digest(value), PHASE_2_BUILD, settings)
+            self.assertEqual(self.deliver(value), {"kind": "deliver", "concurrency": 1, "idle": 10})
+        self.assertEqual(P.default_text("build", {"delivery": {}}), P.default_file("build").read_text(encoding="utf-8"))
+
+    def test_a_delivery_block_fills_the_stage(self):
+        s = yamlconf.loads(DELIVERY)
+        value = P.default_value("build", s)
+        self.assertEqual(self.deliver(value), {"kind": "deliver", "concurrency": 1, "idle": 10, "target": "trunk",
+                                               "unit": "proposal", "via": "pr", "integrate": "squash",
+                                               "queue": "merge-queue", "autoMerge": True})
+        self.assertNotEqual(P.digest(value), PHASE_2_BUILD)
+        # Only the deliver stage changes, and the comments stay.
+        others = [st for st in value["stages"] if st["kind"] != "deliver"]
+        self.assertEqual(others, [st for st in P.default_value("build")["stages"] if st["kind"] != "deliver"])
+        self.assertIn("# The run branch's commit delivered", P.default_text("build", s))
+        with mock.patch.dict(os.environ, NO_FAKE, clear=True):
+            found = P.rules("build", value, {})
+        self.assertEqual((found.problems, found.warnings), ([], []))
+        # Only the keys given; a key the schema refuses leaves it out (the settings' check reports it).
+        part = self.deliver(P.default_value("build", {"delivery": {"via": "pr", "unit": "branch", "target": "",
+                                                                    "autoMerge": "yes", "other": 1}}))
+        self.assertEqual(part, {"kind": "deliver", "concurrency": 1, "idle": 10, "via": "pr"})
+
+    def test_the_fixed_rules_check_the_deliver_keys(self):
+        with mock.patch.dict(os.environ, NO_FAKE, clear=True):
+            for key, bad, words in (("via", "email", "merge or pr"), ("unit", "task", "run or proposal"),
+                                    ("integrate", "ff", "merge or rebase or squash"),
+                                    ("queue", True, "local or merge-queue"), ("autoMerge", "true", "true or false"),
+                                    ("target", "  ", "a branch name")):
+                found = P.rules("build", pipeline(changed("build", "deliver", **{key: bad})), {}, "x.yaml")
+                self.assertEqual(len(found.problems), 1, (key, found.problems))
+                self.assertIn(f".{key}` (deliver) must be {words}", found.problems[0])
+            found = P.rules("build", pipeline(changed("build", "deliver", vai="pr")), {}, "x.yaml")
+            self.assertEqual(found.problems, [])
+            self.assertIn("the stage `deliver` has unknown keys vai", found.warnings[0])
+
+    def test_a_copy_that_differs_from_the_delivery_settings_gets_the_drift_warning(self):
+        self.repo.write(".claude/review/project.yaml", DELIVERY)
+        P.init(self.repo.root, show=lambda _: None)
+        self.assertEqual(P.problems(self.repo.root), ([], []))
+        self.assertEqual(self.deliver(P.load("build", self.repo.root).value)["via"], "pr")
+        self.repo.write(".claude/review/project.yaml", DELIVERY.replace("via: pr", "via: merge")
+                        .replace("autoMerge: true", "autoMerge: false"))
+        errs, warns = P.problems(self.repo.root)
+        self.assertEqual(errs, [])
+        self.assertEqual(len(warns), 2, warns)
+        self.assertIn(".discipline/pipelines/build.yaml: the deliver stage's via is \"pr\" but the settings' "
+                      "delivery.via is \"merge\"", warns[0])
+        self.assertIn("the deliver stage's autoMerge is true but the settings' delivery.autoMerge is false", warns[1])
+        self.assertTrue(all("`discipline pipelines diff --default build`" in w for w in warns), warns)
+        # A key the copy lacks is missing; the block taken away entirely, nothing to follow.
+        value = P.default_value("build")
+        warns = P.drift("build", value, {"delivery": {"target": "trunk"}}, "x.yaml")
+        self.assertEqual(len(warns), 1, warns)
+        self.assertIn("x.yaml: the deliver stage's target is missing but the settings' delivery.target is \"trunk\"",
+                      warns[0])
+        self.repo.write(".claude/review/project.yaml", "build: {}\n")
+        self.assertEqual(P.problems(self.repo.root), ([], []))
+
+
 class CommandTest(unittest.TestCase):
     def setUp(self):
         self.repo = Folder()

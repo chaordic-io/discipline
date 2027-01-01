@@ -1,7 +1,7 @@
 """The config files people edit, read in one place (docs/proposals/configs-in-yaml.md §3.3, §3.5, §3.6).
 
     profile   .agents/profile.yaml          what kind of product this is (`discipline lenses`)
-    project   .claude/review/project.yaml   the gate, the affected gate, the build and commit policy
+    project   .claude/review/project.yaml   the gate, the affected gate, the build, commit and delivery policy
     units     .claude/review/units.yaml     the review units, their globs, lenses and context
 
 Each is YAML (`yamlconf`, the strict subset of YAML 1.2). Until 1.0 the older `.json` file is still read
@@ -17,8 +17,8 @@ issue is one of three levels:
   the key, what was expected and, for YAML, what to write. Values are never coerced.
 - PROBLEM: a setting whose reader falls back on a malformed value and that `discipline check` has always
   failed on (`affectedGate`, `smoke`, `commits.by`, `commits.push`, `commits.pushDefault`, a unit's
-  `human` and `lenses`, the DAG runner's `runners`, `run` and `worktreeSetup`); the readers keep falling
-  back, the check fails.
+  `human` and `lenses`, the DAG runner's `runners`, `run` and `worktreeSetup`, `delivery`); the readers
+  keep falling back, the check fails.
 - WARNING: a setting whose reader falls back on a malformed value (the `build` and `retro` numbers,
   `testGlobs`, ...), and keys the schema doesn't know (keys starting with `_` are comments in the older
   JSON files, and are allowed); `discipline check` warns.
@@ -523,6 +523,29 @@ PROFILE = Field(("map",), section="profile", keys={
 
 _POSITIVE = Field(("int",), least=1)
 
+
+def _branch(value, where: str, path_: tuple, parent: dict) -> list[str]:  # noqa: ARG001  (a custom check's signature)
+    """`delivery.target`: a branch name, a string that isn't empty (absent means the branch the primary
+    worktree has checked out)."""
+    if isinstance(value, str) and value.strip():
+        return []
+    return [f"`{_key(path_)}` in {where} must be a branch name (a string that isn't empty), not {_shown(value)}: "
+            "leave it out for the branch the primary worktree has checked out"]
+
+
+# How a run's work reaches its target (docs/proposals/node-worktrees-and-delivery.md §3.1): each key's values,
+# the first of each phase 2's behaviour, which is what an absent key means (`delivery_settings`).
+DELIVERY_VALUES: dict[str, tuple] = {
+    "unit": ("run", "proposal"),
+    "via": ("merge", "pr"),
+    "integrate": ("merge", "rebase", "squash"),
+    "queue": ("local", "merge-queue"),
+}
+DELIVERY_DEFAULTS: dict[str, object] = {"target": None, **{k: v[0] for k, v in DELIVERY_VALUES.items()},
+                                        "autoMerge": False}
+# `delivery.unit` against `commits.granularity`: the granularity each unit delivers at (`delivery.unit` decides).
+UNIT_GRANULARITY = {"run": "task", "proposal": "proposal"}
+
 PROJECT = Field(("map",), section="project settings", keys={
     # Words the loops' prompts carry (`discipline prompt`, prompt.PROJECT_DEFAULTS).
     **{k: _s(ERROR) for k in ("name", "docs", "fixGate", "affectedTests", "fixRules", "targetedChecks",
@@ -545,6 +568,13 @@ PROJECT = Field(("map",), section="project settings", keys={
         "granularity": _s(allowed=("task", "proposal")),
         "since": _s()}),
     "retro": Field(("map",), level=WARNING, keys={"reworkDays": _POSITIVE, "escapedDays": _POSITIVE}),
+    # How a run's work reaches its target (docs/SPEC.md §6.9; node-worktrees-and-delivery §3.1): every key
+    # optional, absent meaning phase 2's behaviour; the combinations that can't work are `delivery_issues`'.
+    "delivery": Field(("map",), level=PROBLEM, section="delivery", unknown=PROBLEM,
+                      expect="a mapping {target?, unit?, via?, integrate?, queue?, autoMerge?}", keys={
+                          "target": Field(("any",), check=_branch),
+                          **{k: _s(allowed=v) for k, v in DELIVERY_VALUES.items()},
+                          "autoMerge": Field(("bool",))}),
     # The DAG runner's roles to runners (docs/proposals/dag-runner.md §3.3 "Mapping"): the types here; which
     # runners and roles exist, and whether a runner meets its roles, are `runners.problems`'.
     "runners": Field(("map",), level=PROBLEM, section="runners", expect="a mapping {default, roles, <runner>}", keys={
@@ -739,6 +769,70 @@ def type_problems(name: str, value, source: str | None = None, lines: dict | Non
     return [i.message for i in issues(name, value, source, lines, text) if i.level != WARNING]
 
 
+def delivery_settings(settings) -> dict:
+    """The delivery in effect from the project settings: each key of `delivery:` that is valid, else phase 2's
+    behaviour (`DELIVERY_DEFAULTS`; `target` None meaning the branch the primary worktree has checked out).
+    A malformed value falls back, as the other settings' readers do (`discipline check` fails on it)."""
+    out = dict(DELIVERY_DEFAULTS)
+    d = settings.get("delivery") if isinstance(settings, dict) else None
+    if not isinstance(d, dict):
+        return out
+    if not _branch(d.get("target"), "", ("delivery", "target"), d):
+        out["target"] = d["target"]
+    for key, allowed in DELIVERY_VALUES.items():
+        if isinstance(d.get(key), str) and d[key] in allowed:
+            out[key] = d[key]
+    if isinstance(d.get("autoMerge"), bool):
+        out["autoMerge"] = d["autoMerge"]
+    return out
+
+
+def _remotes(root: Path) -> list[str]:
+    """The git remotes of the repository at `root`; [] when there are none, or it isn't one."""
+    try:
+        done = subprocess.run(["git", "remote"], cwd=root, capture_output=True, text=True, check=False)
+    except OSError:
+        return []
+    return done.stdout.split() if done.returncode == 0 else []
+
+
+def delivery_issues(value, source: str, lines: dict | None = None, root: Path | str | None = None) -> list[Issue]:
+    """What `discipline check` says of the project settings' `delivery:` past its schema: a PROBLEM, one line
+    each, for a combination that can't work (`queue: merge-queue` without `via: pr`; `integrate: squash`
+    without `unit: proposal`, assumed 2027-01-01, docs/assumptions/node-worktrees-and-delivery.md; `via: pr`
+    with no git remote), and a WARNING when `delivery.unit` and `commits.granularity` disagree, naming both
+    (`delivery.unit` decides). Nothing without a `delivery:` block; a value the schema refuses is left to it."""
+    d = value.get("delivery") if isinstance(value, dict) else None
+    if not isinstance(d, dict):
+        return []
+    w = _Walk(source, lines or {}, "")
+    eff = delivery_settings(value)
+    via_refused = "via" in d and d["via"] != eff["via"]  # the schema reports it; no second line about it
+    if d.get("queue") == "merge-queue" and eff["via"] != "pr" and not via_refused:
+        w.add(PROBLEM, "delivery", ("delivery", "queue"),
+              f"`delivery.queue` in {w.where(('delivery', 'queue'))} is merge-queue but `delivery.via` is "
+              f"{eff['via']}: a merge queue takes pull requests, so it needs `via: pr`")
+    unit_refused = "unit" in d and d["unit"] != eff["unit"]  # likewise
+    if d.get("integrate") == "squash" and eff["unit"] != "proposal" and not unit_refused:
+        w.add(PROBLEM, "delivery", ("delivery", "integrate"),
+              f"`delivery.integrate` in {w.where(('delivery', 'integrate'))} is squash but `delivery.unit` is "
+              f"{eff['unit']}: squash lands a proposal's branch, so it needs `unit: proposal` (or use `integrate: "
+              "merge` or `rebase`)")
+    if d.get("via") == "pr" and not _remotes(_root(root)):
+        w.add(PROBLEM, "delivery", ("delivery", "via"),
+              f"`delivery.via` in {w.where(('delivery', 'via'))} is pr but the repository has no git remote: a pull "
+              "request needs one to push to (add it with `git remote add`, or use `via: merge`)")
+    c = value.get("commits")
+    granularity = c.get("granularity") if isinstance(c, dict) else None
+    unit = d.get("unit")
+    if unit in UNIT_GRANULARITY and granularity in UNIT_GRANULARITY.values() and UNIT_GRANULARITY[unit] != granularity:
+        w.add(WARNING, "delivery", ("delivery", "unit"),
+              f"`delivery.unit` in {w.where(('delivery', 'unit'))} is {unit} but `commits.granularity` is "
+              f"{granularity}: `delivery.unit` decides how work is delivered (granularity {UNIT_GRANULARITY[unit]}); "
+              f"set `commits.granularity: {UNIT_GRANULARITY[unit]}` to match, or change `delivery.unit`")
+    return w.out
+
+
 @dataclass
 class Report:
     """`discipline check`'s view of the configs: `errors` (configs that can't be used, so nothing else is
@@ -768,6 +862,8 @@ def report(root: Path | str | None = None) -> Report:
             out.errors.append("invalid " + "; ".join(i.message for i in errors))
             continue
         out.issues += [i for i in found_issues if not (name == "profile" and i.level == PROBLEM)]
+        if name == "project":
+            out.issues += delivery_issues(value, found[1], lines, base)
     return out
 
 
