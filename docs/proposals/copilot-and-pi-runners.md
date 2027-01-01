@@ -44,7 +44,10 @@ CLIs and builds no harness) is decision 2026-12-28-discipline-orchestrates-any-a
 - **Verification:** recorded outputs as fixtures, `discipline run doctor` probes, a live run per
   runner, and phase 3's 60 review cases run once with each runner's reviewers, beside Claude Code's
   (§5, §Q 4).
-- **Effort:** about 20 h in six steps; step 1 is a short spike that needs your logins.
+- **darkbench's build half too** (§Q-a 4): the pilot's build tasks with every role on `copilot`, then
+  on `pi`, compared with the Claude Code runner arm; darkbench's part is a proposal of its own.
+- **Effort:** about 22 h in seven steps here, plus darkbench's part; built after phase 3's pilot; step 1
+  is a short spike that needs your logins.
 
 ## Assumptions
 
@@ -245,7 +248,12 @@ and the installed package (Pi); `doctor` prints each harness's version, and ever
   2. one small task of this repository built end to end with every role on `copilot`, and again on
      `pi`;
   3. phase 3's 60 seeded review cases (`bench/`), one attempt with each runner's reviewers, reported
-     beside Claude Code's with `bench report` (no margin; §Q 4).
+     beside Claude Code's with `bench report` (no margin; §Q 4);
+  4. darkbench's build half (§Q-a 4): its `discipline-run` configuration with every role mapped to
+     `copilot`, and again to `pi` (on the Copilot provider), on the pilot's instances, compared with the
+     Claude Code runner arm by `report --compare` (no margin). darkbench's part (the harnesses and their
+     logins in the run image, the runner mapping in the configuration) is a proposal of darkbench's own,
+     written in step 7 and built by its own loop, as phase 3's was.
 
 ## 6. Build steps
 
@@ -257,6 +265,7 @@ and the installed package (Pi); `doctor` prints each harness's version, and ever
 | 4 | The Pi adapter (§3.4) with its tests | 4 h |
 | 5 | Doctor, settings, `discipline check`, SPEC §6.9, README (experimental), CHANGELOG, template (§3.6) | 3 h |
 | 6 | The live runs and the review cases (§5), their results in this proposal's Built section | 3 h + runs |
+| 7 | darkbench's build half (§5 item 4, §Q-a 4): write darkbench's proposal (the Copilot and Pi CLIs and their logins in its run image, the runner mapping in a `discipline-run` configuration); once it is built there, the runs and `report --compare`, their results in the Built section | 2 h + darkbench's build + runs |
 
 ## Q. Questions for the user
 
@@ -283,5 +292,17 @@ and the installed package (Pi); `doctor` prints each harness's version, and ever
    first *(recommended: the pilot may change the runner)*; (b) now, in parallel with phase 3.
 
 ## Q-a. Answers
+
+Wille Faler, 2027-01-01, asked as multiple choice:
+
+1. (a) The runner checks the answer against the schema and nudges in the same session, for any harness
+   that can resume a session.
+2. (a) Pi's read-only roles lose the edit and write tools and keep the shell; the runner's after-node
+   checks fail a reviewer that changed anything.
+3. (a) Pi on the GitHub Copilot provider, on the maintainer's licence, for the live runs and the docs'
+   example.
+4. (c) The live runs, phase 3's 60 review cases once per runner, and darkbench's build half with each
+   runner (step 7; darkbench's part is a proposal of its own).
+5. (a) Built after phase 3's pilot.
 
 ## Built
