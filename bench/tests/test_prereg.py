@@ -332,7 +332,7 @@ class ReportRefuses(unittest.TestCase):
         self.assertEqual(r["skipped"]["unknownCase"], 1)
 
     def test_successful_lines_past_the_registered_attempts_are_refused(self):
-        # Assumed 2027-01-01, not confirmed (docs/assumptions/runner-benchmark.md): a 4th and 5th review of a case
+        # docs/assumptions/runner-benchmark.md#a30, confirmed 2027-01-01: a 4th and 5th review of a case
         # and arm under the same hash would shift its mean; only the first `attempts` successful ones are read.
         registration = {**self.registration, "attempts": 2}
         failed = {**result("c1", A, self.hash, found=False), "ok": False}

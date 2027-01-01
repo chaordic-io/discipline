@@ -1569,8 +1569,11 @@ status <id>`) and how to stop it (`discipline run stop <id>`).
   <what a person does>` and a kept worktree's reason, or with `--json` the run's result; the exit is 0 for a
   run that ended with nothing left to do, 3 for a run that stopped for anything else (a budget, the task
   limit, a failing gate after its repair, an incomplete review, a delivery that waits, a task waiting for
-  approval), so scripts and CI notice it, and 1 for a refusal, a failed run or a stop
-  (docs/assumptions/dag-runner.md#a66, decided 2027-01-01).
+  approval, a task still waiting on a dependency or a question, any failure the run reports; for a
+  review, its gate or record failing or a unit left partly reviewed), so scripts and CI notice it, and 1
+  for a refusal, a failed run or a stop (docs/assumptions/dag-runner.md#a66, #a94 to #a96, decided
+  2027-01-01). "Nothing left to do" is a build whose last plan had nothing ready and nothing waiting (tasks
+  not in the plan at all, such as drafts, don't count), or a review with no stale unit left.
 - **Budgets:** steps (nodes run), minutes (since the run was made) and dollars (the agents' cost), each
   more than 0; the first one spent stops the run gracefully with its reason ("the step budget (2) is
   spent", ...), its record still written (§6.9 "The executor"). A USD budget is refused at start when a
