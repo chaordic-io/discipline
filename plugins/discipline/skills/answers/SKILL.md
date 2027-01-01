@@ -46,8 +46,7 @@ they asked to discuss, and an answer you can't read.
      (or `dropped` if the proposal replaces it), so it isn't built from a brief without the answer; its
      brief is left as it is. The proposal's acceptance, not the answer, approves building it. Settle
      refuses `--via-proposal` for a confirmed answer, with `--owns`, when the proposal file doesn't exist,
-     and while the held-back task is still `draft` or `ready` (assumed 2026-12-30, not confirmed;
-     docs/assumptions/settle-via-proposal.md#a3, #a4).
+     and while the held-back task is still `draft` or `ready`.
 3. **Items to discuss** ("Other: discuss in chat"): don't process them. Raise each with the user in this
    session: the question, what was built, the options, your recommendation. When they agree, tick the
    option they chose (quoted in the decision only if they added a condition or chose outside the

@@ -31,7 +31,7 @@ arm and on a registered case (while those are still open, any). The rest are ref
 each other hash seen (`none` for lines without one) and how many lines carry it. When it registers the
 attempts per case and arm, only the first that many successful lines of a case and arm (in the results'
 order) are read; the rest are refused as `extraAttempt`, so re-running chosen cases can't shift their
-means (assumed 2027-01-01, not confirmed; docs/assumptions/runner-benchmark.md).
+means.
 """
 
 from __future__ import annotations

@@ -1113,8 +1113,7 @@ class EscapedTest(unittest.TestCase):
         self.assertNotRegex(html, r"not escaped -\d")  # fixes looked at less those escaped: never negative
 
     def test_a_batch_commit_is_a_fix_only_in_the_files_its_fix_tasks_own(self):
-        """A commit of a batch naming a fix task and a task that is none: only the fix task's files are blamed
-        (assumed 2026-12-29, not confirmed; docs/assumptions/harness-independence.md). A commit whose tasks
+        """A commit of a batch naming a fix task and a task that is none: only the fix task's files are blamed. A commit whose tasks
         are all fix tasks is blamed whole."""
         fixed = self.commit({"src/z.py": self.lines("q", "r")}, 0, "Task: p/01\nVerified: gate, review")
         edited = self.commit({"src/x.py": self.lines(1, 2)}, 0, "Task: p/02\nVerified: gate, review")

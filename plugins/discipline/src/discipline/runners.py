@@ -13,8 +13,7 @@ its command line, watches it, and reads what it answered.
 - **Endings** (`classify`, the one classification every adapter uses): a schema-valid result is `ok`; a
   limit is `idle`, `ceiling` or `budget`; a failure the harness reports is `error`; a permission denial with no
   schema-valid result after it is `permission-denied`, with the tool and its input named, never nudged (one
-  the agent worked around, then answering, is `ok` with the denial in its reason: assumed 2026-12-31, not
-  confirmed; docs/assumptions/dag-runner.md#a93); no valid result (a question in
+  the agent worked around, then answering, is `ok` with the denial in its reason); no valid result (a question in
   prose, a parse error, an answer the schema refuses) gets up to `Limits.nudges` nudges in the same
   session when the runner can resume, and then ends as a `flake`. Results are checked by `validate`, a
   validator for the subset of JSON Schema the loops' schemas use. The exit code never decides: the checks
@@ -189,8 +188,7 @@ def parse_answer(text: str) -> tuple[object, str | None]:
 def classify(attempt: Attempt, schema: dict | None) -> Ending:
     """The one classification of an attempt's ending, in this order: a limit; a schema-valid answer (`ok`,
     after any permission denials, which its reason names: a denial the agent worked around, as it does the
-    guard's in the workflows, doesn't throw its answer away; assumed 2026-12-31, not confirmed;
-    docs/assumptions/dag-runner.md#a93); a permission denial without one (the tools and inputs named, never
+    guard's in the workflows, doesn't throw its answer away); a permission denial without one (the tools and inputs named, never
     nudged); a failure the harness reported (`error`); else no valid result, with the nudge to send:
     `PROSE_NUDGE` for prose, the parse or schema error otherwise. The process's exit code is not looked at."""
     if attempt.limit is not None:

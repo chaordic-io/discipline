@@ -577,7 +577,7 @@ class ProjectTemplateTest(unittest.TestCase):
         row = next(line for line in skill.splitlines() if line.startswith("| 1 | Who commits and pushes?"))
         self.assertIn("`commits.by`", row)
         self.assertIn("`commits.push`", row)
-        # Review finding method#1 (assumed 2026-12-14, not confirmed; docs/assumptions/gate-speed.md): agents
+        # Review finding method#1: agents
         # pushing gets a follow-up on the default branch, recommended no, so `pushDefault` is never set unasked.
         self.assertIn("may agents push the default branch?", row)
         self.assertIn("`commits.pushDefault: true` only when the user answered yes to the follow-up", row)

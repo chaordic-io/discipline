@@ -361,8 +361,7 @@ _MISSING = object()
 def drift(name: str, value, settings_value: dict, source: str = "") -> list[str]:
     """A warning for each value the project's copy of `name` holds where the default is filled from the build
     settings (`_fills`) and that differs from those settings now: `discipline run` reads the copy, so a later
-    change to the settings doesn't reach it (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md:
-    a warning, not a failure)."""
+    change to the settings doesn't reach it (a warning, not a failure)."""
     if not isinstance(value, dict):
         return []
     stage_list = value.get("stages") if isinstance(value.get("stages"), list) else []

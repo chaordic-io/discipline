@@ -10,13 +10,6 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
 
 ## Open
 
-- [ ] **A25. What does the report header show when the retro data it renders has no `escapedDays` (JSON written before this change)?** — built (task harness-independence/06 · plugins/discipline/src/discipline/report.py render() header (escaped_window))
-  The brief asks the report to name the escaped-defect window but doesn't cover older retro JSON passed to the report. The chart itself always shows the signal's own `days`.
-  - [x] Leave the escaped-defect window out of the header and show only the rework window _(recommended, built)_
-  - [ ] Show a dash for the missing window
-  - [ ] Assume the 90-day default
-  - [ ] Other:
-
 ## Settled
 
 - A1. How do read-only agents (skeptic, second verifier, delta reviewer) get the inputs only the workflow has? → An `input:<step>` low-effort agent writes a JSON file before each read-only agent, which then runs `discipline prompt <role> --input FILE` (about one extra cheap agent per verifier or delta call) (maintainer, 2026-12-28) → docs/decisions/2026-12-28-read-only-agents-get-their-inputs-from-an-input-writer-step.md (task harness-independence/01)
@@ -43,3 +36,4 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
 - A24. Is the STATUS roadmap item marked "phase 1 done" before this task is reviewed and committed? → Mark it done now, since this task completes phase 1 and the loop commits it (Wille Faler, 2026-12-30) → docs/decisions/2026-12-30-status-marks-a-phase-done-in-the-change-that-completes-it.md (task harness-independence/05)
 - A15. What window limits escaped defects? → A setting of its own (e.g. `retro.escapedDays`) with a longer default such as 90 days (changed from what was built) (Wille Faler, 2026-12-30) → docs/decisions/2026-12-30-escaped-defects-have-their-own-window-retro-escapeddays-90-d.md (task harness-independence/04) (answer task harness-independence/06)
 - A10. Can `overrides.rules` also replace a custom lens's rule? → Other: neither; lenses become project-owned config generated from the plugin's starter templates, with no overrides. Commit task 03 as built; a separate proposal (after phase 1) replaces `overrides.rules`, with provenance and an upgrade diff, profile changes suggesting lenses, and a migration from today's config (changed from what was built) (Wille Faler, 2026-12-30) → docs/decisions/2026-12-30-overrides-rules-stays-built-in-only-until-project-owned-lens.md (task harness-independence/03) (via docs/proposals/project-owned-lenses.md)
+- A25. What does the report header show when the retro data it renders has no `escapedDays` (JSON written before this change)? → Leave the escaped-defect window out of the header and show only the rework window (Wille Faler, 2027-01-01) → docs/decisions/2027-01-01-the-maintainer-confirms-the-harness-independence-assumptions.md (task harness-independence/06)

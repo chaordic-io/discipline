@@ -216,8 +216,7 @@ class TestRecordedCases(unittest.TestCase):
 
     def test_an_api_key_helper_outranks_the_login_token(self):
         """An `apiKeyHelper` in the project's Claude Code settings comes before CLAUDE_CODE_OAUTH_TOKEN in
-        Claude Code's order, so the token tells nothing then (assumed 2026-12-31, not confirmed;
-        docs/assumptions/runner-benchmark.md)."""
+        Claude Code's order, so the token tells nothing then."""
         token = {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-x"}
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

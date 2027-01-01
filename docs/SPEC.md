@@ -419,8 +419,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   reports each unordered pair as a problem, naming both tasks, the shared path and the `depends-on` that
   orders them; the build loop refuses a slicing that leaves one (§6.5). Tasks of different proposals are
   left to the plan, which keeps overlapping tasks apart. (The function is `tasks.unordered_overlaps`,
-  as `tasks.overlaps` already compares two lists of paths; a pair is a failing problem, not a warning:
-  assumed 2026-12-30, not confirmed; docs/assumptions/tasks-cover-their-files.md.)
+  as `tasks.overlaps` already compares two lists of paths; a pair is a failing problem, not a warning.)
 - **Widening a task's paths** (docs/proposals/tasks-cover-their-files.md §3.6, task
   tasks-cover-their-files/04): the builder's and repairer's results may name `needsPaths`, `[{path,
   why}]`, the files the task must change and doesn't own; their prompts ask for it only after trying
@@ -441,8 +440,7 @@ keep overlays out of upgrades ([`skills/upgrade/SKILL.md`](../plugins/discipline
   repairer's prompt with what was widened and why), verified as after a repair, and the one repair
   still follows when that verification fails. A refused widening, or a second request, stops the loop
   with the reason, the task staying building. The batch repair widens nothing. (Blocked tasks ordered
-  too, docs/ and owned paths refused, and the build after a widening counted among `repairs`: assumed
-  2026-12-30, not confirmed; docs/assumptions/tasks-cover-their-files.md.)
+  too, docs/ and owned paths refused, and the build after a widening counted among `repairs`.)
 - **`Verified:` on every commit** (docs/proposals/gate-speed.md §3.8; decision
   docs/decisions/2026-12-14-the-verified-line-is-worked-out-from-the-records-never-from-.md): every commit says how it was
   verified in a `Verified:` line, what actually ran on the committed tree: `gate` (`gate (cached)` when
@@ -924,8 +922,7 @@ writes its tasks and builds them.
   item holds back a task still `draft` or `ready`, which the settle would free to be built from a brief
   without the answer: the message gives the `discipline tasks set <id> blocked --reason "superseded by
   docs/proposals/<name>.md (<ref>)"` that sets it aside first (or `dropped`), or the settle without
-  `--via-proposal` that appends the answer to its brief (assumed 2026-12-30, not confirmed;
-  docs/assumptions/settle-via-proposal.md#a3, #a4). Otherwise no task is made and none is appended to
+  `--via-proposal` that appends the answer to its brief. Otherwise no task is made and none is appended to
   (not even the one a blocking question held back, set aside by then), the decision's `from` is set as for any settle, and
   the Settled entry keeps ` (changed from what was built)` and ends with ` (via
   docs/proposals/<name>.md)` after the decision (and after `(task …)` when the item named one), so the
@@ -1127,18 +1124,16 @@ sandbox). In one view, each part described below:
   parent's own expansions of the kind plus those of the kind along the chain of expansions that added
   the parent, so a repair can't add a repair of its own and the graph stays finite. An expansion counts
   once however many nodes it adds. (Counting along the chain, expansions rather than nodes, and refusing
-  an unbounded kind: assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md.) An edge that
+  an unbounded kind.) An edge that
   would close a cycle, or that gives a started node a new predecessor, is refused; every refused change
   leaves the graph as it was.
 - **The scheduler** (`Graph.ready`, pure, no clock: times are passed in): the ready nodes, in the order
   they were added, whose resources overlap no running node's nor another chosen one's (`tasks.overlaps`,
   as for `owns`: equal paths, or one a folder of the other), within the concurrency of their kind. A
-  kind with no concurrency given runs one node at a time (assumed 2026-12-31, not confirmed;
-  docs/assumptions/dag-runner.md).
+  kind with no concurrency given runs one node at a time.
 - **Reuse:** a node whose kind and inputs hash (canonical JSON, SHA-256) to those of a done node in the
   same run takes that node's result instead of running, as the gate cache does; a failed node's result
-  is never reused. (The kind in the hash, and reuse within a run only: assumed 2026-12-31, not
-  confirmed; docs/assumptions/dag-runner.md.)
+  is never reused. (The kind in the hash, and reuse within a run only.)
 
 #### Run state (task dag-runner/01, `runs.py`)
 
@@ -1168,8 +1163,7 @@ sandbox). In one view, each part described below:
 #### Runners (task dag-runner/02, `runners.py`)
 
 - **The contract:** an agent node calls `run(role, prompt, schema, cwd, model, limits)` on a runner and
-  gets `{result, usage, events}`, and with them the `ending` and its `reason` in a line (assumed
-  2026-12-31, not confirmed; docs/assumptions/dag-runner.md): `result` the parsed, schema-valid answer or
+  gets `{result, usage, events}`, and with them the `ending` and its `reason` in a line: `result` the parsed, schema-valid answer or
   none; `usage` `{seconds, tokens {input, output, cache}, costUsd, model, billing}`, unknown values null,
   never estimated, and over nudged attempts a sum that is unknown when any attempt's is; `events` what
   happened (started, output seen, edited, stalled, nudged, ended). An adapter implements one attempt in
@@ -1178,15 +1172,13 @@ sandbox). In one view, each part described below:
   starting a runner. The first adapter for a real harness is Claude Code's (below).
 - **Endings,** one classification for every adapter, in this order: a limit (`idle`, `ceiling`,
   `budget`); a schema-valid answer (`ok`), even when the harness also reports a failure, and even after a
-  permission denial the agent worked around, which its reason names (assumed 2026-12-31, not confirmed;
-  docs/assumptions/dag-runner.md#a93); a permission denial with no such answer (`permission-denied`, the
+  permission denial the agent worked around, which its reason names; a permission denial with no such answer (`permission-denied`, the
   tool and its input named, never nudged); a failure the harness reports (`error`); else no valid result: prose (often a question), a parse error, or an answer the schema
-  refuses. (The order, a valid answer before a reported failure: assumed 2026-12-31, not confirmed;
-  docs/assumptions/dag-runner.md.) No valid result gets up to two nudges in the same session when the
+  refuses. (The order, a valid answer before a reported failure.) No valid result gets up to two nudges in the same session when the
   runner can resume: "No one can answer: build your recommendation and report it as an assumption." for
   prose, the parse or schema error otherwise; after them, or at once when the runner can't resume, the
   node ends as a `flake`; once the step's cost reaches its budget it ends as `budget` instead of being
-  nudged (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md). The exit code never
+  nudged. The exit code never
   decides; the checks after the node do.
 - **The validator** checks answers against the role's JSON schema for the subset the loops' schemas
   use: `type` (a name or a list of names), `required`, `properties`, `items`, `enum` and `pattern`; other
@@ -1195,8 +1187,7 @@ sandbox). In one view, each part described below:
   stalled when its idle limit passes with no new output and no CPU time gained by its process tree (`ps
   -A -o pid=,ppid=,time=`, read every few seconds; a four-minute gate run is activity). CPU time is
   compared with what each process had at the last activity, and a process new since then counts all of
-  its time, so slow work adds up although `ps` counts whole seconds (assumed 2026-12-31, not confirmed;
-  docs/assumptions/dag-runner.md). A stalled node, or one past its ceiling, has its process group ended:
+  its time, so slow work adds up although `ps` counts whole seconds. A stalled node, or one past its ceiling, has its process group ended:
   TERM, then KILL after a grace period. Process-tree CPU time is enough to tell a working harness from a
   stalled one with the 10-minute default; streamed output (`--output-format stream-json`) is not needed,
   and would count as output if an adapter used it (checked with real child processes; the live check of a
@@ -1204,18 +1195,16 @@ sandbox). In one view, each part described below:
 - **The ceiling** of a node kind is 3 x the 90th percentile (nearest rank) of the durations of earlier
   `kind: step` lines in `runs.jsonl` whose role is the kind, with a fallback of 60 minutes while fewer
   than five have a duration (the timed steps, percentile and minimum the `steps` signal reports, read with
-  the same functions; a p90 of 0 also falls back) (the kind matched by the step's role: assumed 2026-12-31, not confirmed;
-  docs/assumptions/dag-runner.md). Defaults: idle 10 minutes, ceiling 3 x p90, fallback 60 minutes, two
+  the same functions; a p90 of 0 also falls back) (the kind matched by the step's role). Defaults: idle 10 minutes, ceiling 3 x p90, fallback 60 minutes, two
   nudges; the project settings' `run:` sets the first three (below, "Roles to runners").
 - **The fake runner** (`fake`) plays a script per role (a JSON list of steps, `{role: [steps]}`, given in
   code or in the file `DISCIPLINE_FAKE_SCRIPT` names), in order across calls and nudges: `answer` (that
   result, printed as JSON), `prose` (that text), `silent` (past the idle limit, simulated: it ends as
-  `idle` at once, assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md), `deny` (a tool
+  `idle` at once), `deny` (a tool
   refused), `fail` (a harness failure) and `edit` (files written or deleted in the node's directory, then
   the next step), each with an optional `usage`. A role with no step left fails. It is refused, with one
   line saying why, unless `DISCIPLINE_FAKE_RUNNER=1` is set, which only tests set. It declares every
-  capability, so the loops' scenarios can map every role to it (assumed 2026-12-31, not confirmed;
-  docs/assumptions/dag-runner.md).
+  capability, so the loops' scenarios can map every role to it.
 
 #### The Claude Code adapter (task dag-runner/03, `runner_claude.py`)
 
@@ -1226,15 +1215,13 @@ sandbox). In one view, each part described below:
   set, `--json-schema` only when the role has a schema. The plugin's folder is the one the CLI finds its
   files in (`DISCIPLINE_PLUGIN_ROOT`, the checkout, the wheel's bundled files); one Claude Code can't
   load as a plugin (no `.claude-plugin/plugin.json` or no `hooks/`) ends the attempt as an `error`
-  naming it and `DISCIPLINE_PLUGIN_ROOT`, before claude starts (assumed 2026-12-31, not confirmed;
-  docs/assumptions/dag-runner.md). Agents get Claude Code's full permissions; the
+  naming it and `DISCIPLINE_PLUGIN_ROOT`, before claude starts. Agents get Claude Code's full permissions; the
   limits are whatever the environment sets (§Q-a 3 of the proposal).
 - **Roles and agents:** the read-only roles (reviewer, skeptic, second-verifier, delta-reviewer) run as
   `discipline:review-reader` and add `--disallowedTools Edit Write MultiEdit NotebookEdit`; the plugin's
   hooks still apply as an extra. The writing roles get the agent the workflows give them: builder,
   repairer, batch-repairer and slicer `discipline:builder`; fixer and answers no `--agent`. A role in
-  neither list ends as an `error` naming it, before anything runs (assumed 2026-12-31, not confirmed;
-  docs/assumptions/dag-runner.md).
+  neither list ends as an `error` naming it, before anything runs.
 - **Reading the output:** the one JSON object claude prints. `structured_output` is the answer; when it
   is null, `result` is read as the answer's text (so a question in prose, or an answer the harness's own
   schema check refused, is nudged). `is_error`, or a subtype starting with `error`, is a failure the
@@ -1244,8 +1231,7 @@ sandbox). In one view, each part described below:
   standard error, unless a limit ended the run. `session_id` is the session a nudge resumes (`--resume
   <session_id>`, the nudge on standard input).
 - **Usage:** the cost is `total_cost_usd`; the tokens are `usage`'s input and output tokens, and as cache
-  its cache-creation plus cache-read tokens; the model is the `modelUsage` entry that cost the most
-  (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md); the seconds are the run's own
+  its cache-creation plus cache-read tokens; the model is the `modelUsage` entry that cost the most; the seconds are the run's own
   time. What claude doesn't report stays null.
 - **The environment:** every `claude -p` the runner starts gets the environment the run has, less the
   variables that would point it at another checkout (the `GIT_*` a hook exports and
@@ -1259,8 +1245,8 @@ sandbox). In one view, each part described below:
   `CLAUDE_CODE_USE_FOUNDRY`) or for `ANTHROPIC_API_KEY`; `subscription` for a login token
   (`CLAUDE_CODE_OAUTH_TOKEN`), unless the project's `.claude/settings.json` or `settings.local.json` sets
   an `apiKeyHelper`, which Claude Code takes before the token: then the token tells nothing (the user's
-  settings under `HOME` aren't read; assumed 2026-12-31, not confirmed; docs/assumptions/runner-benchmark.md); a gateway's `ANTHROPIC_AUTH_TOKEN`, which Claude Code takes before both,
-  tells nothing (assumed 2026-12-31, not confirmed; docs/assumptions/runner-benchmark.md). When the
+  settings under `HOME` aren't read); a gateway's `ANTHROPIC_AUTH_TOKEN`, which Claude Code takes before both,
+  tells nothing. When the
   environment doesn't tell (a gateway, a key helper, or a login stored under `HOME`, which discipline
   doesn't read), `runners.claude-code.billing` in the project settings when it is one of `api`, `subscription`,
   `unknown` (below, "Roles to runners"), otherwise `unknown`. The cost is `total_cost_usd` whatever the
@@ -1289,9 +1275,8 @@ sandbox). In one view, each part described below:
   `fake` in tests). With no `runners:` every role runs on `claude-code` with its default model.
 - **Resolving a role** gives its runner, model, effort and billing: its entry in `roles`, else
   `default`, else `claude-code`. A role's entry without a model takes the default's when it names the
-  default's runner, and none otherwise (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md);
-  the billing is `runners.<runner>.billing`, else the default's for a role on the default's runner
-  (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md). A value of the wrong type is
+  default's runner, and none otherwise;
+  the billing is `runners.<runner>.billing`, else the default's for a role on the default's runner. A value of the wrong type is
   passed over (the check reports it).
 - **Refused at plan time,** before any node starts, with one line per role naming the role, the runner
   and what is missing: a runner that doesn't exist, one refused here (the fake runner outside tests), and
@@ -1336,26 +1321,25 @@ sandbox). In one view, each part described below:
   write; `proposals` other than `accepted`; and a role its runner can't do (task 04's resolution,
   "Roles to runners"). A key the pipeline doesn't read is a warning, and one starting with `_` a comment.
   (Requiring every non-optional stage, the stage-to-role pairs, and `proposals: accepted` as how a file
-  could build an unaccepted proposal: assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md.)
+  could build an unaccepted proposal.)
   `discipline check` also warns (never fails) for each value of a project copy that the default fills
   from the build settings (below) and that differs from those settings now, naming `discipline pipelines
   diff --default <name>`: a run reads the copy, so a later change to `build.maxTasks`, `build.batch` or
-  `build.concurrency` doesn't reach it (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md).
+  `build.concurrency` doesn't reach it.
 - **`discipline pipelines show [build|review]`** prints each pipeline in effect (both without a name),
   where it came from and its hash, then the file and any broken rule; exit 1 when a rule is broken.
 - **`discipline pipelines init`** writes the defaults into `.discipline/pipelines/`, comments kept,
   filled from the project settings: `build.maxTasks` and `build.batch` into the build `plan`,
   `build.concurrency` into `build`, `verify` and `repair`; a malformed setting leaves the default. The
-  review pipeline's limits are the review loop's defaults, as the settings have none yet (assumed
-  2026-12-31, not confirmed; docs/assumptions/dag-runner.md). A file that exists is kept, and init says
+  review pipeline's limits are the review loop's defaults, as the settings have none yet. A file that exists is kept, and init says
   so.
 - **`discipline pipelines diff --default [build|review]`** prints a unified diff of the project's copy
   against the current default filled from the project settings, so a copy `init` wrote shows no
-  difference until someone tunes it (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md);
+  difference until someone tunes it;
   with no copy it says the default is in effect. Exit 0.
 - **`discipline init`** (task dag-runner/11; the proposal's §3.6, §3.7) does what `discipline pipelines
   init` does, after copying the templates, so a new repository's files are filled from the template
-  `project.yaml` it just copied (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md): each
+  `project.yaml` it just copied: each
   pipeline file written, one that exists kept and named with the `pipelines diff --default` command that
   shows how it differs, nothing written in a dry run. The pipeline files are committed. It adds
   `.discipline/runs/` and `.discipline/worktrees/` to `.gitignore` under a heading of their own, after
@@ -1371,14 +1355,12 @@ docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner
 - **A run's worktree and branch:** `discipline/run/<run>`, made from the target branch's head (by default
   the branch the primary worktree has checked out) and checked out in `.discipline/worktrees/<run>/` of
   the primary worktree. That folder holds a `.gitignore` of `*`, so run worktrees never show in the
-  person's `git status`, whatever the project's `.gitignore` says (assumed 2026-12-31, not confirmed;
-  docs/assumptions/dag-runner.md). A run id is letters, digits, `.`, `_` and `-`; a run whose worktree or
+  person's `git status`, whatever the project's `.gitignore` says. A run id is letters, digits, `.`, `_` and `-`; a run whose worktree or
   branch exists already is refused.
 - **`worktreeSetup`:** an optional command in the project settings (`.claude/review/project.yaml`; a
   string or null, anything else a `discipline check` problem; backticks dropped, a `<...>` placeholder is none), run in the new run
   worktree first, with the settings as the target has them. A failing setup stops the run with its
-  output (the last 40 lines) and removes the worktree and branch again, as nothing was built there
-  (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md).
+  output (the last 40 lines) and removes the worktree and branch again, as nothing was built there.
 - **Task worktrees** for `build.concurrency` > 1 are made from the run's worktree by `discipline build
   prepare <task> --worktree` run there, so they start from the run's commit.
 - **Claims** in `<git common dir>/discipline/claims/`, shared by every worktree: one file per claimed
@@ -1399,12 +1381,11 @@ docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner
   (they are that run's to fix), and lists them as `claimed` (`{unit, run}`, with `open`, the number of
   carried findings held back, when there are any), a key it prints only when there are any. The run a command works for is `DISCIPLINE_RUN`, set
   by the runner for the commands it starts; its own claims are not left out, and a person's command
-  (none set) leaves out every live run's (assumed 2026-12-31, not confirmed;
-  docs/assumptions/dag-runner.md). With no claims the plans are what they were.
+  (none set) leaves out every live run's. With no claims the plans are what they were.
 - **Locks:** one holder at a time across runs and worktrees, `<git common dir>/discipline/locks/<name>.json`,
   lapsing as claims do; a holder waits while another live process holds it. Delivery holds `delivery`.
-- **Delivery by merge,** under the delivery lock (waited for up to 30 minutes, then the delivery waits:
-  assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md), from the run's branch to a target
+- **Delivery by merge,** under the delivery lock (waited for up to `build.deliveryWait` minutes, 30 when
+  unset, then the delivery waits: docs/assumptions/dag-runner.md#a46, decided 2027-01-01), from the run's branch to a target
   branch:
   - the run's work is in the target already: nothing to do (`up to date`);
   - the target hasn't moved (its head is an ancestor of the run's): it is fast-forwarded to the run's
@@ -1412,11 +1393,9 @@ docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner
   - it has: the target is merged (`--no-ff`) into a temporary worktree at the run's commit, the full gate
     (`discipline gate`) runs on exactly that tree, and the merge is committed as "Deliver run <run>: merge
     <target> into its work" with `Verified: gate` (`gate (cached)` when the gate cache had a pass on that
-    code), worked out from the gate that ran, as `build commit` does; the smoke command doesn't run there
-    (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md). The gate's own line in the runs
+    code), worked out from the gate that ran, as `build commit` does; the smoke command doesn't run there. The gate's own line in the runs
     log goes in with the merge. The run's branch then moves to the merge commit, by fast-forward in its
-    worktree, so its next batch builds on it (assumed 2026-12-31, not confirmed;
-    docs/assumptions/dag-runner.md); then the target is fast-forwarded to it. The temporary worktree is
+    worktree, so its next batch builds on it; then the target is fast-forwarded to it. The temporary worktree is
     removed whatever happens;
   - a target checked out in a worktree is fast-forwarded with `git merge --ff-only` there, which keeps a
     person's uncommitted changes that don't conflict; when git refuses (they would be overwritten), the
@@ -1431,8 +1410,7 @@ docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner
   worktree with uncommitted changes to other files fast-forwards and keeps them, untracked files
   included; with uncommitted changes to a file the fast-forward changes, it refuses and changes nothing.
 - **The end of a run:** its claims are released; its worktree and branch are removed when the branch is
-  in the target and the worktree holds nothing uncommitted (assumed 2026-12-31, not confirmed;
-  docs/assumptions/dag-runner.md), and kept otherwise, with the reason in `run.json` as `kept`.
+  in the target and the worktree holds nothing uncommitted, and kept otherwise, with the reason in `run.json` as `kept`.
 - **The gate cache** is in git's common directory (§6.1), so a pass counts in every worktree.
 
 #### The executor (task dag-runner/07, `run.py`)
@@ -1447,8 +1425,7 @@ stop it and resume it.
   keep a broken program finite, and the one repair, the one widening and the one batch repair a task or
   batch gets. A step past its bound is refused by the graph and stops the run. A node whose own step
   fails (a command exiting non-zero, an agent with no valid answer) ends as `failed`; nothing is added
-  after it in advance, so a failure blocks no other step (assumed 2026-12-31, not confirmed;
-  docs/assumptions/dag-runner.md).
+  after it in advance, so a failure blocks no other step.
 - **Command nodes** run the CLI's command (`python -m discipline ...`, one or more as `&&` runs them) in
   the run's worktree, in a process group of their own, supervised for their idle limit and ceiling, with
   `DISCIPLINE_RUN` set to the run; the gate runs inside them as a subprocess. They run in a process of
@@ -1472,9 +1449,8 @@ stop it and resume it.
 - **Evidence** (§6.1, "Time and cost per agent step"): each agent node's `kind: step` line, with its
   role, label, model, prompt hash, inputs as references and result as the workflows give them, now with
   its start, seconds, tokens (input plus output; cache tokens left out), cost and billing from the
-  runner (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md). The bookkeeping commands
-  have no step line: their durations are in the run's events (assumed 2026-12-31, not confirmed;
-  docs/assumptions/dag-runner.md). The run's `kind: run` line is `build record`'s, with `runner: dag`,
+  runner. The bookkeeping commands
+  have no step line: their durations are in the run's events. The run's `kind: run` line is `build record`'s, with `runner: dag`,
   the run's id (`dagRun`), the pipeline's hash, the runner mapping, why it stopped and the totals
   (nodes, agents, seconds, tokens, cost); written once, also after a resume.
 
@@ -1509,21 +1485,18 @@ it: the same commands in the same order, the same stops and the same words (the 
   `review:`. The review's agents are its own run's in the runs log (`review record` logs them), so the build's
   `kind: run` line counts only its own, as the build loop's leaves out the review loop it calls. The review
   pipeline's roles are checked against the runner mapping when the run starts, with the review on. Its
-  agents run at the build stage's agent concurrency (concurrency is per node kind) (assumed 2026-12-31, not
-  confirmed; docs/assumptions/dag-runner.md).
+  agents run at the build stage's agent concurrency (concurrency is per node kind).
 - **Delivery** follows every commit on the run branch (a batch's, a slicing's): delivered, the run goes
   on; waiting, the run goes on building on its branch and doesn't push; stopped (a conflict, a failing
-  gate on the merge), the run stops, the target untouched (assumed 2026-12-31, not confirmed;
-  docs/assumptions/dag-runner.md). The push runs in the worktree that has the target checked out,
-  after a delivery (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md).
+  gate on the merge), the run stops, the target untouched. The push runs in the worktree that has the target checked out,
+  after a delivery.
 - **The record** is written into the run's worktree; when agents commit and nothing else is uncommitted
   there, it is committed on its own ("Record run <run>", `Verified: none (records only)`) and delivered,
-  so the worktree can go; otherwise it stays beside the uncommitted work (assumed 2026-12-31, not
-  confirmed; docs/assumptions/dag-runner.md). When the user commits, the run's work stays uncommitted in
+  so the worktree can go; otherwise it stays beside the uncommitted work. When the user commits, the run's work stays uncommitted in
   its worktree, which is kept with the reason.
 - **The end:** the run's claims are released, its worktree and branch removed when delivered and clean,
   else kept with the reason; the last event is `run-stopped` with the reason, what a person does next
-  and `done: true` (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md).
+  and `done: true`.
 
 #### The review pipeline (task dag-runner/08, `run_review.py`)
 
@@ -1559,15 +1532,12 @@ the `discipline run review` command is task 09's).
 - **Evidence:** the review's agent steps are its `kind: step` lines, with seconds, tokens, cost and billing
   (the executor's step lines), handed to `review record`, which logs the review's `kind: run` line as
   before. Its `agents` count the agent nodes of the review; the workflow's bookkeeping agents (plan,
-  touched, the input steps, record) are commands here and are not counted (assumed 2026-12-31, not
-  confirmed; docs/assumptions/dag-runner.md). The step's result is the workflow's word (`no-prompt`,
+  touched, the input steps, record) are commands here and are not counted. The step's result is the workflow's word (`no-prompt`,
   `no-verdicts`, `gate-failing`, `ok`, `failed`).
 - **A run of its own** works in its run worktree like a build run; the review's records (ledger, history,
   trees, runs log) and the fixer's changes stay uncommitted there, and the worktree is kept with the reason,
-  as the review loop leaves them in the checkout for a person to commit (assumed 2026-12-31, not
-  confirmed; docs/assumptions/dag-runner.md). A budget spent mid-review records and marks nothing. The
-  models are the runner mapping's: the workflow's `reviewModel` argument has no option here (assumed
-  2026-12-31, not confirmed; docs/assumptions/dag-runner.md).
+  as the review loop leaves them in the checkout for a person to commit. A budget spent mid-review records and marks nothing. The
+  models are the runner mapping's: the workflow's `reviewModel` argument has no option here.
 
 #### The run commands (task dag-runner/09, `run.py`, `cli.py`)
 
@@ -1588,18 +1558,19 @@ status <id>`) and how to stop it (`discipline run stop <id>`).
   `proposals` (`[]` without one). Another proposal's tasks still count: its building tasks claim their
   paths, and a task of the scope that depends on its ready task waits ("depends on X (ready, outside the
   plan's proposals)"); its ready tasks are never picked, its built ones are left to an unscoped run to
-  review and commit (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md). A name that is
+  review and commit. A name that is
   no proposal on the target branch is refused at start (`build plan` refuses one that isn't in the
   checkout it runs in). The names go into `run.json`'s scope (`proposals`), which `run status` shows
   ("build, proposals P"). Without `--proposal` nothing changes.
 - **Detached by default:** the run is a child in a session of its own (`start_new_session`), its output in
   `.discipline/runs/<run>/output.log`; the command returns once the child has made its run, and prints the
-  run id, its pid, the output's path and `discipline run stop <run>` (assumed 2026-12-31, not confirmed;
-  docs/assumptions/dag-runner.md). A child that ends before it made its run printed why: its last line is
+  run id, its pid, the output's path and `discipline run stop <run>`. A child that ends before it made its run printed why: its last line is
   the refusal. `--foreground` runs it in the command's process: it prints `run <id>: <why it stopped>`, `next:
   <what a person does>` and a kept worktree's reason, or with `--json` the run's result; the exit is 0 for a
-  run that ran to its end, whatever stopped it, and 1 for a refusal, a failed run or a stop (assumed
-  2026-12-31, not confirmed; docs/assumptions/dag-runner.md).
+  run that ended with nothing left to do, 3 for a run that stopped for anything else (a budget, the task
+  limit, a failing gate after its repair, an incomplete review, a delivery that waits, a task waiting for
+  approval), so scripts and CI notice it, and 1 for a refusal, a failed run or a stop
+  (docs/assumptions/dag-runner.md#a66, decided 2027-01-01).
 - **Budgets:** steps (nodes run), minutes (since the run was made) and dollars (the agents' cost), each
   more than 0; the first one spent stops the run gracefully with its reason ("the step budget (2) is
   spent", ...), its record still written (§6.9 "The executor"). A USD budget is refused at start when a
@@ -1620,7 +1591,7 @@ status <id>`) and how to stop it (`discipline run stop <id>`).
   groups, and the stop is recorded by `run stop` itself. Ctrl-C on a foreground run does the same. A run
   that ended (`done`), or whose process is gone, is refused in a line (a pid is the run's only while its
   command line is a discipline command). (Signalling the run's process, which ends its children's groups,
-  rather than signalling one group: assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md.)
+  rather than signalling one group.)
 - **`run resume RUN [--foreground] [--json]`** continues a stopped or crashed run from its events (§6.9
   "The executor"), detached as a start is, its output appended to the run's `output.log`; the lines a stop
   wrote are removed from the runs log first, so the resumed run's record is its only `kind: run` line. A
@@ -1636,7 +1607,7 @@ status <id>`) and how to stop it (`discipline run stop <id>`).
   permission denial of the write counts as right). It lists each probe's result, what the runner refuses
   or gets wrong, and a declared token or cost report it didn't give; exit 1 when anything is listed. A
   runner refused here (the fake runner outside tests) is listed as refused. (The probes' prompts and
-  checks: assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md.)
+  checks.)
 - **Never pushes** unless `commits.push` is `agent`, and never forces (the build pipeline's `push` stage
   and `run deliver`).
 
@@ -1660,8 +1631,7 @@ and, for a stall, the process table.
 - **Stalls:** a running node past its idle limit since its last event, when the run's processes gained
   no CPU time over one second (two samples of the process table, taken only when a node is past its
   limit): the idle rule of §6.9 "Runners", read from outside the run. CPU time anywhere in the run's
-  process tree counts for every node of it (assumed 2026-12-31, not confirmed;
-  docs/assumptions/dag-runner.md).
+  process tree counts for every node of it.
 - **`--watch`** redraws when an events file changes (polled twice a second, standard library only); one
   run's watch ends after the draw that shows it no longer running, the list's on Ctrl-C. **`--json`**
   prints one object (one per draw with `--watch`) with `shape: 1`: a run's `id, pipeline, scope, state,
@@ -1679,14 +1649,14 @@ and, for a stall, the process table.
   nodes that haven't finished are scheduled as the executor schedules them (in the order added, each
   kind's concurrency, never two with overlapping resources), a running node with what is left of its
   estimate; the concurrency is the most nodes of a kind seen running at once, at least the run's
-  `concurrency` option (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md). Nodes not
+  `concurrency` option. Nodes not
   added yet are weighted by how often they appeared before: a repair per builder, delta reviews per fixer
   (at most their bounds), and once per run a fixer after reviewers and a batch repair after builders. It
   is labelled a lower bound before the run's first batch closes (a build run: no commit finished; a review
   run: its reviewers not yet in the graph) and while a node has no history at all (counted as no time),
   and names the kinds whose history is thin (fewer than 5 earlier durations). The graph grows one step at
   a time, so the ETA covers the work the graph knows plus the expected growth, not rounds the plan hasn't
-  made yet (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md).
+  made yet.
 - **`discipline report`** ends with a section of the runs (`sig-runs`, "Runs of the DAG runner"), oldest
   first: each run's id, scope and target, the day it was made, its duration (so far, for a running one),
   cost and outcome (running, ended or stopped with the reason, and a delivery that didn't deliver), from
