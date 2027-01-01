@@ -32,7 +32,9 @@ when they want (dag-runner#a93 first); then phase 3 (a proposal of its own, harn
 <!-- The step being worked on now and the files it touches: written before the step starts, set back to
 "nothing" when it is done. A session that finds a step here knows the last one stopped in the middle
 of it, and checks those files for half-done edits before going on. -->
-nothing
+runner-benchmark/02-05 built by `discipline run build --proposal runner-benchmark --max 4 --budget usd=30
+--foreground` (the workflow's commit step times out: its shell cap is 10 min, the gate takes ~8.5). Its
+worktree is .discipline/worktrees/<run>; it delivers to main. Task 01 committed by hand (6b8c44c).
 
 ## Goal of this branch
 
