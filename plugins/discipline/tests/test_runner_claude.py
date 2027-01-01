@@ -7,6 +7,7 @@ in a temporary folder that prints a recorded case, so no model is called (E5, E1
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -53,8 +54,15 @@ import json, os, sys, time
 log = os.environ["STUB_LOG"]
 cases = json.loads(os.environ["STUB_CASES"])
 done = len(open(log).read().splitlines()) if os.path.exists(log) else 0
+def terminal():
+    try:
+        os.close(os.open("/dev/tty", os.O_RDWR))
+        return True
+    except OSError:
+        return False
 with open(log, "a") as f:
-    f.write(json.dumps({{"argv": sys.argv[1:], "stdin": sys.stdin.read(), "cwd": os.getcwd()}}) + "\\n")
+    f.write(json.dumps({{"argv": sys.argv[1:], "stdin": sys.stdin.read(), "cwd": os.getcwd(), "env": dict(os.environ),
+                        "tty": [os.isatty(n) for n in (0, 1, 2)], "terminal": terminal()}}) + "\\n")
 c = json.load(open(cases[min(done, len(cases) - 1)]))
 if c["limit"]:
     time.sleep(60)
@@ -189,6 +197,58 @@ class TestRecordedCases(unittest.TestCase):
         self.assertEqual(rc.billing({}, "nonsense"), "unknown")
         self.assertEqual(replay(case("success"), "api").usage["billing"], "api")
 
+    def test_billing_is_what_the_credentials_claude_code_uses_say(self):
+        """docs/SPEC.md §6.9 "Billing": a login token is the subscription, an API key the API, a cloud
+        provider the API; a gateway's token, or no credential in the environment, can't be told, so the
+        setting decides, else `unknown` (docs/proposals/runner-benchmark.md build step 1)."""
+        token = {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-x"}
+        self.assertEqual(rc.billing(token, None), "subscription")
+        self.assertEqual(rc.billing(token, "api"), "subscription", "what the environment says comes first")
+        self.assertEqual(rc.billing({**token, "ANTHROPIC_API_KEY": "k"}, None), "api", "Claude Code takes the key first")
+        self.assertEqual(rc.billing({"CLAUDE_CODE_USE_BEDROCK": "1", **token}, None), "api")
+        self.assertEqual(rc.billing({"CLAUDE_CODE_USE_VERTEX": "true"}, None), "api")
+        self.assertEqual(rc.billing({"CLAUDE_CODE_USE_BEDROCK": "0", **token}, None), "subscription")
+        self.assertEqual(rc.billing({"ANTHROPIC_AUTH_TOKEN": "g", "ANTHROPIC_API_KEY": "k", **token}, None), "unknown")
+        self.assertEqual(rc.billing({"ANTHROPIC_AUTH_TOKEN": "g"}, "api"), "api")
+        self.assertEqual(rc.billing({"CLAUDE_CODE_OAUTH_TOKEN": ""}, None), "unknown")
+        self.assertEqual(rc.billing({"HOME": "/home/someone"}, None), "unknown", "a stored login isn't read")
+        self.assertIsNone(rc.detected_billing({}))
+
+    def test_an_api_key_helper_outranks_the_login_token(self):
+        """An `apiKeyHelper` in the project's Claude Code settings comes before CLAUDE_CODE_OAUTH_TOKEN in
+        Claude Code's order, so the token tells nothing then (assumed 2026-12-31, not confirmed;
+        docs/assumptions/runner-benchmark.md)."""
+        token = {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-x"}
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.assertEqual(rc.billing(token, None, root), "subscription", "no settings: the token decides")
+            (root / ".claude").mkdir()
+            for name in ("settings.json", "settings.local.json"):
+                f = root / ".claude" / name
+                f.write_text('{"apiKeyHelper": "/bin/get-key"}', encoding="utf-8")
+                self.assertTrue(rc.has_key_helper(root), name)
+                self.assertIsNone(rc.detected_billing(token, root), name)
+                self.assertEqual(rc.billing(token, None, root), "unknown", name)
+                self.assertEqual(rc.billing(token, "api", root), "api", "the setting decides then")
+                self.assertEqual(rc.billing({**token, "ANTHROPIC_API_KEY": "k"}, None, root), "api")
+                f.unlink()
+            for text in ('{"apiKeyHelper": ""}', "[1]", "{not json", '{"model": "x"}'):
+                (root / ".claude" / "settings.json").write_text(text, encoding="utf-8")
+                self.assertFalse(rc.has_key_helper(root), text)
+                self.assertEqual(rc.billing(token, None, root), "subscription", text)
+        self.assertFalse(rc.has_key_helper(None))
+        self.assertEqual(rc.billing(token, None), "subscription", "no project: the token decides")
+
+    def test_the_runner_reads_the_helper_from_the_nodes_project(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / ".claude").mkdir()
+            (root / ".claude" / "settings.json").write_text('{"apiKeyHelper": "k.sh"}', encoding="utf-8")
+            runner = rc.ClaudeCodeRunner(executable="no-such-claude-xyz",
+                                         env={"CLAUDE_CODE_OAUTH_TOKEN": "t", "PATH": d}, plugin_dir=PLUGIN, root=root)
+            att = runner.attempt("reviewer", "p", None, root, None, r.Limits(), None)
+            self.assertEqual(att.usage["billing"], "unknown")
+
     def test_the_billing_setting_is_read_from_the_project_settings(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -243,6 +303,24 @@ class TestReadOutput(unittest.TestCase):
                                          "terminal_reason": "max_turns"}))
         self.assertEqual(r.classify(att, None).ending, "error")
         self.assertIn("error_max_turns, max_turns", att.error)
+
+
+class TestNodeEnv(unittest.TestCase):
+    def test_the_leaks_are_dropped_and_the_login_kept(self):
+        env = {"GIT_DIR": "/elsewhere/.git", "GIT_INDEX_FILE": "i", "CLAUDE_PROJECT_DIR": "/primary",
+               "CLAUDE_CODE_OAUTH_TOKEN": "t", "HOME": "/home/runner", "CLAUDE_CONFIG_DIR": "/cfg",
+               "ANTHROPIC_API_KEY": "k", "PATH": "/bin"}
+        out = rc.node_env(env)
+        self.assertEqual(out, {"CLAUDE_CODE_OAUTH_TOKEN": "t", "HOME": "/home/runner", "CLAUDE_CONFIG_DIR": "/cfg",
+                               "ANTHROPIC_API_KEY": "k", "PATH": "/bin"})
+        self.assertIn("GIT_DIR", env, "the caller's environment is left as it was")
+
+    def test_the_leaks_are_the_runs(self):
+        from discipline import run  # noqa: PLC0415  (the run module, only to compare its leaks)
+        from discipline import worktrees  # noqa: PLC0415  (where the one definition is)
+        self.assertEqual(set(rc.LEAKS), set(run.ENV_LEAKS))
+        self.assertIs(rc.LEAKS, worktrees.ENV_LEAKS, "one definition, not a copy")
+        self.assertIs(run.ENV_LEAKS, worktrees.ENV_LEAKS, "one definition, not a copy")
 
 
 class TestSubprocess(unittest.TestCase):
@@ -315,6 +393,46 @@ class TestSubprocess(unittest.TestCase):
                                                                             limits=r.Limits(poll=0.1))
         self.assertEqual(out["usage"]["billing"], "subscription")
 
+    def test_the_login_token_and_home_reach_every_node_and_bill_to_the_subscription(self):
+        """docs/proposals/runner-benchmark.md build step 1: in darkbench's container the login is a token in
+        the environment and `HOME` is outside the work; each attempt's claude gets both (the nudge's too),
+        never the GIT_* or CLAUDE_PROJECT_DIR that would point it elsewhere."""
+        stub = Stub(self.tmp, "prose-question", "nudged")
+        home = self.tmp / "home"
+        home.mkdir()
+        runner = self.runner(stub, CLAUDE_CODE_OAUTH_TOKEN="sk-ant-oat01-token", HOME=str(home),
+                             GIT_DIR=str(self.tmp / "other.git"), CLAUDE_PROJECT_DIR=str(self.tmp))
+        out = runner.run("builder", "pick", case("nudged")["schema"], self.work, limits=r.Limits(poll=0.1))
+        self.assertEqual(out["ending"], "ok")
+        self.assertEqual(out["usage"]["billing"], "subscription")
+        calls = stub.calls()
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertEqual(call["env"]["CLAUDE_CODE_OAUTH_TOKEN"], "sk-ant-oat01-token")
+            self.assertEqual(call["env"]["HOME"], str(home))
+            self.assertNotIn("GIT_DIR", call["env"])
+            self.assertNotIn("CLAUDE_PROJECT_DIR", call["env"])
+            self.assertEqual(Path(call["cwd"]).resolve(), self.work.resolve())
+
+    def test_no_tty_is_needed(self):
+        """The runner started with no terminal at all (standard input from /dev/null, output to pipes, a
+        session of its own, as in a container or under a detached run): claude gets no TTY and the attempt
+        ends as it does at a terminal."""
+        stub = Stub(self.tmp, "success")
+        script = (f"import json, sys; sys.path.insert(0, {str(PLUGIN / 'src')!r})\n"
+                  "from pathlib import Path\n"
+                  "from discipline import runner_claude as rc, runners as r\n"
+                  f"out = rc.ClaudeCodeRunner(env={{**{stub.env!r}, 'CLAUDE_CODE_OAUTH_TOKEN': 't'}}).run("
+                  f"'reviewer', 'p', {case('success')['schema']!r}, Path({str(self.work)!r}), limits=r.Limits(poll=0.1))\n"
+                  "print(json.dumps({'ending': out['ending'], 'billing': out['usage']['billing']}))\n")
+        ran = subprocess.run([sys.executable, "-c", script], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             start_new_session=True, timeout=120, check=False)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(json.loads(ran.stdout.strip().splitlines()[-1]), {"ending": "ok", "billing": "subscription"})
+        (call,) = stub.calls()
+        self.assertEqual(call["tty"], [False, False, False])
+        self.assertFalse(call["terminal"], "claude has no controlling terminal")
+
     def test_a_run_past_its_ceiling_is_ended(self):
         stub = Stub(self.tmp, "timeout")
         out = self.runner(stub).run("builder", "p", None, self.work,
@@ -376,6 +494,36 @@ class TestSubprocess(unittest.TestCase):
     def test_a_bad_billing_is_refused(self):
         with self.assertRaises(r.RunnerError):
             rc.ClaudeCodeRunner(billing="free")
+
+
+class TestHeadlessRun(unittest.TestCase):
+    def test_run_build_foreground_json_with_no_terminal_ends_with_one_result(self):
+        """docs/proposals/runner-benchmark.md build step 1: `run build --foreground --json` as a container
+        starts it (no TTY: standard input from /dev/null, a session of its own, no TERM, `HOME` outside the
+        work) ends with exit 0 and its result as the last line of standard output. The fake runner plays
+        the agents; the adapter's own headless path is TestSubprocess.test_no_tty_is_needed."""
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_run_build import CLEAN, RunRepo, builds  # noqa: PLC0415  (the run tests' repository)
+        from test_team import DISCIPLINE, clean_env  # noqa: PLC0415
+        repo = RunRepo()
+        self.addCleanup(repo.close)
+        with tempfile.TemporaryDirectory() as d:
+            script = Path(d) / "script.json"
+            script.write_text(json.dumps({"builder": [*builds("invoicing/01"), *builds("invoicing/02")],
+                                          "reviewer": [CLEAN] * 6}), encoding="utf-8")
+            home = Path(d) / "home"
+            home.mkdir()
+            env = {**clean_env(), r.FAKE_ENV: "1", r.FAKE_SCRIPT_ENV: str(script), "HOME": str(home),
+                   "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-token"}
+            for name in ("TERM", "COLUMNS", "LINES"):
+                env.pop(name, None)
+            ran = subprocess.run([DISCIPLINE, "run", "build", "--foreground", "--json"], cwd=repo.root, env=env,
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, start_new_session=True,
+                                 timeout=300, check=False)
+        self.assertEqual(ran.returncode, 0, ran.stderr + ran.stdout)
+        out = json.loads(ran.stdout.strip().splitlines()[-1])
+        self.assertEqual(out["committed"], ["invoicing/01", "invoicing/02"])
+        self.assertTrue(out["runId"])
 
 
 if __name__ == "__main__":

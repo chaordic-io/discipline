@@ -58,6 +58,9 @@ LOCK_TIMEOUT = 1800.0                      # seconds a delivery waits for the lo
 # Environment variables git exports to the hooks it runs; a git command started with them works on that
 # repository whatever its directory (E5).
 GIT_LEAKS = ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_PREFIX")
+# What no node of a run inherits, command or agent: these and `CLAUDE_PROJECT_DIR` would point it at another
+# checkout (`run.ENV_LEAKS`, `runner_claude.LEAKS`; one definition).
+ENV_LEAKS = (*GIT_LEAKS, "CLAUDE_PROJECT_DIR")
 
 
 class WorktreeError(RuntimeError):

@@ -56,7 +56,7 @@ from .graph import WHOLE_TREE, GraphError, Node
 
 SRC = Path(__file__).resolve().parents[1]
 OUTPUT_LINES = 200            # the end of a command's output a node keeps
-ENV_LEAKS = (*worktrees.GIT_LEAKS, "CLAUDE_PROJECT_DIR")
+ENV_LEAKS = worktrees.ENV_LEAKS
 TARGET_CWD = "@target"        # a command run in the worktree that has the run's target checked out
 RUNS_LOG = Path(".claude") / "review" / "runs.jsonl"   # the runs log, in the run's worktree
 PROMPTS = ".claude/build/prompts"                      # where the pipelines write their agents' --input files

@@ -1247,9 +1247,24 @@ sandbox). In one view, each part described below:
   its cache-creation plus cache-read tokens; the model is the `modelUsage` entry that cost the most
   (assumed 2026-12-31, not confirmed; docs/assumptions/dag-runner.md); the seconds are the run's own
   time. What claude doesn't report stays null.
-- **Billing:** `api` when `ANTHROPIC_API_KEY` is set, otherwise `runners.claude-code.billing` in the
-  project settings when it is one of `api`, `subscription`, `unknown` (below, "Roles to runners"),
-  otherwise `unknown`.
+- **The environment:** every `claude -p` the runner starts gets the environment the run has, less the
+  variables that would point it at another checkout (the `GIT_*` a hook exports and
+  `CLAUDE_PROJECT_DIR`, as for command nodes). The login reaches every agent node as it reaches the
+  workflow's one: a long-lived token in the environment (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude
+  setup-token`), or the credentials under `HOME` (or `CLAUDE_CONFIG_DIR`), wherever `HOME` is. No TTY is
+  needed: each attempt's standard input, output and error are pipes and it runs in a session of its own,
+  so a foreground run (`--foreground --json`) works in a container with standard input from `/dev/null`.
+- **Billing:** what the environment says Claude Code bills to, in Claude Code's own order of
+  credentials: `api` for a cloud provider (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`,
+  `CLAUDE_CODE_USE_FOUNDRY`) or for `ANTHROPIC_API_KEY`; `subscription` for a login token
+  (`CLAUDE_CODE_OAUTH_TOKEN`), unless the project's `.claude/settings.json` or `settings.local.json` sets
+  an `apiKeyHelper`, which Claude Code takes before the token: then the token tells nothing (the user's
+  settings under `HOME` aren't read; assumed 2026-12-31, not confirmed; docs/assumptions/runner-benchmark.md); a gateway's `ANTHROPIC_AUTH_TOKEN`, which Claude Code takes before both,
+  tells nothing (assumed 2026-12-31, not confirmed; docs/assumptions/runner-benchmark.md). When the
+  environment doesn't tell (a gateway, a key helper, or a login stored under `HOME`, which discipline
+  doesn't read), `runners.claude-code.billing` in the project settings when it is one of `api`, `subscription`,
+  `unknown` (below, "Roles to runners"), otherwise `unknown`. The cost is `total_cost_usd` whatever the
+  billing: the API list-price equivalent, not what a subscription is charged.
 - **Capabilities:** schema enforcement, read-only tools, resume, tokens and cost. A missing `claude`
   executable is an `error` ending that names it.
 - **Recorded outputs:** `tests/runner_cases/claude-code/` holds real outputs of `claude -p` (claude

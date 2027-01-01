@@ -18,8 +18,21 @@ prints.
   `budget` limit; `permission_denials` are the denials, each its tool and input; `session_id` is the
   session a nudge resumes (`--resume`); `total_cost_usd`, `usage` and `modelUsage` give the cost, the
   tokens and the model. `runners.classify` decides the ending, as for every adapter.
-- **Billing** (`billing`): `api` when `ANTHROPIC_API_KEY` is set, else the runner's `billing` setting
-  (`runners.claude-code.billing` in the project settings, when there is one), else `unknown`.
+- **The environment** (`node_env`): each `claude -p` gets the environment it runs with (this process's,
+  or the one given) less `LEAKS`, the variables that would point it at another checkout (the GIT_* a
+  hook exports, `CLAUDE_PROJECT_DIR`; `run.ENV_LEAKS`). Everything else reaches every node: the login
+  (`CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, or the credentials under `HOME` or
+  `CLAUDE_CONFIG_DIR`), `HOME` wherever it is, the API key. No TTY is needed: standard input, output and
+  error are pipes and each attempt runs in a session of its own (`runners.supervise`).
+- **Billing** (`billing`, `detected_billing`): what the environment says Claude Code bills to, in Claude
+  Code's own order of credentials: `api` for a cloud provider (`CLAUDE_CODE_USE_BEDROCK`, `_VERTEX`,
+  `_FOUNDRY`); nothing told for a gateway's `ANTHROPIC_AUTH_TOKEN`; `api` for `ANTHROPIC_API_KEY`;
+  `subscription` for a login token (`CLAUDE_CODE_OAUTH_TOKEN`), unless the project's `.claude/settings.json`
+  or `settings.local.json` sets an `apiKeyHelper`, which Claude Code takes before the token: then nothing is
+  told (the user's own settings under `HOME` aren't read). When the environment doesn't tell (a gateway, a
+  helper, or a login stored under `HOME`, which discipline doesn't read), the runner's `billing` setting
+  (`runners.claude-code.billing` in the project settings), else `unknown`. The cost is `total_cost_usd`
+  whatever the billing: the API list-price equivalent, not what a subscription is charged.
 """
 
 from __future__ import annotations
@@ -29,7 +42,7 @@ import os
 import shutil
 from pathlib import Path
 
-from . import config, plugin, runners
+from . import config, plugin, runners, worktrees
 from .runners import Attempt, Capabilities, Limits, RunnerError, register, usage
 
 NAME = "claude-code"
@@ -45,6 +58,15 @@ WRITING_ROLES: dict[str, str | None] = {
 READ_ONLY_ROLES = runners.READ_ONLY_ROLES
 DISALLOWED = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 API_KEY_ENV = "ANTHROPIC_API_KEY"
+GATEWAY_ENV = "ANTHROPIC_AUTH_TOKEN"   # a gateway's bearer token: what it bills to can't be told
+LOGIN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"  # `claude setup-token`'s long-lived login token: the subscription
+CLOUD_ENV = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
+FALSE_WORDS = ("", "0", "false", "no", "off")
+# What a node's claude never inherits: it would point it at another checkout (the same tuple as run.ENV_LEAKS).
+LEAKS = worktrees.ENV_LEAKS
+# Claude Code's settings files in a project; an `apiKeyHelper` in one outranks the login token.
+CLAUDE_SETTINGS = (Path(".claude") / "settings.json", Path(".claude") / "settings.local.json")
+HELPER_KEY = "apiKeyHelper"
 BUDGET_SUBTYPE = "error_max_budget_usd"
 
 
@@ -117,10 +139,51 @@ def setting_billing(root: Path | str | None) -> str | None:
     return value if value in runners.BILLING else None
 
 
-def billing(env: dict, setting: str | None) -> str:
-    """`api` when the environment has an API key, else the setting, else `unknown`."""
+def node_env(env: dict) -> dict:
+    """The environment a node's `claude -p` runs with: `env` less `LEAKS` (module docstring)."""
+    return {k: v for k, v in env.items() if k not in LEAKS}
+
+
+def _on(value) -> bool:
+    return isinstance(value, str) and value.strip().lower() not in FALSE_WORDS
+
+
+def has_key_helper(root: Path | str | None) -> bool:
+    """Whether the project's Claude Code settings under `root` (`CLAUDE_SETTINGS`) set an `apiKeyHelper`.
+    False without a root; a file that is missing or isn't a JSON object sets nothing."""
+    if root is None:
+        return False
+    for name in CLAUDE_SETTINGS:
+        try:
+            data = json.loads((Path(root) / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):  # a missing or unreadable file sets no helper
+            continue
+        if isinstance(data, dict) and data.get(HELPER_KEY):
+            return True
+    return False
+
+
+def detected_billing(env: dict, root: Path | str | None = None) -> str | None:
+    """What `env` says Claude Code bills to, in its order of credentials (module docstring): `api`,
+    `subscription`, or None when it doesn't tell. `root` is the project whose `.claude/settings*.json` may
+    set an `apiKeyHelper`, which outranks the login token."""
+    if any(_on(env.get(name)) for name in CLOUD_ENV):
+        return "api"
+    if env.get(GATEWAY_ENV):
+        return None
     if env.get(API_KEY_ENV):
         return "api"
+    if env.get(LOGIN_ENV):
+        return None if has_key_helper(root) else "subscription"
+    return None
+
+
+def billing(env: dict, setting: str | None, root: Path | str | None = None) -> str:
+    """What the environment says (`detected_billing`, with the project at `root`), else the setting, else
+    `unknown`."""
+    found = detected_billing(env, root)
+    if found:
+        return found
     return setting if setting in runners.BILLING else "unknown"
 
 
@@ -222,7 +285,7 @@ def read_output(stdout: str, stderr: str = "", limit: str | None = None, seconds
 class ClaudeCodeRunner(runners.Runner):
     """`claude -p` as a runner (module docstring). `executable` is the `claude` to run (looked up on the
     environment's PATH), `billing` overrides the setting, `env` the environment it runs with (default:
-    this process's), `plugin_dir` the plugin it loads (default: `plugin_folder()`; checked before each
+    this process's; less `LEAKS`, `node_env`), `plugin_dir` the plugin it loads (default: `plugin_folder()`; checked before each
     attempt), `root` where the project settings are read (default: the node's directory). `calls` records each command line it ran."""
     name = NAME
     capabilities = Capabilities(schema=True, read_only=True, resume=True, tokens=True, cost=True)
@@ -237,8 +300,9 @@ class ClaudeCodeRunner(runners.Runner):
 
     def attempt(self, role: str, prompt: str, schema: dict | None, cwd: Path, model: str | None,
                 limits: Limits, session: str | None) -> Attempt:
-        env = dict(os.environ if self.env is None else self.env)
-        billed = billing(env, self.billing or setting_billing(self.root or cwd))
+        env = node_env(os.environ if self.env is None else self.env)
+        root = self.root or cwd
+        billed = billing(env, self.billing or setting_billing(root), root)
         try:
             agent_for(role)  # an unknown role is named before anything else
             argv = command(role, schema, model, session, self.executable, plugin_folder(env, self.plugin_dir))

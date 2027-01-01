@@ -1,6 +1,6 @@
 ---
 title: The runner benchmark - the workflows against discipline run, on darkbench and on seeded review defects, then the workflows deprecated
-status: accepted             # proposal | accepted | building | built | dropped
+status: building             # proposal | accepted | building | built | dropped
 date: 2026-12-31
 accepted-by: [maintainer]    # who accepted it (names or roles); set by `discipline proposals accept`
 accepted: 2026-12-31         # the date it was accepted
