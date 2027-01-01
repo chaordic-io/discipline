@@ -31,7 +31,7 @@ STATUS. Nothing pushed. Phase 3: docs/proposals/runner-benchmark.md accepted 202
 <!-- The step being worked on now and the files it touches: written before the step starts, set back to
 "nothing" when it is done. A session that finds a step here knows the last one stopped in the middle
 of it, and checks those files for half-done edits before going on. -->
-nothing
+Overnight 2027-01-01/02 (maintainer asleep): phases 5-8 built in order by `discipline run build` (no USD budget, decision 2027-01-01-phases-5-8-are-built-before-phase-4...); darkbench's discipline-runner-arm loop, then smoke runs and the pilot (runner-benchmark/06); stop before the full run.
 
 ## Goal of this branch
 
