@@ -25,7 +25,9 @@ never Anthropic ones (`claude-*`):
   (copilot-and-pi-runners/06), and darkbench's build half on Copilot (copilot-and-pi-runners/07);
 - Pi on the `github-copilot` provider (copilot-and-pi-runners §Q-a 3) the same.
 
-Which OpenAI model: the spike (copilot-and-pi-runners/01) picks the one with the lowest cost on the
+The candidates are the maintainer's, from experience (2027-01-01): "The 6.2 and 6.3 series (both sol
+and astra) have been capable": `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.3-sol` (if offered) and
+`gpt-6.3-astra`. Which of them: the spike (copilot-and-pi-runners/01) picks the one with the lowest cost on the
 allowance among Copilot's current top GPT models for coding (GitHub's models-and-pricing page, read
 then, not from memory), records it as an assumption for the maintainer to confirm, and pins it in
 `runners:` rather than leaving Copilot's default, which may be an Anthropic model. This is the

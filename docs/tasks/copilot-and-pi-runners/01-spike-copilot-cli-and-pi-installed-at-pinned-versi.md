@@ -23,7 +23,7 @@ name, an error, and Copilot's read-only allowlist at work. Settle every **(verif
 inputs. If `-p` can't resume a session in either CLI, stop and say so: §3.1's check needs resume.
 Done: the fixtures, §2 without open (verify) points, one line per fixture saying what it shows.
 
-Models: on the Copilot allowance, OpenAI (`gpt-*`) models only, never `claude-*`, for `copilot` and for Pi on `github-copilot` (decision 2027-01-01-on-the-copilot-allowance-agents-use-openai-models-not-anthro); pick the cheapest capable GPT model from GitHub's models-and-pricing page, record it as an assumption, and pin it in this repository's `runners:`.
+Models: on the Copilot allowance, OpenAI (`gpt-*`) models only, never `claude-*`, for `copilot` and for Pi on `github-copilot` (decision 2027-01-01-on-the-copilot-allowance-agents-use-openai-models-not-anthro); pick the cheapest on the allowance among the maintainer's candidates, the gpt-6.2 and gpt-6.3 series (sol and astra), from GitHub's models-and-pricing page, record it as an assumption, and pin it in this repository's `runners:`.
 
 <!-- What to build, precisely enough for an agent that knows nothing else: the proposal's build step,
 the spec sections and decisions it rests on, and what done looks like (the acceptance tests). -->
