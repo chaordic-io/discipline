@@ -1036,10 +1036,10 @@ runs get their own worktrees already in this phase, and the runner needs no sand
 (`plugins/discipline/workflows/build-loop.js`, `review-loop.js`, on Claude Code's workflow runtime) stay
 the default until phase 3's benchmark compares them with the runner (harness-independence §Q-a 3):
 `/discipline:build-loop` and `/discipline:review-loop` run them, and Claude Code is the only harness
-either runs on so far. The benchmark, the adapters for Codex, Copilot and Pi, a worktree for every node
+either runs on so far. The benchmark, the adapters for Copilot and Pi, a worktree for every node
 with rebase, squash and pull-request delivery, `AGENTS.md` and `.discipline/` as the method's home, the
-retro's triggers and autonomy, and starting on acceptance are later phases, each a proposal of its own,
-in that order (harness-independence §7).
+retro's triggers and autonomy, starting on acceptance, and then the adapters for Codex and Antigravity
+are later phases, each a proposal of its own, in that order (harness-independence §7).
 
 **What phase 1 built** (tasks harness-independence/01 to 04), the groundwork every later phase needs,
 in the CLI and its records, so it holds whatever runs the agents:

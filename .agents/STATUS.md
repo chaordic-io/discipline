@@ -59,11 +59,14 @@ proposal and decisions, and who ordered it, with the date. -->
       in 17 min for $2.06; the two earlier attempts ($0.26) found the fixes a366c4b and 870ff41
       (assumption dag-runner#a93). **Next:** phase 3;
    2. phase 3: the benchmark of the workflows against the runner, then the workflows deprecated;
-   3. phase 4: the Codex, Copilot, Pi and Antigravity adapters, with their cost and billing per step;
+   3. phase 4: the Copilot and Pi adapters, with their cost and billing per step (Codex and
+      Antigravity moved to phase 9, maintainer 2027-01-01);
    4. phase 5: worktrees for every node, rebase and squash delivery, PRs and merge queues, detect then ask;
    5. phase 6: `AGENTS.md` and `.discipline/`, with the migration;
    6. phase 7: the retro's triggers and self-sizing, loop-time signals, the shift-left ladder, autonomy;
    7. phase 8: starting on acceptance (local watcher, CI job); later, removing the workflows.
+      **0.9.0 is released once phase 8 is done** (maintainer, 2027-01-01);
+   8. phase 9 (after 0.9.0): the Codex and Antigravity adapters.
 
 ## Branches in flight
 

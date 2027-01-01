@@ -471,11 +471,12 @@ Each gets a proposal of its own, built in this order, citing this one for its di
 |---|---|---|
 | 2 | The DAG runner, pipeline files, `run status` with ETA, the Claude Code adapter (parity with the workflows); a worktree and branch per run, claims, delivery by merge (docs/proposals/dag-runner.md) | 1 |
 | 3 | The benchmark of the workflows against the runner; then the workflows deprecated | 2 |
-| 4 | The Codex, Copilot, Pi and Antigravity adapters, roles mapped to runners, cost and billing per step | 2 |
+| 4 | The Copilot and Pi adapters, roles mapped to runners, cost and billing per step | 2 |
 | 5 | Worktrees for every node, delivery by rebase and squash, pull requests and merge queues, detect then ask (run worktrees and merge moved to phase 2) | 2 |
 | 6 | `AGENTS.md` and `.discipline/`, with the migration | 2 |
 | 7 | The retro's triggers and self-sizing, loop-time signals, the shift-left ladder, autonomy levels | 1, 2 |
 | 8 | Starting on acceptance (local watcher, CI job); later, removing the workflows | 3, 5 |
+| 9 | The Codex and Antigravity adapters (after 0.9.0, which is released once phase 8 is done) | 4 |
 
 ## Q. Questions for the user
 
@@ -530,6 +531,9 @@ The maintainer, 2026-12-28, in the conversation this proposal came from:
     2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner-needs). §3.3 "Permissions" and
     §3.6 are read with that change.
 - Accepted by maintainer, 2026-12-28.
+12. **2027-01-01:** the maintainer narrowed phase 4 to Copilot (a licence is there) and Pi (independent of
+    the AI provider); Codex and Antigravity move to a new phase 9. 0.9.0 is released once phase 8 is done.
+    (docs/decisions/2027-01-01-phase-4-is-copilot-and-pi-codex-and-antigravity-move-to-phas.md)
 
 ## Built
 
