@@ -1,9 +1,9 @@
 ---
 title: Parallel tests - this repository's gate runs its test modules in parallel processes
-status: proposal             # proposal | accepted | building | built | dropped
+status: accepted             # proposal | accepted | building | built | dropped
 date: 2027-01-01
-accepted-by:                 # who accepted it (names or roles); set by `discipline proposals accept`
-accepted:                    # the date it was accepted
+accepted-by: [maintainer]    # who accepted it (names or roles); set by `discipline proposals accept`
+accepted: 2027-01-01         # the date it was accepted
 area: [gate]
 decisions: []                # the docs/decisions/ files this proposal led to
 ---
@@ -150,5 +150,6 @@ All three change the gate's own definition: one task each, committed alone.
 
 The maintainer, 2027-01-01: every recommendation: (1) `min(cores, 8)` processes; (2) the slowest first,
 from the last run's durations in a git-ignored file; (3) `make test-serial` kept.
+- Accepted by maintainer, 2027-01-01. Recommendations accepted.
 
 ## Built
