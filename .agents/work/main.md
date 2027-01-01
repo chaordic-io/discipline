@@ -31,7 +31,7 @@ STATUS. Nothing pushed. Phase 3: docs/proposals/runner-benchmark.md accepted 202
 <!-- The step being worked on now and the files it touches: written before the step starts, set back to
 "nothing" when it is done. A session that finds a step here knows the last one stopped in the middle
 of it, and checks those files for half-done edits before going on. -->
-nothing
+Writing the phase 5-8 proposals (harness-independence §7) while the pilot waits: docs/proposals/node-worktrees-and-delivery.md, agents-md-and-discipline-home.md, retro-triggers-and-autonomy.md, start-on-acceptance.md (one agent each, uncommitted until reviewed).
 
 ## Goal of this branch
 
