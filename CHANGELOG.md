@@ -112,13 +112,16 @@ The Codex, Copilot and Pi adapters are later phases, each a proposal of its own.
     a stopped or crashed run from its events; `discipline run deliver` retries a delivery that waited;
     `discipline run doctor [--runner R]` probes each mapped runner headless. `discipline report` gains a
     section of the runs.
-  - **A foreground run's exit** (task dag-runner/16; decisions
-    docs/decisions/2027-01-01-a-foreground-run-exits-3-when-it-stopped-with-work-left.md and
-    docs/decisions/2027-01-01-a-build-run-s-result-says-nothingleft-when-its-plan-had-noth.md): 0 when the run
-    ended with nothing left to do (a build whose plan had nothing more to pick, whatever its task limit), 3 when it
-    stopped with work left (a budget, the task limit, a failing gate after its repair, an incomplete review, a
-    delivery that waits, a task waiting for approval), 1 for a refusal, a failed run or a stop. Scripts and CI
-    that ran `discipline run ... --foreground` and expected 0 after a stop with work left now get 3.
+  - **A foreground run's exit** (tasks dag-runner/16 and dag-runner/18; decisions
+    docs/decisions/2027-01-01-a-foreground-run-exits-3-when-it-stopped-with-work-left.md,
+    docs/decisions/2027-01-01-a-build-run-s-result-says-nothingleft-when-its-plan-had-noth.md and
+    docs/decisions/2027-01-01-a-foreground-build-whose-remaining-tasks-all-wait-exits-3.md): 0 when the run
+    ended with nothing left to do (a build whose last plan had nothing ready and nothing waiting, whatever its
+    task limit), 3 when it stopped with work left (a budget, the task limit, a failing gate after its repair,
+    an incomplete review, a delivery that waits, a task waiting for approval, a task still waiting on a
+    dependency or a question), 1 for a refusal, a failed run or a stop. Scripts and CI that ran
+    `discipline run ... --foreground` and expected 0 after a stop with work left, or after a build that
+    stopped with every remaining task waiting, now get 3.
   - **Build runs scoped to proposals** (task dag-runner/13): `discipline run build --proposal P ...` builds
     and slices only those proposals' tasks; a name that is no proposal on the target branch is refused at
     start, and the scope goes into `run.json` and `run status`. `discipline build plan --proposal P ...`

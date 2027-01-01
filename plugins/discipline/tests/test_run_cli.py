@@ -173,6 +173,26 @@ class RunCliTest(unittest.TestCase):
         self.one_line_refusal(self.cli(r, "build", "--target", "nope", "--foreground"), 1)
         self.assertEqual(self.cli(r, "review", "--foreground", script=REVIEWS).returncode, 0, "nothing stale left to review")
 
+    def test_a_build_whose_remaining_task_waits_on_a_task_outside_its_proposals_exits_3(self):
+        """Task dag-runner/18 (docs/decisions/2027-01-01-a-foreground-build-whose-remaining-tasks-all-wait-exits-3.md):
+        `--proposal invoicing` builds invoicing/01; invoicing/02 depends on shipping/01, outside the run, so the last
+        plan had nothing ready but a task waiting: work left, exit 3, not the 0 of nothing left."""
+        r = self.repo()
+        r.write("docs/proposals/shipping.md", (r.root / "docs/proposals/invoicing.md").read_text().replace("Invoicing", "Shipping"))
+        r.ok("tasks", "new", "Rates", "--proposal", "shipping", "--owns", "src/shipping/", "tests/shipping/")
+        pages = next((r.root / "docs/tasks").glob("invoicing/02-*.md"))
+        pages.write_text(pages.read_text().replace("depends-on: []", "depends-on: [shipping/01]", 1))
+        self.assertIn("depends-on: [shipping/01]", pages.read_text())
+        r.commit("invoicing/02 waits on shipping/01")
+        out = self.json_of(self.cli(r, "build", "--proposal", "invoicing", "--foreground", "--json",
+                                    script={"builder": builds("invoicing/01"), **REVIEWS}), run.WORK_LEFT)
+        self.assertEqual(out["committed"], ["invoicing/01"])
+        self.assertTrue(out["stopped"].startswith("nothing ready"), out["stopped"])
+        self.assertIn("invoicing/02", json.dumps(out["waiting"]))
+        self.assertEqual(r.status("invoicing/02"), "ready")
+        self.assertEqual(self.cli(r, "build", "--proposal", "invoicing", "--foreground", script={}).returncode, run.WORK_LEFT,
+                         "still waiting: still work left")
+
     def test_a_task_limit_equal_to_the_tasks_left_exits_0_with_nothing_left(self):
         """Regression (task dag-runner/16): the run that builds the last ready task with `--max 1` ended with
         nothing left, so it exits 0 and says so, not 'task limit reached' with exit 3."""
@@ -429,7 +449,8 @@ class NothingLeftTest(unittest.TestCase):
         self.assertTrue(run.nothing_left("build", {**done, "stopped": "nothing ready: every remaining task waits"}))
         for extra in ({"nothingLeft": False}, {"nothingLeft": None}, {"budget": "the step budget (2) is spent"},
                       {"awaitingApproval": ["p/01"]}, {"approvedUncommitted": ["p/01"]}, {"reviewHeld": ["p/01"]},
-                      {"reviewPending": ["p/01"]}, {"deliveryWaits": "a local change"}, {"failures": [{"id": "p/01"}]}):
+                      {"reviewPending": ["p/01"]}, {"deliveryWaits": "a local change"}, {"failures": [{"id": "p/01"}]},
+                      {"waiting": [{"id": "p/02", "reason": "waits for q/01"}]}):
             self.assertFalse(run.nothing_left("build", {**done, **extra}), extra)
         self.assertFalse(run.nothing_left("build", {"stopped": "nothing left to build"}), "the message alone says nothing")
         self.assertFalse(run.nothing_left("build", {"stopped": "task limit reached (1)", "failures": []}))

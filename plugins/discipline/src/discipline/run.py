@@ -1141,14 +1141,16 @@ WORK_LEFT = 3   # a foreground run's exit when it stopped with work left (docs/S
 
 # What in a build run's result says it stopped with work left: a budget spent, a task waiting for a person's
 # approval, approved but uncommitted, held for a review run or still awaiting review, a delivery that waits,
-# a failure (a gate failing after its repair, a delivery that stopped).
-BUILD_LEFT = ("budget", "awaitingApproval", "approvedUncommitted", "reviewHeld", "reviewPending", "deliveryWaits", "failures")
+# a failure (a gate failing after its repair, a delivery that stopped), a task its last plan left waiting (on a
+# dependency outside the run or a question: docs/decisions/2027-01-01-a-foreground-build-whose-remaining-tasks-all-wait-exits-3.md).
+BUILD_LEFT = ("budget", "awaitingApproval", "approvedUncommitted", "reviewHeld", "reviewPending", "deliveryWaits", "failures",
+              "waiting")
 
 
 def nothing_left(kind: str, out: dict) -> bool:
     """Whether a run ended with nothing left to do, read from its result's fields, never its message: a build
     whose last plan had nothing more to build (`nothingLeft`, which the task limit, a stop and every early end
-    leave out) and nothing of BUILD_LEFT; a review that ran to its end (not aborted, not stopped by the usage
+    leave out) and nothing of BUILD_LEFT (so nothing it left waiting: tasks not in the plan, drafts, don't count); a review that ran to its end (not aborted, not stopped by the usage
     guard or a budget, every unit marked, its record written, its gate not failing) with no stale unit left."""
     if not isinstance(out, dict):
         return False
