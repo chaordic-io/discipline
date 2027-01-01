@@ -1,9 +1,9 @@
 ---
 title: The retro runs itself, sizes itself and earns autonomy - harness-independence phase 7
-status: proposal             # proposal | accepted | building | built | dropped
+status: accepted             # proposal | accepted | building | built | dropped
 date: 2027-01-01
-accepted-by:                 # who accepted it (names or roles); set by `discipline proposals accept`
-accepted:                    # the date it was accepted
+accepted-by: [Wille Faler]   # who accepted it (names or roles); set by `discipline proposals accept`
+accepted: 2027-01-01         # the date it was accepted
 area: [method, build]
 decisions: []                # the docs/decisions/ files this proposal led to
 ---
@@ -293,5 +293,6 @@ Wille Faler, 2027-01-01, asked as multiple choice.
 5. (a) A kind that comes back twice after its rung is proposed for the next rung up.
 6. (a) `run status` shows `slow` and `over budget`, recorded for the retro; nothing acted on.
 7. (a) The `retro` stage is in the default build pipeline, the trigger skipping most runs.
+- Accepted by Wille Faler, 2027-01-01. Recommendations accepted.
 
 ## Built
