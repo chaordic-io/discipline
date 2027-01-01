@@ -34,7 +34,7 @@ scriptCheckable: ''
 deltaFocus: bugs or regressions introduced, new code without tests (or tests that don't assert the behaviour), and tests weakened or re-pinned to match the code without a spec change or decision behind it
 
 # Which files are tests: fnmatch globs, as in units.yaml.
-testGlobs: [plugins/discipline/tests/**]
+testGlobs: [plugins/discipline/tests/**, bench/tests/**]
 
 # The build loop:
 # - `concurrency`: tasks built at once; more than 1 builds in parallel worktrees.

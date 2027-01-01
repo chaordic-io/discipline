@@ -33,6 +33,7 @@ roots:
   - LICENSE
   - Makefile
   - .github/
+  - bench/
 
 # The units, in priority order for never-reviewed ones: put security-sensitive units first. Each has:
 # - `id`; `include` and `exclude` (globs; `exclude` wins over `include`);
@@ -208,3 +209,15 @@ units:
       - Makefile
       - .github/**
     lenses: [supply-chain, security, contracts, architecture]
+  # The runner benchmark's tools (docs/proposals/runner-benchmark.md): this repository's evidence, not the
+  # plugin. Its driver starts harnesses with full permissions, so security applies.
+  - id: bench
+    include:
+      - bench/**
+    lenses:
+      - security
+      - behaviour
+      - tests
+      - architecture
+      - duplication
+      - simplicity

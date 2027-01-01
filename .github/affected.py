@@ -13,7 +13,9 @@ second), then the unit tests chosen by `select`:
 - a test module: itself;
 - any other file (hooks, workflows, skills, templates, README, CHANGELOG, manifests): the tests whose
   source names it (its file name, or the skill's folder for a skill), else `test_plugin` (the claims);
-- the gate's own definition (Makefile, this script, CI, pyproject): the full gate.
+- the gate's own definition (Makefile, this script, CI, pyproject): the full gate;
+- a file under `bench/` (the runner benchmark's tools, not the plugin), or a CLI module `bench/` imports
+  (transitively, as above): `bench/`'s own tests too (`bench_affected`).
 
 Exit status: that of the first check that fails, else 0; 2 on usage.
 """
@@ -28,6 +30,7 @@ from pathlib import Path
 PLUGIN = "plugins/discipline"
 SRC = f"{PLUGIN}/src/discipline/"
 TESTS = f"{PLUGIN}/tests/"
+BENCH = "bench/"
 ENTRY = {"cli", "__main__", "__init__"}
 FULL = ("Makefile", ".github/affected.py", ".github/workflows/", f"{PLUGIN}/pyproject.toml")
 # The names list is either parenthesised (and may span lines) or runs to the end of the line; comments are
@@ -70,6 +73,8 @@ def select(files: list[str], root: Path) -> list[str] | None:
     tests = {p.stem: p.read_text() for p in (root / TESTS).glob("test_*.py")}
     chosen: set[str] = set()
     for f in files:
+        if f.startswith(BENCH):
+            continue  # bench/ has its own tests (`bench_affected`), not the plugin's claims
         if f.startswith(FULL) or f.startswith(f"{PLUGIN}/bin/"):
             return None
         if f.startswith(SRC) and f.endswith(".py"):
@@ -90,6 +95,18 @@ def select(files: list[str], root: Path) -> list[str] | None:
     return sorted(f"tests.{t}" for t in chosen)
 
 
+def bench_affected(files: list[str], root: Path) -> bool:
+    """Whether the changed files call for `bench/`'s tests: a file under `bench/`, or a CLI module that
+    `bench/` imports, directly or through the modules it imports."""
+    if any(f.startswith(BENCH) for f in files):
+        return True
+    used: set[str] = set()
+    for p in (root / BENCH).rglob("*.py"):
+        used |= imports(p.read_text())
+    changed = {Path(f).stem for f in files if f.startswith(SRC) and f.endswith(".py")}
+    return any(importers(m, root) & used for m in changed)
+
+
 def main(argv: list[str]) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
@@ -103,11 +120,18 @@ def main(argv: list[str]) -> int:
     for step in steps:
         if (rc := subprocess.run(step, cwd=root).returncode) != 0:
             return rc
-    if not chosen:
+    bench = bench_affected(argv, root)
+    if not chosen and not bench:
         print("affected: no tests for these files")
         return 0
-    print("affected:", " ".join(chosen), flush=True)
-    return subprocess.run([sys.executable, "-m", "unittest", *chosen], cwd=root / PLUGIN).returncode
+    if chosen:
+        print("affected:", " ".join(chosen), flush=True)
+        if (rc := subprocess.run([sys.executable, "-m", "unittest", *chosen], cwd=root / PLUGIN).returncode) != 0:
+            return rc
+    if bench:
+        print("affected: bench/ tests", flush=True)
+        return subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests"], cwd=root / BENCH).returncode
+    return 0
 
 
 if __name__ == "__main__":

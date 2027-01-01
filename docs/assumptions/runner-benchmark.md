@@ -50,4 +50,35 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Other:
   <!-- review: {"file": "plugins/discipline/src/discipline/runner_claude.py", "lens": "behaviour", "title": "An apiKeyHelper in Claude Code's settings outranks CLAUDE_CODE_OAUTH_TOKEN, but detected_billing records the subscription", "unit": "records"} -->
 
+- [ ] **A7. How is the sample split across lenses?** — built (task runner-benchmark/02 · bench/bench.py allocate())
+  §3.3 says 'stratified by lens' but not how. The built option keeps overall recall close to the real lens mix and still gives rare lenses one case each.
+  - [x] One case per lens first, then the rest in proportion to what each lens has left (largest remainder, ties by name) _(recommended, built)_
+  - [ ] Purely in proportion to each lens's size
+  - [ ] The same number per lens
+  - [ ] Other:
+
+- [ ] **A8. Are known non-issues whose tree is unreachable, or whose unit or lens is gone, skipped like cases?** — built (task runner-benchmark/02 · bench/bench.py harvest())
+  §3.3 gives the skip rules only for cases.
+  - [x] Yes: the same skip rules, counted separately under skipped.nonIssues _(recommended, built)_
+  - [ ] Keep them, with the tree marked unreachable, because matching by file, line and kind may not need the tree
+  - [ ] Other:
+
+- [ ] **A9. Is a case whose unit still exists but no longer has the finding's lens skipped?** — built (task runner-benchmark/02 · bench/bench.py skip_reason())
+  The driver reviews each case with only that unit and its lenses pending, so such a case couldn't be reviewed with its lens.
+  - [x] Yes, counted as missingLens _(recommended, built)_
+  - [ ] No: only a missing unit is skipped
+  - [ ] Other:
+
+- [ ] **A10. What about findings the fixer rejected (reason starting `fixer:`)?** — built (task runner-benchmark/02 · bench/bench.py harvest())
+  §3.3 says refuted findings become non-issues. A fixer's rejection is a confirmed defect left unfixed, which is what signals.category calls `rejected` rather than `refuted`.
+  - [x] Neither a case nor a known non-issue; only counted under `other` _(recommended, built)_
+  - [ ] Treat them as known non-issues
+  - [ ] Other:
+
+- [ ] **A11. What form do the case files take?** — built (task runner-benchmark/02 · bench/bench.py cmd_harvest())
+  The brief says 'case files' without a format. Task 03's driver and task 05's pre-registration can read either.
+  - [x] JSON-lines files in --out (default bench/cases/): cases.jsonl, non-issues.jsonl, sample.jsonl, and harvest.json for the counts _(recommended, built)_
+  - [ ] One JSON file per case
+  - [ ] Other:
+
 ## Settled

@@ -32,9 +32,12 @@ when they want (dag-runner#a93 first); then phase 3 (a proposal of its own, harn
 <!-- The step being worked on now and the files it touches: written before the step starts, set back to
 "nothing" when it is done. A session that finds a step here knows the last one stopped in the middle
 of it, and checks those files for half-done edits before going on. -->
-runner-benchmark/02-05 built by `discipline run build --proposal runner-benchmark --max 4 --budget usd=30
---foreground` (the workflow's commit step times out: its shell cap is 10 min, the gate takes ~8.5). Its
-worktree is .discipline/worktrees/<run>; it delivers to main. Task 01 committed by hand (6b8c44c).
+runner-benchmark/02 (bench/ harvest) built in run 20270101-121202-a94d, which stopped on the gate's files;
+its work brought into this checkout, the bench unit, root and testGlob added by hand (task 02 owns
+project.yaml and units.yaml), verified with --strict. Now: the review loop (wf_64d6cb77-f51) over units
+bench and packaging, its fixer editing in this checkout; then `discipline build commit runner-benchmark/02
+--reviewed` by hand (the workflow's 10-min shell cap), then `discipline run build --proposal
+runner-benchmark` for 03-05.
 
 ## Goal of this branch
 

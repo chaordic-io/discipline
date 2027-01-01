@@ -8,6 +8,7 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
+| 2027-01-01 | [bench/ reads the review records through the plugin's library from the checkout](decisions/2027-01-01-bench-reads-the-review-records-through-the-plugin-s-library-.md) | technical | agent | review |  |
 | 2026-12-31 | [The runner's command nodes run the CLI in the run's worktree](decisions/2026-12-31-the-runner-s-command-nodes-run-the-cli-in-the-run-s-worktree.md) | technical | agent | build |  |
 | 2026-12-31 | [The run graph bounds growth along the chain of expansions, and logs each change as one event line](decisions/2026-12-31-the-run-graph-bounds-growth-along-the-chain-of-expansions-an.md) | technical | agent | build |  |
 | 2026-12-31 | [The role mapping's names and capabilities are checked by runners.py, its types by the config schema](decisions/2026-12-31-the-role-mapping-s-names-and-capabilities-are-checked-by-run.md) | technical | agent | build |  |

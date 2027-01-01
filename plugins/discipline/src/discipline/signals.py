@@ -939,6 +939,28 @@ def added_lines(root: Path, old: str, new: str, path: str) -> list[tuple[int, in
     return out
 
 
+def raised_rows(history: list[dict]) -> dict[tuple, dict]:
+    """{(unit, file, title): the finding's first row}, the row it was raised with (the earliest `at`)."""
+    first: dict[tuple, dict] = {}
+    for h in sorted(history, key=lambda r: r.get("at") or 0):
+        first.setdefault((h.get("unit"), h.get("file"), h.get("title")), h)
+    return first
+
+
+def placement(f: dict, first: dict[tuple, dict]) -> tuple[dict, object, object]:
+    """Where a finding (a row of `outcomes`) was raised: (its first row, the tree it was raised on, its
+    line), each from the first row and, when that row lacks it, from the finding's latest row. Used by
+    `escaped_findings` and by the runner benchmark's harvest (bench/bench.py), so both place a finding
+    alike."""
+    raised = first.get((f.get("unit"), f.get("file"), f.get("title"))) or f
+    return raised, raised.get("run") or f.get("run"), raised.get("line") or f.get("line")
+
+
+def has_line(path, line) -> bool:
+    """Whether a finding names a file and a line in it (a positive integer, never a boolean)."""
+    return bool(path) and isinstance(line, int) and not isinstance(line, bool) and line >= 1
+
+
 def escaped_findings(root: Path, history: list[dict], ledger: list[dict], trees: list[dict], window_days: int,
                      since: int = 0, commits: list[dict] | None = None) -> tuple[list[dict], int, dict[str, int]]:
     """Findings in code the same lens passed before (docs/proposals/harness-independence.md §3.12): (the
@@ -960,9 +982,7 @@ def escaped_findings(root: Path, history: list[dict], ledger: list[dict], trees:
     unchanged one, and then counts."""
     window = window_days * DAY_MS
     commit_of = {c["tree"]: c["sha"] for c in (log(root) if commits is None else commits) if c.get("tree")}
-    first: dict[tuple, dict] = {}
-    for h in sorted(history, key=lambda r: r.get("at") or 0):
-        first.setdefault((h.get("unit"), h.get("file"), h.get("title")), h)
+    first = raised_rows(history)
     tree_at = {(t.get("unit"), t.get("at")): t.get("tree") for t in trees if t.get("tree")}
     passes: dict[tuple, list[dict]] = {}
     for r in ledger:
@@ -973,9 +993,9 @@ def escaped_findings(root: Path, history: list[dict], ledger: list[dict], trees:
     for f in outcomes(history):
         if category(f) not in ("fixed", "rejected") or review.is_question(f) or f["raisedAt"] < since:
             continue
-        raised = first.get((f.get("unit"), f.get("file"), f.get("title"))) or f
-        line, path, tree = raised.get("line") or f.get("line"), f.get("file"), raised.get("run") or f.get("run")
-        if not path or not isinstance(line, int) or isinstance(line, bool) or line < 1:
+        _, tree, line = placement(f, first)
+        path = f.get("file")
+        if not has_line(path, line):
             untold["noLine"] += 1
             continue
         if not isinstance(tree, str) or not tree or not tree_exists(root, tree):

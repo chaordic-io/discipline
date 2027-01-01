@@ -92,6 +92,28 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual(signals.judged("findings", 10, "nothing")["status"], "ok")
 
 
+class PlacementTest(unittest.TestCase):
+    """Where a finding was raised, shared by escaped_findings and bench/bench.py's harvest."""
+
+    def test_the_first_row_places_it_and_the_latest_fills_what_it_lacks(self):
+        history = [{"unit": "u", "file": "a.py", "title": "t", "at": 2, "run": "later", "line": 9, "status": "fixed"},
+                   {"unit": "u", "file": "a.py", "title": "t", "at": 1, "run": "first", "status": "open"},
+                   {"unit": "u", "file": "b.py", "title": "t", "at": 3, "line": 4}]
+        first = signals.raised_rows(history)
+        self.assertEqual(set(first), {("u", "a.py", "t"), ("u", "b.py", "t")})
+        f = {"unit": "u", "file": "a.py", "title": "t", "run": "later", "line": 9}
+        raised, tree, line = signals.placement(f, first)
+        self.assertEqual((raised["at"], tree, line), (1, "first", 9))
+        unknown = {"unit": "x", "file": "c.py", "title": "t", "run": "r", "line": 2}
+        self.assertEqual(signals.placement(unknown, first), (unknown, "r", 2))
+
+    def test_a_line_is_a_positive_integer_in_a_named_file(self):
+        self.assertTrue(signals.has_line("a.py", 1))
+        for path, line in (("a.py", 0), ("a.py", -1), ("a.py", True), ("a.py", None), ("a.py", "3"), ("a.py", 1.0),
+                           ("", 1), (None, 1)):
+            self.assertFalse(signals.has_line(path, line), (path, line))
+
+
 class ImportTest(unittest.TestCase):
     def test_signals_imports_the_tasks_command_module_lazily(self):
         """Imports between command modules are lazy (.agents/review-context.md): loading signals doesn't load tasks."""

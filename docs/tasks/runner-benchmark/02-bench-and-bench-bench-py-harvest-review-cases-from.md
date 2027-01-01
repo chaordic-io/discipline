@@ -1,14 +1,20 @@
 ---
 title: 'bench/ and bench/bench.py harvest: review cases from history.jsonl and refs/review/trees/, known non-issues, the stratified seeded sample; bench/ tests in the gate'
 proposal: docs/proposals/runner-benchmark.md
-status: ready                # draft | ready | building | built | blocked | dropped
-owns: [bench/, Makefile, .github/affected.py] # the paths this task changes; nobody else edits them meanwhile
+status: built                # draft | ready | building | built | blocked | dropped
+owns: [bench/, Makefile, .github/affected.py, .claude/review/project.yaml, .claude/review/units.yaml] # the paths this task changes; nobody else edits them meanwhile
 depends-on: []               # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 alone: yes                   # yes: committed in a batch of its own (migrations, shared configuration, the gate)
 spec: []                     # the docs/SPEC.md section(s)
 acceptance: [bench/tests/]   # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2027-01-01T12:12:03.680Z'
+base: 69d37416a73bac06a3aeb333adf2f043705a4998
+built: '2027-01-01T12:35:11.167Z'
+built-tree: dfe29bc6021b165171db8637ecc09621195d67c4
+units: [bench, packaging]
+blocked-by:
 ---
 
 ## Brief
@@ -33,3 +39,18 @@ determinism for one seed. The gate runs them.
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- `bench/bench.py harvest [--root] [--out] [--sample N --seed S] [--json]` writes `cases.jsonl`,
+  `non-issues.jsonl`, `sample.jsonl` (with a sample) and `harvest.json` (counts, skips by why, the
+  sample's strata) into `--out`, default `bench/cases/`; nothing is harvested into the repository by
+  this task. Case ids are stable (a hash of unit, lens, file, title and tree).
+- Findings are read through the plugin's library (decision
+  docs/decisions/2027-01-01-bench-reads-the-review-records-through-the-plugin-s-library-.md); the tree is
+  the first row's `run`, reachable only when pinned under `refs/review/trees/`.
+- Assumed (reported to the loop): the sample gives every lens one case, then the rest in proportion
+  (largest remainder); non-issues are skipped by the same rules as cases; a case whose unit lost its lens
+  is skipped too (`missingLens`); a fixer's rejection (`fixer: …`) is neither a case nor a non-issue.
+- `make test` runs `bench/`'s tests and `make lint` compiles `bench/`; `.github/affected.py` runs them
+  when `bench/` or a CLI module it imports changes (`bench_affected`).
+- Not done: covering `bench/` in a review unit. `discipline review cover` refuses it because `bench/` is
+  outside the units' `roots`, and `.claude/review/units.yaml` is not among this task's paths.
