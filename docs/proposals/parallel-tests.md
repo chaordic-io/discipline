@@ -148,4 +148,7 @@ All three change the gate's own definition: one task each, committed alone.
 
 ## Q-a. Answers
 
+The maintainer, 2027-01-01: every recommendation: (1) `min(cores, 8)` processes; (2) the slowest first,
+from the last run's durations in a git-ignored file; (3) `make test-serial` kept.
+
 ## Built
