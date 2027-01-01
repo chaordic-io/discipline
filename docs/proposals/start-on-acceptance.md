@@ -1,9 +1,9 @@
 ---
 title: Start on acceptance - a local watcher, a CI job, then the Claude Code workflows removed (harness-independence phase 8)
-status: proposal             # proposal | accepted | building | built | dropped
+status: accepted             # proposal | accepted | building | built | dropped
 date: 2027-01-01
-accepted-by:                 # who accepted it (names or roles); set by `discipline proposals accept`
-accepted:                    # the date it was accepted
+accepted-by: [Wille Faler]   # who accepted it (names or roles); set by `discipline proposals accept`
+accepted: 2027-01-01         # the date it was accepted
 area: [build, method]
 decisions: []                # the docs/decisions/ files this proposal led to
 ---
@@ -281,5 +281,6 @@ Wille Faler, 2027-01-01, asked as multiple choice.
 4. Answered "no default, ask", then made moot by 3: there is no CI template to hold a login.
 5. (a) The workflows are removed in the release after 0.9.0; the removal step waits for the 0.9.0 tag.
 6. (a) Documented systemd and launchd examples the person installs; nothing installed for them.
+- Accepted by Wille Faler, 2027-01-01. Recommendations accepted.
 
 ## Built
