@@ -535,6 +535,8 @@ PROJECT = Field(("map",), section="project settings", keys={
     "testGlobs": _strings(WARNING),
     "build": Field(("map",), level=WARNING, keys={
         "concurrency": _POSITIVE, "maxTasks": _POSITIVE,
+        # Minutes a delivery waits for the delivery lock (docs/SPEC.md §6.9; worktrees.delivery_wait).
+        "deliveryWait": _POSITIVE_NUMBER,
         "batch": Field(("map",), keys={"tasks": _POSITIVE, "lines": _POSITIVE})}),
     "commits": Field(("map",), level=WARNING, section="commits", keys={
         "by": _s(PROBLEM, allowed=("user", "agent")),

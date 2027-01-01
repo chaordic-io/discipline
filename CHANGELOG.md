@@ -112,6 +112,13 @@ The Codex, Copilot and Pi adapters are later phases, each a proposal of its own.
     a stopped or crashed run from its events; `discipline run deliver` retries a delivery that waited;
     `discipline run doctor [--runner R]` probes each mapped runner headless. `discipline report` gains a
     section of the runs.
+  - **A foreground run's exit** (task dag-runner/16; decisions
+    docs/decisions/2027-01-01-a-foreground-run-exits-3-when-it-stopped-with-work-left.md and
+    docs/decisions/2027-01-01-a-build-run-s-result-says-nothingleft-when-its-plan-had-noth.md): 0 when the run
+    ended with nothing left to do (a build whose plan had nothing more to pick, whatever its task limit), 3 when it
+    stopped with work left (a budget, the task limit, a failing gate after its repair, an incomplete review, a
+    delivery that waits, a task waiting for approval), 1 for a refusal, a failed run or a stop. Scripts and CI
+    that ran `discipline run ... --foreground` and expected 0 after a stop with work left now get 3.
   - **Build runs scoped to proposals** (task dag-runner/13): `discipline run build --proposal P ...` builds
     and slices only those proposals' tasks; a name that is no proposal on the target branch is refused at
     start, and the scope goes into `run.json` and `run status`. `discipline build plan --proposal P ...`
@@ -125,7 +132,10 @@ The Codex, Copilot and Pi adapters are later phases, each a proposal of its own.
     optional `worktreeSetup` command in the project settings; runs claim their tasks, units and paths in
     git's common directory, so plans leave out what another run holds, and deliver each gated commit to
     the target by merge (a fast-forward, or a merge commit gated on its own tree), one delivery at a
-    time, never pushing unless `commits.push` is `agent`, never forcing. Run state is in
+    time (waiting for the delivery lock up to `build.deliveryWait` minutes, 30 when unset, a positive number
+    checked by `discipline check`, after which the delivery waits, recorded, for `discipline run deliver`: task
+    dag-runner/17, decision docs/decisions/2027-01-01-the-delivery-lock-s-wait-is-a-build-setting-30-minutes-by-de.md),
+    never pushing unless `commits.push` is `agent`, never forcing. Run state is in
     `.discipline/runs/<run>/` (`run.json`, `events.jsonl`, the prompts, `output.log`).
   - **Runners:** the Claude Code adapter (`claude -p --output-format json --json-schema ...`), which
     reports each step's time, tokens, cost and billing into its `kind: step` line; `runners:` (roles to

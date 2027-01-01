@@ -54,7 +54,7 @@ KINDS = ("task", "unit", "path")
 DELIVERY = "delivery"                      # the lock one delivery at a time holds
 RUN_ENV = "DISCIPLINE_RUN"                 # the run a CLI command works for, set by the runner
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
-LOCK_TIMEOUT = 1800.0                      # seconds a delivery waits for the lock before it waits for a person
+LOCK_TIMEOUT = 1800.0                      # seconds a delivery waits for the lock when `build.deliveryWait` is unset
 # Environment variables git exports to the hooks it runs; a git command started with them works on that
 # repository whatever its directory (E5).
 GIT_LEAKS = ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_PREFIX")
@@ -583,8 +583,24 @@ def checked_out_in(cwd: Path | str, branch: str) -> Path | None:
     return None
 
 
-def deliver(cwd: Path | str, run: str, target: str, lock_timeout: float = LOCK_TIMEOUT,
-            process: dict | None = None) -> dict:
+def delivery_wait(root: Path | str) -> float:
+    """Seconds a delivery waits for the delivery lock: the project's `build.deliveryWait` (project settings
+    at `root`), in minutes, a positive number (docs/SPEC.md §6.9; decided 2027-01-01, was
+    docs/assumptions/dag-runner.md#a46); LOCK_TIMEOUT (30 minutes) when unset, not a positive number, or
+    the settings can't be read (`discipline check` warns about a malformed value)."""
+    try:
+        project = config.load("project", Path(root), default={})
+    except (config.ConfigError, OSError):
+        return LOCK_TIMEOUT
+    build = project.get("build") if isinstance(project, dict) else None
+    value = build.get("deliveryWait") if isinstance(build, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float("inf"):
+        return LOCK_TIMEOUT
+    return float(value) * 60
+
+
+def deliver(cwd: Path | str, run: str, target: str, lock_timeout: float | None = None,
+            process: dict | None = None, poll: float = 0.2) -> dict:
     """Deliver run `run`'s branch to the branch `target`, under the delivery lock (one delivery at a time
     across runs). Returns {state, how, commit, target, reason, ...}, also written into the run's run.json
     as `delivery`, for a later retry (dag-runner task 09):
@@ -595,14 +611,17 @@ def deliver(cwd: Path | str, run: str, target: str, lock_timeout: float = LOCK_T
       run's work (and any merge commit) stays on its branch;
     - `stopped`: merging the target conflicts (`conflicts` names the files), or the gate fails on the
       merged tree (`tail`); the target is untouched.
-    Never pushes, never forces."""
+    The lock is waited for up to `lock_timeout` seconds; None reads `build.deliveryWait` from the
+    primary worktree's project settings (delivery_wait). Never pushes, never forces."""
     _check_run(run)
     primary = primary_worktree(cwd)
     branch = branch_of(run)
     if branch == target:
         raise WorktreeError("a run delivers to another branch than its own")
+    if lock_timeout is None:
+        lock_timeout = delivery_wait(primary)
     try:
-        with lock(primary, DELIVERY, run, lock_timeout, process=process):
+        with lock(primary, DELIVERY, run, lock_timeout, poll=poll, process=process):
             result = _deliver(primary, run, branch, target)
     except LockBusy as e:
         result = {"state": "waiting", "how": "", "commit": "", "target": target,

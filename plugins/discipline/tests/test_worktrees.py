@@ -12,6 +12,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
@@ -591,6 +592,59 @@ class DeliveryTest(Base):
         waiter.join(30)
         self.assertEqual((out.get("state"), self.rev("main")), ("delivered", tip))
         self.assertFalse((r.root / ".git" / "discipline" / "locks" / "delivery.json").exists(), "released")
+
+    def hold_delivery_lock(self) -> None:
+        holder = self.child(f"""
+            import sys
+            from discipline import worktrees
+            with worktrees.lock({str(self.repo.root)!r}, "delivery", "other"):
+                print("held", flush=True)
+                sys.stdin.read()
+            """)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+
+    def test_the_delivery_wait_is_the_build_deliverywait_setting(self):
+        # docs/SPEC.md §6.9 "Delivery by merge": `build.deliveryWait` minutes (decided 2027-01-01, was
+        # docs/assumptions/dag-runner.md#a46). A fake clock stands in for the minute; the lock and git are real.
+        r = self.repo
+        self.set_project(build={**r.read_config("project").get("build", {}), "deliveryWait": 1})
+        self.assertEqual(worktrees.delivery_wait(r.root), 60.0)
+        _, tip = self.run_with("r1", "src/run.py", "r = 1\n")
+        head = self.rev("main")
+        self.hold_delivery_lock()
+
+        class Clock:
+            now = 1000.0
+            slept = 0.0
+
+            def monotonic(self):
+                return self.now
+
+            def sleep(self, seconds):
+                self.now += seconds
+                self.slept += seconds
+
+        clock = Clock()
+        with mock.patch.object(worktrees, "time", clock):
+            busy = worktrees.deliver(r.root, "r1", "main", poll=0.5)
+        self.assertEqual(busy["state"], "waiting")
+        self.assertIn("past 60 s", busy["reason"])
+        self.assertTrue(60 <= clock.slept < 61, f"stopped waiting after the minute, not {clock.slept} s")
+        self.assertEqual(self.rev("main"), head)
+        self.assertNotEqual(self.rev("main"), tip)
+
+    def test_an_unset_delivery_wait_is_30_minutes(self):
+        r = self.repo
+        self.assertNotIn("deliveryWait", r.read_config("project").get("build", {}))
+        self.assertEqual(worktrees.delivery_wait(r.root), 1800.0)
+        self.assertEqual(worktrees.LOCK_TIMEOUT, 1800.0)
+        for bad in (0, -1, "5", True, None):
+            self.set_project(build={"deliveryWait": bad})
+            self.assertEqual(worktrees.delivery_wait(r.root), 1800.0, f"{bad!r} falls back to 30 minutes")
+        self.set_project(build={"deliveryWait": 0.5})
+        self.assertEqual(worktrees.delivery_wait(r.root), 30.0, "a fraction of a minute is allowed")
+        shutil.rmtree(r.root / ".claude")
+        self.assertEqual(worktrees.delivery_wait(r.root), 1800.0, "no settings: 30 minutes")
 
     def test_a_crashed_deliverys_lock_lapses(self):
         r = self.repo

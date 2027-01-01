@@ -1,14 +1,20 @@
 ---
 title: 'Change: How long does a delivery wait for the delivery lock → A run setting'
 proposal: docs/proposals/dag-runner.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/worktrees.py, plugins/discipline/src/discipline/run_build.py, plugins/discipline/src/discipline/config.py, plugins/discipline/skills/bootstrap/templates/claude/review/project.yaml, plugins/discipline/tests/test_worktrees.py, plugins/discipline/tests/test_run_build.py, plugins/discipline/tests/test_config.py] # the paths this task changes; nobody else edits them meanwhile
-depends-on: []               # task ids (<proposal>/<NN>) that must be done first
+depends-on: [dag-runner/16]  # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
-spec: ['§6.9']               # the docs/SPEC.md section(s)
-acceptance: []               # the tests or spec rules that show it works
+spec: [§6.9]                 # the docs/SPEC.md section(s)
+acceptance: [plugins/discipline/tests/test_worktrees.py, plugins/discipline/tests/test_config.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
 from: 'docs/assumptions/dag-runner.md#a46' # the answered assumption it builds (docs/assumptions/…#aN): the answer approves it
+started: '2027-01-01T17:26:33.389Z'
+base: 1d3e5a09955eb32302d9d42c4a7657eb457b68f9
+built: '2027-01-01T17:30:29.797Z'
+built-tree: dd9c22c168dad74fad1809150c592d34699fad8c
+units: [method, records]
+blocked-by:
 ---
 
 ## Brief
@@ -41,3 +47,11 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- `worktrees.delivery_wait(root)` reads `build.deliveryWait` (minutes, fractions allowed) from the primary
+  worktree's project settings; a malformed or missing value falls back to `LOCK_TIMEOUT` (30 minutes).
+  `deliver(lock_timeout=None)` uses it, so run.py and run_build.py are unchanged.
+- The schema flags a wrong value at the `build` keys' level (a warning, as the reader falls back).
+- Tests: DeliveryTest.test_the_delivery_wait_is_the_build_deliverywait_setting (1 minute, fake clock, real
+  git and a held lock), test_an_unset_delivery_wait_is_30_minutes; SchemaTest
+  test_the_delivery_wait_is_a_positive_number_of_minutes.

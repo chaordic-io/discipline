@@ -321,6 +321,17 @@ class SchemaTest(unittest.TestCase):
         self.assertEqual((issue.level, issue.line), (config.WARNING, 3), "a fallback setting is a warning")
         self.assertIn("`build.batch.tasks`", issue.message)
 
+    def test_the_delivery_wait_is_a_positive_number_of_minutes(self):
+        # docs/SPEC.md §6.9: `build.deliveryWait`; a malformed value falls back to 30 minutes, so a warning
+        # like the other `build` numbers.
+        for text in ("build:\n  deliveryWait: 0\n", "build:\n  deliveryWait: -5\n", "build:\n  deliveryWait: '10'\n"):
+            [issue] = self.issues("project", PROJECT_YAML, text)
+            self.assertEqual((issue.level, issue.line), (config.WARNING, 2), text)
+            self.assertIn("`build.deliveryWait`", issue.message)
+            self.assertIn("must be a positive number", issue.message)
+        for text in ("build:\n  deliveryWait: 45\n", "build:\n  deliveryWait: 0.5\n"):
+            self.assertEqual(self.issues("project", PROJECT_YAML, text), [], text)
+
     def test_comments_in_json_are_allowed_and_unknown_keys_warned(self):
         self.f.write(PROJECT_JSON, json.dumps({"_comment": "x", "_adapt": "y", "gate": "true"}))
         self.assertEqual(config.issues("project", config.load("project", self.f.root), PROJECT_JSON), [])

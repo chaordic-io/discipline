@@ -58,6 +58,8 @@ deltaFocus: bugs or regressions introduced, new code without tests (or tests tha
 #   review, one full gate and one commit for them all; 1 task by default, and always 1 without an
 #   `affectedGate`. Retro proposes a larger batch only once the records show it costs no first-time
 #   quality.
+# - `deliveryWait`: minutes a run's delivery waits for another run's delivery (the delivery lock) before
+#   it stops and waits for a person, recorded for a retry; 30 when unset.
 build:
   concurrency: 1
   maxTasks: 8

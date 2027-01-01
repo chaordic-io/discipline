@@ -10,6 +10,48 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
 
 ## Open
 
+- [ ] **A94. Does a build that stops with 'nothing ready: every remaining task waits' exit 0 or 3?** — built (task dag-runner/16 · plugins/discipline/src/discipline/run.py nothing_left())
+  The brief lists 'nothing ready' among the 0 conditions. The waiting tasks are waiting on dependencies or questions, not on anything the run could do.
+  - [x] 0: it counts as nothing left to do, as long as nothing waits for review or approval _(recommended, built)_
+  - [ ] 3: remaining tasks still wait on something
+  - [ ] Other:
+
+- [ ] **A95. Does a build that reports non-empty `failures` exit 3 even if it otherwise ended with nothing left?** — built (task dag-runner/16 · run.py BUILD_LEFT)
+  Covers a gate that fails after its repair and a delivery that stopped. Both already stop the run, so this is a backstop.
+  - [x] 3: a failure leaves work for a person _(recommended, built)_
+  - [ ] 0 when the stop reason is nothing left
+  - [ ] Other:
+
+- [ ] **A96. Does a review exit 3 when its gate failed, its record step failed, or it left partial units?** — built (task dag-runner/16 · run.py nothing_left() (review branch))
+  The brief says 0 only when nothing is left to do. A failing gate or a missing record leaves work for a person.
+  - [x] 3 _(recommended, built)_
+  - [ ] 0 as long as no stale unit remains
+  - [ ] Other:
+
+- [ ] **A97. Task dag-runner/16 could not be finished inside its paths: the build loop widened them by plugins/discipline/src/discipline/run_build.py. Does the widening stand?** — built (task dag-runner/16 · plugins/discipline/src/discipline/run_build.py)
+  Why: plugins/discipline/src/discipline/run_build.py: The brief says to work out 'nothing left' from the run's result, not its message text, and to add a field if the result doesn't say it. A build result only tells 'task limit reached (N)' apart from 'nothing left to build' / 'nothing ready' through its `stopped` text: both take the same `not picked` branch in `Build.rounds` and set the same keys. The fix is to set `self.results["nothingLeft"] = True` in that branch when `self.started < limit`. run.py's `nothing_left` already reads that field. Until it exists, every build exits 3, and 2 tests in test_run_cli.py fail. Ordered after it: dag-runner/17 (their `depends-on`).
+  - [x] Confirmed: the task needed these paths, and the widening stands _(recommended, built)_
+  - [ ] It should have been a task of its own
+  - [ ] Other:
+
+- [ ] **A98. How serious is a bad `build.deliveryWait` value in `discipline check`: a warning or a problem?** — built (task dag-runner/17 · plugins/discipline/src/discipline/config.py, PROJECT['build'])
+  The brief says it should be reported 'like the other build keys', and those are warnings. config.py's own rule is that a setting whose reader falls back on a bad value is a warning.
+  - [x] A warning, like the other `build` numbers, because the reader falls back to 30 minutes _(recommended, built)_
+  - [ ] A problem (fails the check)
+  - [ ] Other:
+
+- [ ] **A99. Whose project settings does the delivery read `deliveryWait` from?** — built (task dag-runner/17 · plugins/discipline/src/discipline/worktrees.py, deliver())
+  Reading from the primary worktree gives the same wait for both callers, which pass different folders: the primary (`discipline run deliver`) and the run's worktree (the build pipeline).
+  - [x] The primary worktree's (the person's checkout, where the delivery lock lives) _(recommended, built)_
+  - [ ] The run's own worktree
+  - [ ] Other:
+
+- [ ] **A100. May the setting be a fraction of a minute?** — built (task dag-runner/17 · config.py `_POSITIVE_NUMBER`, worktrees.delivery_wait)
+  The brief says 'a positive number'. I used the existing positive-number check that the `run:` limits already use.
+  - [x] Yes, any positive finite number (0.5 = 30 s) _(recommended, built)_
+  - [ ] Whole minutes only
+  - [ ] Other:
+
 ## Settled
 
 - A1. How is the bound on an expansion kind counted? → Count the parent's own expansions of that kind plus those of the kind along the chain of expansions that added the parent; an expansion counts once however many nodes it adds (Wille Faler, 2027-01-01) → docs/decisions/2027-01-01-the-maintainer-confirms-the-dag-runner-assumptions-as-built.md (task dag-runner/01)

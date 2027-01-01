@@ -77,8 +77,10 @@ class RunCliTest(unittest.TestCase):
         return subprocess.run([DISCIPLINE, "run", *args], cwd=r.root, capture_output=True, text=True, env=env,
                               timeout=timeout)
 
-    def json_of(self, p: subprocess.CompletedProcess) -> dict:
-        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+    def json_of(self, p: subprocess.CompletedProcess, code: int = 0) -> dict:
+        """The run's result; `code` its exit: 0 with nothing left to do, run.WORK_LEFT when it stopped with work
+        left (docs/SPEC.md §6.9; docs/decisions/2027-01-01-a-foreground-run-exits-3-when-it-stopped-with-work-left.md)."""
+        self.assertEqual(p.returncode, code, p.stderr + p.stdout)
         return json.loads(p.stdout.strip().splitlines()[-1])
 
     def one_line_refusal(self, p: subprocess.CompletedProcess, code: int = 1) -> str:
@@ -156,6 +158,39 @@ class RunCliTest(unittest.TestCase):
         self.assertEqual(out["reviewed"], ["billing"])
         self.assertEqual(runs.Run.open(r.root, out["runId"]).info()["scope"]["units"], ["billing"])
 
+    # ---- the exit of a foreground run (docs/SPEC.md §6.9; docs/decisions/2027-01-01-a-foreground-run-exits-3-when-it-stopped-with-work-left.md)
+
+    def test_a_foreground_run_exits_0_with_nothing_left_3_at_its_task_limit_and_1_when_refused(self):
+        r = self.repo()
+        limited = self.cli(r, "build", "--max", "1", "--foreground", script={"builder": builds("invoicing/01"), **REVIEWS})
+        self.assertEqual(limited.returncode, run.WORK_LEFT, limited.stderr + limited.stdout)
+        self.assertRegex(limited.stdout, r"^run \S+: task limit reached \(1\)\nnext: start another run for the rest\n")
+        rest = self.json_of(self.cli(r, "build", "--foreground", "--json", script={"builder": builds("invoicing/02"), **REVIEWS}))
+        self.assertEqual((rest["committed"], rest["stopped"]), (["invoicing/02"], "nothing left to build"))
+        self.assertIs(rest["nothingLeft"], True)
+        nothing = self.cli(r, "build", "--foreground", script={})
+        self.assertEqual(nothing.returncode, 0, nothing.stderr)
+        self.one_line_refusal(self.cli(r, "build", "--target", "nope", "--foreground"), 1)
+        self.assertEqual(self.cli(r, "review", "--foreground", script=REVIEWS).returncode, 0, "nothing stale left to review")
+
+    def test_a_task_limit_equal_to_the_tasks_left_exits_0_with_nothing_left(self):
+        """Regression (task dag-runner/16): the run that builds the last ready task with `--max 1` ended with
+        nothing left, so it exits 0 and says so, not 'task limit reached' with exit 3."""
+        r = self.repo()
+        self.assertEqual(self.cli(r, "build", "--max", "1", "--foreground",
+                                  script={"builder": builds("invoicing/01"), **REVIEWS}).returncode, run.WORK_LEFT)
+        last = self.json_of(self.cli(r, "build", "--max", "1", "--foreground", "--json",
+                                     script={"builder": builds("invoicing/02"), **REVIEWS}))
+        self.assertEqual((last["committed"], last["stopped"]), (["invoicing/02"], "nothing left to build"))
+        self.assertIs(last["nothingLeft"], True)
+
+    def test_a_budget_stop_exits_3(self):
+        r = self.repo()
+        p = self.cli(r, "build", "--foreground", "--budget", "steps=2",
+                     script={"builder": [*builds("invoicing/01"), *builds("invoicing/02")], **REVIEWS})
+        self.assertEqual(p.returncode, run.WORK_LEFT, p.stderr + p.stdout)
+        self.assertIn("the step budget (2) is spent", p.stdout)
+
     # ---- detached, stopped, resumed -------------------------------------------------------------------
 
     def test_a_detached_run_runs_in_its_own_session_stop_ends_it_and_its_children_and_resume_finishes_it(self):
@@ -200,7 +235,8 @@ class RunCliTest(unittest.TestCase):
         self.assertIn("is not running", self.one_line_refusal(self.cli(r, "stop", run_id)))
 
         go.write_text("")
-        resumed = self.json_of(self.cli(r, "resume", run_id, "--foreground", "--json", script=REVIEWS))
+        # `--max 1` of two tasks: the task limit, work left (exit 3; was 0 before the decision above).
+        resumed = self.json_of(self.cli(r, "resume", run_id, "--foreground", "--json", script=REVIEWS), run.WORK_LEFT)
         self.assertEqual(resumed["committed"], ["invoicing/01"])
         self.assertEqual(r.status("invoicing/01"), "built")
         self.assertIn("Numbers", r.log("-3"))
@@ -222,7 +258,7 @@ class RunCliTest(unittest.TestCase):
     def budgeted(self, budget: str) -> dict:
         r = self.repo()
         script = {"builder": [*builds("invoicing/01"), *builds("invoicing/02")], **REVIEWS}
-        out = self.json_of(self.cli(r, "build", "--foreground", "--json", "--budget", budget, script=script))
+        out = self.json_of(self.cli(r, "build", "--foreground", "--json", "--budget", budget, script=script), run.WORK_LEFT)
         self.assertEqual(out["next"], "start another run, with a larger budget if the work needs one")
         line = self.run_lines(r, out["runId"])
         self.assertEqual(len(line), 1, "a run stopped by its budget is recorded")
@@ -276,7 +312,7 @@ class RunCliTest(unittest.TestCase):
         r.write("src/billing/invoice.py", "total = 'mine, uncommitted'\n")
         head = r.git("rev-parse", "main").strip()
         out = self.json_of(self.cli(r, "build", "--max", "1", "--foreground", "--json",
-                                    script={"builder": builds("invoicing/01", **edit), **REVIEWS}))
+                                    script={"builder": builds("invoicing/01", **edit), **REVIEWS}), run.WORK_LEFT)
         run_id = out["runId"]
         self.assertEqual(out["committed"], ["invoicing/01"])
         self.assertIn("waiting", [d["state"] for d in out["delivered"]])
@@ -382,6 +418,33 @@ class RunCliTest(unittest.TestCase):
         for bad in ("", "steps", "steps=", "steps=1.5", "minutes=-1", "usd=nan", "usd=inf", "steps=0", "a=1", "steps=1,,usd=1"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 run.parse_budget(bad)
+
+
+class NothingLeftTest(unittest.TestCase):
+    """`run.nothing_left`, the foreground exit's rule, over the results' fields (never their messages)."""
+
+    def test_a_build_has_nothing_left_only_when_its_last_plan_said_so_and_nothing_waits(self):
+        done = {"stopped": "nothing left to build", "nothingLeft": True, "failures": [], "delivered": []}
+        self.assertTrue(run.nothing_left("build", done))
+        self.assertTrue(run.nothing_left("build", {**done, "stopped": "nothing ready: every remaining task waits"}))
+        for extra in ({"nothingLeft": False}, {"nothingLeft": None}, {"budget": "the step budget (2) is spent"},
+                      {"awaitingApproval": ["p/01"]}, {"approvedUncommitted": ["p/01"]}, {"reviewHeld": ["p/01"]},
+                      {"reviewPending": ["p/01"]}, {"deliveryWaits": "a local change"}, {"failures": [{"id": "p/01"}]}):
+            self.assertFalse(run.nothing_left("build", {**done, **extra}), extra)
+        self.assertFalse(run.nothing_left("build", {"stopped": "nothing left to build"}), "the message alone says nothing")
+        self.assertFalse(run.nothing_left("build", {"stopped": "task limit reached (1)", "failures": []}))
+        self.assertFalse(run.nothing_left("build", None))
+
+    def test_a_review_has_nothing_left_when_it_ran_to_its_end_with_no_stale_unit_left(self):
+        complete = {"reviewed": ["a"], "failedUnits": [], "partialUnits": [], "remainingUnits": 0, "recordOk": True,
+                    "gate": {"passing": True}}
+        self.assertTrue(run.nothing_left("review", complete))
+        self.assertTrue(run.nothing_left("review", {**complete, "gate": {"passing": None}}), "no gate ran")
+        self.assertTrue(run.nothing_left("review", {"clean": True, "remainingUnits": 0}))
+        for extra in ({"remainingUnits": 2}, {"failedUnits": ["a"]}, {"partialUnits": ["a"]}, {"stoppedForQuota": True},
+                      {"budget": "the step budget (2) is spent"}, {"stopped": "the step budget (2) is spent: the review stops"},
+                      {"aborted": True, "reason": "the plan step failed"}, {"recordOk": False}, {"gate": {"passing": False}}):
+            self.assertFalse(run.nothing_left("review", {**complete, **extra}), extra)
 
 
 class StoppedLinesTest(unittest.TestCase):

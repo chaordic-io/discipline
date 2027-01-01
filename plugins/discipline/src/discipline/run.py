@@ -33,7 +33,8 @@ through its runner (`runners.py`), a command node runs the CLI's own command.
   its final steps (`Step.final`, the record) still run.
 - **The commands** (`main`: `discipline run build|review|status|stop|resume|deliver|doctor`, docs/SPEC.md §6.9
   "The run commands"; `status` is `runstatus.py`'s): a start checked before anything is made, detached into a session of its own unless
-  `--foreground`; a stop that ends the run's agents and leaves it resumable, with its `kind: run` line.
+  `--foreground` (its exit 0 when nothing is left to do, 3 when it stopped with work left); a stop that ends
+  the run's agents and leaves it resumable, with its `kind: run` line.
 """
 from __future__ import annotations
 
@@ -1006,7 +1007,7 @@ def parser() -> argparse.ArgumentParser:
         sp.add_argument("--target", default="", metavar="BRANCH", help="the branch it delivers to (default: the current one)")
         sp.add_argument("--stop-at", type=_positive(float), metavar="PCT", help="the usage guard: stop at this weekly usage (Claude Code only)")
         sp.add_argument("--stop-at-5h", type=_positive(float), metavar="PCT", help="the usage guard: stop at this 5-hour usage (Claude Code only)")
-        sp.add_argument("--foreground", action="store_true", help="stay attached until the run ends (CI, tests)")
+        sp.add_argument("--foreground", action="store_true", help="stay attached until the run ends (CI, tests): exit 0 when nothing is left to do, 3 when it stopped with work left")
         sp.add_argument("--json", action="store_true", help="with --foreground: the run's result as JSON")
     b = sub.add_parser("build", help="a build run: the build loop over the ready tasks of accepted proposals")
     b.add_argument("--proposal", action="extend", nargs="+", default=[], metavar="P",
@@ -1022,7 +1023,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("run")
     rs = sub.add_parser("resume", help="continue a stopped or crashed run from its events")
     rs.add_argument("run")
-    rs.add_argument("--foreground", action="store_true")
+    rs.add_argument("--foreground", action="store_true", help="stay attached until the run ends: exit 0 when nothing is left to do, 3 when it stopped with work left")
     rs.add_argument("--json", action="store_true")
     from . import runstatus  # noqa: PLC0415  (runstatus imports this module)
     runstatus.add_parser(sub)
@@ -1097,7 +1098,7 @@ def cmd_start(a, args: list[str], here: Path, primary: Path) -> int:
         return refuse(e)
     if not a.foreground:
         return detach([*args, *([] if a.target else ["--target", options["target"]]), "--foreground"], primary, None)
-    return foreground(a, primary, lambda: start_run(a.cmd, here, options))
+    return foreground(a, primary, lambda: start_run(a.cmd, here, options), kind=a.cmd)
 
 
 def proposals_on(primary: Path, target: str, names: list[str]) -> list[str]:
@@ -1136,9 +1137,38 @@ def this_run(primary: Path) -> runs.Run | None:
     return None
 
 
-def foreground(a, primary: Path, go: Callable[[], dict], run: runs.Run | None = None) -> int:
+WORK_LEFT = 3   # a foreground run's exit when it stopped with work left (docs/SPEC.md §6.9; docs/decisions/2027-01-01-a-foreground-run-exits-3-when-it-stopped-with-work-left.md)
+
+# What in a build run's result says it stopped with work left: a budget spent, a task waiting for a person's
+# approval, approved but uncommitted, held for a review run or still awaiting review, a delivery that waits,
+# a failure (a gate failing after its repair, a delivery that stopped).
+BUILD_LEFT = ("budget", "awaitingApproval", "approvedUncommitted", "reviewHeld", "reviewPending", "deliveryWaits", "failures")
+
+
+def nothing_left(kind: str, out: dict) -> bool:
+    """Whether a run ended with nothing left to do, read from its result's fields, never its message: a build
+    whose last plan had nothing more to build (`nothingLeft`, which the task limit, a stop and every early end
+    leave out) and nothing of BUILD_LEFT; a review that ran to its end (not aborted, not stopped by the usage
+    guard or a budget, every unit marked, its record written, its gate not failing) with no stale unit left."""
+    if not isinstance(out, dict):
+        return False
+    if kind == "build":
+        return out.get("nothingLeft") is True and not any(out.get(k) for k in BUILD_LEFT)
+    if any(out.get(k) for k in ("stopped", "aborted", "stoppedForQuota", "budget", "failedUnits", "partialUnits")):
+        return False
+    if out.get("remainingUnits"):
+        return False
+    if out.get("clean"):
+        return True
+    gate = out.get("gate") if isinstance(out.get("gate"), dict) else {}
+    return out.get("recordOk") is True and gate.get("passing") is not False
+
+
+def foreground(a, primary: Path, go: Callable[[], dict], run: runs.Run | None = None, kind: str = "build") -> int:
     """Run a start or a resume in this process to its end: the stop signals handled (the run stops where it
-    is, resumable), its end printed (the result as JSON with --json)."""
+    is, resumable), its end printed (the result as JSON with --json). The exit: 0 when the run ended with
+    nothing left to do (`nothing_left`), WORK_LEFT when it stopped for anything else, 1 for a refusal, a
+    failed run or a stop."""
     on_stop_signals()
     try:
         out = go()
@@ -1166,7 +1196,7 @@ def foreground(a, primary: Path, go: Callable[[], dict], run: runs.Run | None = 
         kept = (out.get("worktree") or {}) if isinstance(out.get("worktree"), dict) else {}
         if kept and not kept.get("removed"):
             print(f"its worktree is kept ({kept.get('path')}): {kept.get('reason')}")
-    return 0
+    return 0 if nothing_left(kind, out) else WORK_LEFT
 
 
 def detach(child_args: list[str], primary: Path, run: runs.Run | None) -> int:
@@ -1264,7 +1294,7 @@ def cmd_resume(a, args: list[str], run: runs.Run, primary: Path) -> int:
         return detach(["resume", run.id, "--foreground"], primary, run)
     drop_stopped_lines(run)
     kind = kind_of(run)
-    return foreground(a, primary, lambda: resume_run(kind, primary, run.id), run)
+    return foreground(a, primary, lambda: resume_run(kind, primary, run.id), run, kind=kind)
 
 
 def cmd_deliver(run: runs.Run, primary: Path) -> int:

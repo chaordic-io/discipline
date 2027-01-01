@@ -391,21 +391,26 @@ class Build:
                     return
                 continue
             picked = plan["selected"][:max(0, limit - self.started)]
+            # The task limit stops a run only when the plan still had tasks to pick; with none selected the
+            # run ended with nothing left, whatever the counter says (task dag-runner/16).
+            limited = bool(plan["selected"]) and self.started >= limit
             if not picked and self.open:
                 why = (plan.get("batch") or {}).get("close") or (
-                    f"task limit reached ({limit})" if self.started >= limit else "nothing more is ready")
+                    f"task limit reached ({limit})" if limited else "nothing more is ready")
                 yield from self.close_batch(why)
-                if not self.stopped and self.started >= limit:
+                if not self.stopped and limited:
                     self.stopped = f"task limit reached ({limit})"
                 if self.stopped:
                     return
                 continue
             if not picked:
                 waiting = plan.get("waiting") or []
-                self.stopped = (f"task limit reached ({limit})" if self.started >= limit else
+                self.stopped = (f"task limit reached ({limit})" if limited else
                                 "nothing ready: every remaining task waits (see waiting)" if waiting else "nothing left to build")
                 r["waiting"] = waiting
                 r["blocked"] = plan.get("blocked") or []
+                if not limited:
+                    r["nothingLeft"] = True   # the plan had nothing more to build: a foreground run's exit reads it (run.nothing_left)
                 return
             yield from self.build_round(rnd, picked)
             if self.stopped:
