@@ -286,4 +286,16 @@ In the last step this repository migrates itself (§Q 6): `AGENTS.md` with today
 
 ## Q-a. Answers
 
+Wille Faler, 2027-01-01, asked as multiple choice.
+
+1. (a) `AGENTS.md` holds the method's rules; `CLAUDE.md` is a one-line `@AGENTS.md` import plus a short
+   Claude Code section.
+2. (a) With no `AGENTS.md`, `discipline migrate` moves `CLAUDE.md` to `AGENTS.md` with `git mv` and
+   writes a `CLAUDE.md` that imports it; with one, it touches neither and prints the merge to do by hand.
+3. (a) The configs people edit at the top of `.discipline/`, the records in `.discipline/review/`,
+   scratch in `.discipline/build/`.
+4. (a) `.agents/` stays as it is.
+5. (a) The old places are read through 0.9.x with a warning; 0.10.0 stops, with a migration note.
+6. (a) This repository migrates itself in the last step.
+
 ## Built

@@ -230,10 +230,10 @@ project's decision.
 |---|---|---|
 | 1 | `discipline run watch`: the decision function, the loop, `--stop`, state, `run status` listing watchers; SPEC §6.9 | 5 h |
 | 2 | README and SPEC §6.5: the watcher, the service-manager examples, `/loop` in a session; the guard refusing `run watch` in a session | 1.5 h |
-| 3 | `discipline ci init` and the template (after phase 5's pull-request delivery): trigger, concurrency, permissions, login secrets, budget variable, job summary; SPEC | 4 h |
-| 4 | Live trials: the watcher on this repository with a small daily cap; the CI job on a throwaway repository | 2 h + runs |
+| 3 | ~~`discipline ci init` and the template~~: dropped (§Q-a 3) | — |
+| 4 | Live trial: the watcher on this repository with a small daily cap (the CI job dropped, §Q-a 3) | 1.5 h + runs |
 | 5 | The workflows removed (held until 0.9.0 is tagged; only after runner-benchmark/08): the JS, its harness and tests, workflow-only code, the docs, the migration note and `/discipline:upgrade` | 3 h |
-| 6 | CHANGELOG for 0.9.0 (watcher, CI job) and for the release after (the removal) | 0.5 h |
+| 6 | CHANGELOG for 0.9.0 (the watcher) and for the release after (the removal) | 0.5 h |
 
 ## Q. Questions for the user
 
@@ -265,5 +265,21 @@ project's decision.
    watch --install` writes the user service for them, after a confirmation; (c) not covered.
 
 ## Q-a. Answers
+
+Wille Faler, 2027-01-01, asked as multiple choice.
+
+1. (a) Any new commit on the watched branch after which `build plan` has work starts a run.
+2. **Neither option as written:** "Should be able to run both with and without. Warn on setup if none
+   are set." The per-run USD budget and the daily cap are optional; `discipline run watch` started with
+   neither prints a warning (it spends unattended, bounded only by the subscription's limits) and runs.
+3. **No CI job in phase 8**, after the use case was walked through: "I am leaning towards no CI job -
+   how discipline run watch is invoked is a matter of developer setup. Also, how code from there goes to
+   production is a matter of existing configuration (who commits, who pushes, what CI is setup for that
+   etc)." `discipline ci init` and its template (§3's CI job, build step 3, the CI part of step 4 and
+   step 6) are dropped; the watcher delivers as any run does, by the project's `commits` settings and
+   phase 5's `delivery:`.
+4. Answered "no default, ask", then made moot by 3: there is no CI template to hold a login.
+5. (a) The workflows are removed in the release after 0.9.0; the removal step waits for the 0.9.0 tag.
+6. (a) Documented systemd and launchd examples the person installs; nothing installed for them.
 
 ## Built

@@ -244,7 +244,7 @@ that the project's settings don't allow.
 | 1 | `delivery:` settings: schema, defaults = phase 2, refused combinations, the pipeline filled from them, the drift warning (§3.1) | 2 h |
 | 2 | Proposal branches and squash delivery with pinned task trees and trailers (§3.2) | 5 h |
 | 3 | Rebase delivery gated per commit, the rewrite map and its readers (§3.3) | 5 h |
-| 4 | Pull requests with `gh`: push, create/edit, the body from the records, state in `run status`, `autoMerge` (§3.4) | 5 h |
+| 4 | Pull requests with `gh` and merge requests with `glab` (§Q-a 7): push, create/edit, the body from the records, state in `run status`, `autoMerge` (§3.4) | 8 h |
 | 5 | Merge queue through auto-merge, refused combinations, docs on `merge_group` CI (§3.4, §Q 6) | 2 h |
 | 6 | Read-only nodes on pinned worktrees; checkpoints and their pruning (§3.5) | 4 h |
 | 7 | `discipline delivery detect`; bootstrap and upgrade ask and write `delivery:` (§3.6) | 3 h |
@@ -288,5 +288,26 @@ that the project's settings don't allow.
    path every day.
 
 ## Q-a. Answers
+
+Wille Faler, 2027-01-01, asked as multiple choice.
+
+1. (a) A project with no `delivery:` block behaves exactly as phase 2 until `/discipline:upgrade` asks
+   and writes the block.
+2. (a) A person merges a pull request, unless the project sets `delivery.autoMerge: true`.
+3. (a) `via: pr` requires `commits.push: agent`; the default branch stays refused; the live test runs on
+   a throwaway repository the maintainer names.
+4. (a) Rebase is offered, not a default, each rebased commit gated before the target moves.
+5. (a) Read-only nodes on a pinned worktree, checkpoints for every writing node, writing nodes in their
+   own worktree only when `build.concurrency` > 1.
+6. (a) Merge queues through auto-merge when the target's protection requires the queue.
+7. **(b) GitHub and GitLab now**, not the recommendation: pull requests through `gh` and merge requests
+   through `glab`, behind `via: pr`. Step 4 covers both forges (its estimate grows to about 8 h), and the
+   live run of step 9 includes a throwaway GitLab project the maintainer names. GitLab's merge trains
+   are its merge queue for §Q 6 **(verify)**.
+8. (a) This repository is unchanged (`unit: run`, `via: merge`), with the maintainer's note: "whether
+   agent pushes should depend on whether it is turned on or not, not blanket 'human pushes'". Pushing
+   follows `commits.push` wherever the method describes it, here and in the docs and skills: nothing
+   states "a person pushes" as a rule of the method; this repository's `commits.push: user` is its
+   setting, changeable like any other.
 
 ## Built

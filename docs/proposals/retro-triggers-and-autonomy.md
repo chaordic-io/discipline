@@ -280,4 +280,18 @@ queue": the retro runs itself), README, CHANGELOG (0.9.0), the template project.
 
 ## Q-a. Answers
 
+Wille Faler, 2027-01-01, asked as multiple choice.
+
+1. (a) Every kind starts at `suggest`; after 5 changes of a kind accepted by people, none reverted, over
+   at least two retros, the retro asks whether to make it `auto`.
+2. (a) An `auto` change lands as the retro's proposal, accepted by the level, sliced into tasks and
+   built through the gate and the review.
+3. (a) Only `discipline retro autonomy … --by <person>` sets a level, writing a decision by people;
+   `discipline check` fails an `auto` level without one.
+4. (a) The self-sizing trigger: 10 tasks or 2,000 changed code lines to start, doubled on thin data,
+   halved when half or more of the last retro's changes were accepted, bounded, at most one a day.
+5. (a) A kind that comes back twice after its rung is proposed for the next rung up.
+6. (a) `run status` shows `slow` and `over budget`, recorded for the retro; nothing acted on.
+7. (a) The `retro` stage is in the default build pipeline, the trigger skipping most runs.
+
 ## Built
