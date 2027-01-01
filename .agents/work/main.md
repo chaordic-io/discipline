@@ -24,7 +24,7 @@ The phase's live run (dag-runner §5) done: run 20261231-112227-05da built, revi
 delivered dag-runner/15 (022a0a8) in 17 min for $2.06; two earlier attempts ($0.26) found fixes a366c4b
 (a run's target branch's work file held back its tasks) and 870ff41 (a denial the agent worked around
 failed its node; assumption dag-runner#a93, departs from the proposal's wording). New follow-ups in
-STATUS. Nothing pushed. Phase 3: docs/proposals/runner-benchmark.md accepted 2026-12-31 (0.8.1's workflows against the runner at main; darkbench for the build half, 60 seeded review cases here; no margin, the maintainer judges; on the subscription, costs at API list price). Tasks 01-05 done (6b8c44c, f7e3431 by hand: the workflow's 10-min shell cap vs a ~9-min gate; 03-05 by `discipline run build`, 22515c4, $9.02); 06-08 drafts (the pilot, the full run, deprecation) wait for the maintainer. Asked: a proposal to run the tests in parallel (gate ~9 min). darkbench cloned to /workspace/darkbench (git-ignored here; the maintainer pushes from the host); its proposal discipline-runner-arm committed there (7465c63), waiting for the maintainer to accept it in a darkbench session (its own 0.8.1 loop builds it). Next: ~150 open assumptions to ask as multiple choice
+STATUS. Nothing pushed. Phase 3: docs/proposals/runner-benchmark.md accepted 2026-12-31 (0.8.1's workflows against the runner at main; darkbench for the build half, 60 seeded review cases here; no margin, the maintainer judges; on the subscription, costs at API list price). Tasks 01-05 done (6b8c44c, f7e3431 by hand: the workflow's 10-min shell cap vs a ~9-min gate; 03-05 by `discipline run build`, 22515c4, $9.02); 06-08 drafts (the pilot, the full run, deprecation) wait for the maintainer. parallel-tests (accepted 2027-01-01) built and delivered by run 20270101-152526-94b3 (09b0111, f8b3bc7, a0e35e6; $4.71): `make check` now ~1:45 instead of ~9 min, so the workflow's commit fits its 10-min cap again. darkbench cloned to /workspace/darkbench (git-ignored here; the maintainer pushes from the host); its proposal discipline-runner-arm committed there (7465c63), waiting for the maintainer to accept it in a darkbench session (its own 0.8.1 loop builds it). Next: ~150 open assumptions to ask as multiple choice
 when they want (dag-runner#a93 first); then phase 3 (a proposal of its own, harness-independence §7).
 
 ## In progress
@@ -32,8 +32,7 @@ when they want (dag-runner#a93 first); then phase 3 (a proposal of its own, harn
 <!-- The step being worked on now and the files it touches: written before the step starts, set back to
 "nothing" when it is done. A session that finds a step here knows the last one stopped in the middle
 of it, and checks those files for half-done edits before going on. -->
-parallel-tests (accepted 2027-01-01, c428a40): tasks 01-03 built by `discipline run build --proposal
-parallel-tests --max 3 --budget usd=20 --foreground`; each task alone (the gate's own files).
+nothing
 
 ## Goal of this branch
 
