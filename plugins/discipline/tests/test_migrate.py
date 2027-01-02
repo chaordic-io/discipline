@@ -16,7 +16,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_team import DISCIPLINE, as_json, clean_env  # noqa: E402
-from discipline import config, init, migrate, paths, worktrees, yamlconf  # noqa: E402
+from discipline import config, init, migrate, paths, runs, worktrees, yamlconf  # noqa: E402
 
 OLD_REVIEW, OLD_BUILD = paths.LOCATIONS["review"].old, paths.LOCATIONS["build"].old
 NEW_REVIEW, NEW_BUILD = paths.LOCATIONS["review"].new, paths.LOCATIONS["build"].new
@@ -235,6 +235,34 @@ class MigrateGoldenTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(len(migrate.live_runs(repo.root)), 1, "another run's view: this-run is live")
 
+    def sleeper(self) -> subprocess.Popen:
+        """A live process whose command line names discipline, as a DAG run's does (`run.running`)."""
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", "discipline"])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        return proc
+
+    def test_a_running_dag_run_refuses(self):
+        """Review finding records#2: a DAG run whose process runs and hasn't finished (SPEC §5 step 1, a12)."""
+        repo = Golden(self)
+        run = runs.Run.create(repo.root, time.time(), pid=self.sleeper().pid)
+        for args in (("--dry-run",), ()):
+            before = repo.snapshot()
+            r = repo.migrate(*args)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn(f"run {run.id} is running", r.stdout)
+            self.assertEqual(repo.snapshot(), before)
+
+    def test_a_finished_dag_run_doesnt_refuse(self):
+        """Review finding records#2: a run whose last event is `run-stopped` with `done` has finished, even if
+        its pid is alive."""
+        repo = Golden(self)
+        run = runs.Run.create(repo.root, time.time(), pid=self.sleeper().pid)
+        run.append({"event": "run-stopped", "at": time.time(), "done": True})
+        r = repo.migrate("--dry-run")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("is running", r.stdout)
+
     def test_a_review_run_in_progress_refuses(self):
         repo = Golden(self)
         repo.write(f"{OLD_REVIEW}/run.json", json.dumps({"started": int(time.time() * 1000), "selected": []}))
@@ -304,6 +332,67 @@ class MigrateLeftForAPersonTest(unittest.TestCase):
         self.assertEqual(repo.read(".discipline/units.yaml"), "roots: []\n", "never overwritten")
         self.assertTrue((repo.root / f"{OLD_REVIEW}/units.yaml").is_file(), "nor the old one moved over it")
 
+    def test_a_taken_records_folder_is_left(self):
+        """Review finding records#3: `.discipline/review/` with files in it already: the old records stay and
+        are listed, nothing is moved into it."""
+        repo = Golden(self)
+        repo.write(f"{NEW_REVIEW}/ledger.jsonl", '{"unit": "other", "lens": "tests", "hash": "9"}\n')
+        repo.commit("a second ledger")
+        old_ledger, new_ledger = repo.read(f"{OLD_REVIEW}/ledger.jsonl"), repo.read(f"{NEW_REVIEW}/ledger.jsonl")
+        r = repo.migrate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"review: `{NEW_REVIEW}/` is already here beside `{OLD_REVIEW}/`: move what is left", r.stdout)
+        self.assertEqual(repo.read(f"{OLD_REVIEW}/ledger.jsonl"), old_ledger, "the old records not moved")
+        self.assertEqual(repo.read(f"{NEW_REVIEW}/ledger.jsonl"), new_ledger, "nor the new ones overwritten")
+
+    def test_a_json_config_config_migrate_keeps_is_left_for_a_person(self):
+        """Review finding records#3: `config migrate` keeps a JSON config it can't convert (here one that
+        breaks the schema): it is listed to convert by hand, its value untouched."""
+        repo = Golden(self, json_configs=True)
+        units_json = repo.root / f"{OLD_REVIEW}/units.json"
+        value = json.loads(units_json.read_text())
+        value["units"] = "not a list"
+        units_json.write_text(json.dumps(value, indent=2) + "\n")
+        repo.commit("a units file the schema refuses")
+        text = units_json.read_text()
+        r = repo.migrate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"kept {OLD_REVIEW}/units.json", r.stdout)
+        self.assertIn("`discipline config migrate` kept a JSON config (above): convert it by hand", r.stdout)
+        where = next(p for p in (repo.root / ".discipline/units.json", units_json) if p.is_file())
+        self.assertEqual(where.read_text(), text, "the JSON units file is as it was")
+        self.assertFalse((repo.root / ".discipline/units.yaml").exists(), "and no YAML file beside it")
+
+    def test_changes_staged_before_are_named(self):
+        """Review finding records#3: step 7 names what was staged before it, so the person commits only the
+        migration."""
+        repo = Golden(self)
+        repo.write("src/b.py", "b = 1\n")
+        repo.git("add", "src/b.py")
+        r = repo.migrate()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("(the index also has changes staged before: src/b.py;", r.stdout)
+
+    def test_lookalike_places_are_not_old_places(self):
+        """Review finding records#1: `.claude/reviewers/**` and `.claude/review-notes.md` only start like an
+        old place (MovedGlobTest): nothing is left for a person, and a second run has nothing to do."""
+        repo = Golden(self)
+        repo.append(".gitignore", ".claude/review-notes.md\n.claude/builder.log\n")
+        units = repo.root / f"{OLD_REVIEW}/units.yaml"
+        value = yamlconf.loads(units.read_text())
+        value["units"][0]["exclude"] = [".claude/reviewers/**", ".claude/review-notes.md"]
+        units.write_text(yamlconf.dumps(value))
+        repo.commit("lookalikes")
+        r = repo.migrate()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("left for a person", r.stdout)
+        self.assertIn(".claude/review-notes.md", repo.read(".gitignore").splitlines())
+        self.assertEqual(config.load("units", repo.root)["units"][0]["exclude"],
+                         [".claude/reviewers/**", ".claude/review-notes.md"])
+        repo.git("commit", "-q", "-m", migrate.COMMIT_MESSAGE)
+        again = repo.migrate()
+        self.assertEqual((again.returncode, again.stdout.strip()), (0, "already on the 0.9 layout: nothing to do"))
+
     def test_a_glob_list_with_a_comment_inside_is_left(self):
         repo = Golden(self)
         units = repo.root / f"{OLD_REVIEW}/units.yaml"
@@ -358,6 +447,16 @@ class MovedGlobTest(unittest.TestCase):
         }
         for glob, want in cases.items():
             self.assertEqual(migrate.moved_glob(glob), want, glob)
+
+    def test_names_old_place_matches_whole_components_only(self):
+        """Review finding records#1: the check for the globs and the ignore lines `moved_glob` leaves."""
+        for text in (".claude/review", ".claude/review/**", "**/.claude/review/**", "!.claude/build/x",
+                     ".claude/review/mine.txt", "src/.claude/review*", ".claude/build", ".claude/review ",
+                     ".claude/review[12]", ".claude/review?", ".claude/review{a,b}"):
+            self.assertTrue(migrate.names_old_place(text), text)
+        for text in (".claude/reviewers/**", ".claude/review-notes.md", ".claude/review.md", ".claude/builder.log",
+                     "x.claude/review/**", ".claude/settings.json", "", "src/**"):
+            self.assertFalse(migrate.names_old_place(text), text)
 
     def test_every_old_place_maps_to_its_new_one(self):
         for name, loc in paths.LOCATIONS.items():

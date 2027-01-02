@@ -36,7 +36,11 @@ when they run, designing review units, the gate, the usage guard) and
    into `AGENTS.md` (every agent tool reads it), a `CLAUDE.md` that imports it (`@AGENTS.md`) with what
    only Claude Code needs, the configs `.discipline/project.yaml` and `.discipline/units.yaml`, and
    `.agents/` and `docs/`; in a repository already set up before 0.9 (the configs and records in
-   `.claude/review/`, the rules in `CLAUDE.md`) it keeps that layout and moves nothing. Existing files
+   `.claude/review/`, the rules in `CLAUDE.md`) it keeps that layout and moves nothing. On that layout,
+   read the steps below with the old places: `AGENTS.md` is `CLAUDE.md`, and `.discipline/project.yaml`
+   and `.discipline/units.yaml` are `.claude/review/project.yaml` and `.claude/review/units.yaml` (or
+   their `.json` files); create neither new place (moving is `discipline migrate`'s job, through
+   /discipline:upgrade). Existing files
    are kept and listed as "kept"; deal with each as batch 0 decided, never by merging on your own; a kept
    `CLAUDE.md` without the import is named, with the line to add. A merge the
    user chose is shown as a diff before it is written. It also enables the plugin for the repository

@@ -153,6 +153,17 @@ def both_places(root: Path | str) -> list[str]:
     return out
 
 
+IMPORT = "@AGENTS.md"   # the line by which CLAUDE.md gives Claude Code the rules in AGENTS.md
+
+
+def imports_rules(path: Path | str) -> bool:
+    """Whether the CLAUDE.md at `path` imports AGENTS.md (a line `@AGENTS.md`)."""
+    try:
+        return any(line.strip() == IMPORT for line in Path(path).read_text(encoding="utf-8").splitlines())
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 # The locations `discipline migrate` moves; the build scratch is recreated by the next run, so it is left out.
 MOVED = ("instructions", "project", "units", "review")
 PRE09_WARNING = "this repository uses the pre-0.9 layout: run `discipline migrate`"

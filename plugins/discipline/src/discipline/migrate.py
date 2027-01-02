@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -214,6 +215,15 @@ def _line_moves(lines_old: list[str], lines_new: list[str]) -> dict[str, str]:
 
 
 _OLD_PLACES = tuple(paths.LOCATIONS[n].old for n in ("review", "build"))
+# An old place as a whole path component: the place itself, not a longer name that starts with it
+# (a `reviewers` folder beside it, a `review-notes.md` file): followed by `/`, a glob character or the end.
+_OLD_PLACE = re.compile(r"(?<![\w.-])(?:" + "|".join(re.escape(p) for p in _OLD_PLACES) + r")(?=[/*?\[{]|$|\s)")
+
+
+def names_old_place(text: str) -> bool:
+    """Whether `text` (a glob, or an ignore or attributes line) names an old place (`_OLD_PLACES`) as a
+    path component, wherever it appears."""
+    return _OLD_PLACE.search(text) is not None
 
 
 def _plan_lines(root: Path, plan: Plan) -> None:
@@ -229,7 +239,7 @@ def _plan_lines(root: Path, plan: Plan) -> None:
             body = line.strip()
             if body in moves:
                 edits.append((n, body, None if moves[body] in present else moves[body]))
-            elif any(place in body for place in _OLD_PLACES) and not body.startswith("#"):
+            elif names_old_place(body) and not body.startswith("#"):
                 plan.left.append(f"{rel}:{n + 1}: `{body}` names an old place and isn't a line `discipline init` "
                                  "wrote: left as it is, change it by hand")
         if edits:
@@ -277,7 +287,7 @@ def _plan_globs(root: Path, plan: Plan) -> None:
         new = []
         for g in globs:
             moved = moved_glob(g) if isinstance(g, str) else None
-            if moved is None and isinstance(g, str) and any(place in g for place in _OLD_PLACES):
+            if moved is None and isinstance(g, str) and names_old_place(g):
                 plan.left.append(f"{where}: `{'.'.join(map(str, key_path))}` has `{g}`, which names an old place "
                                  "inside it: left as it is, change it by hand")
             new.append(moved or g)

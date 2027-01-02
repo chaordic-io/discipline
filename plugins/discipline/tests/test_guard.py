@@ -66,6 +66,17 @@ class GuardTest(unittest.TestCase):
         for cmd in ("discipline config migrate --dry-run", "discipline config --help"):
             self.assertFalse(self.denied(bash(cmd)), cmd)
 
+    def test_migrate_is_denied_to_the_reader_but_its_dry_run_and_help_are_not(self):
+        """Review finding cli#1 (migrate): `discipline migrate` moves the configs, the review records and
+        CLAUDE.md with `git mv`, rewrites files and stages them; `--dry-run` and `--help` only print."""
+        for cmd in ("discipline migrate", "plugins/discipline/bin/discipline migrate",
+                    "discipline migrate && make check", "discipline migrate | echo --dry-run",
+                    "discipline migrate\necho --dry-run", "discipline migrate # --help",
+                    "discipline migrate $(echo --dry-run)"):
+            self.assertTrue(self.denied(bash(cmd)), cmd)
+        for cmd in ("discipline migrate --dry-run", "discipline migrate --help"):
+            self.assertFalse(self.denied(bash(cmd)), cmd)
+
     def test_run_commands_are_denied_to_the_reader(self):
         """Review finding cli#1 (run 1798700190675): `discipline run` makes worktrees and branches, starts
         agents, signals processes, merges and pushes; only its help is left to the reader."""
@@ -224,6 +235,18 @@ class BuilderGuardTest(unittest.TestCase):
         self.slicing()
         self.assertTrue(self.slicer("discipline config migrate"))
         self.assertFalse(self.slicer("discipline config migrate --dry-run"))
+
+    def test_migrate_is_denied_to_a_builder_and_a_slicing_but_its_dry_run_and_help_are_not(self):
+        """Review finding cli#1 (migrate): it runs `git mv` and stages files outside a task's paths."""
+        for command in ("discipline migrate", "discipline migrate && make check", "discipline migrate # --dry-run"):
+            self.assertTrue(self.denied(command), command)
+        for command in ("discipline migrate --dry-run", "discipline migrate --help"):
+            self.assertFalse(self.denied(command), command)
+        self.slicing()
+        for command in ("discipline migrate", "discipline migrate\necho --dry-run"):
+            self.assertTrue(self.slicer(command), command)
+        for command in ("discipline migrate --dry-run", "discipline migrate --help"):
+            self.assertFalse(self.slicer(command), command)
 
     def test_run_commands_are_denied_to_a_builder_and_a_slicing(self):
         """Review finding cli#1 (run 1798700190675): a builder or a slicer may not start, stop, resume or

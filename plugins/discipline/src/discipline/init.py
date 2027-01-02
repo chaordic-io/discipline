@@ -64,7 +64,7 @@ OLD_MAPPING: list[tuple[str, str]] = [
     ("docs/", "docs/"),
 ]
 FOLDED = "CLAUDE.template.md"  # on the old layout, part of CLAUDE.md, not a file of its own
-IMPORT = "@AGENTS.md"          # the line by which CLAUDE.md gives Claude Code the rules in AGENTS.md
+IMPORT = paths.IMPORT          # the line by which CLAUDE.md gives Claude Code the rules in AGENTS.md
 HOME_FILES = {"home/statusline-usage.sh": ".claude/statusline-usage.sh"}
 # The locations whose new place the templates name, rewritten to the old one on the old layout.
 _RENAMED = ("project", "units", "review", "build")
@@ -160,12 +160,7 @@ def claude_section(text: str) -> str:
     return "## Claude Code\n" + "".join(lines[first:])
 
 
-def imports_rules(path: Path) -> bool:
-    """Whether the CLAUDE.md at `path` imports AGENTS.md (a line `@AGENTS.md`)."""
-    try:
-        return any(line.strip() == IMPORT for line in path.read_text(encoding="utf-8").splitlines())
-    except (OSError, UnicodeDecodeError):
-        return False
+imports_rules = paths.imports_rules
 
 
 MARKETPLACE = "chaordic"

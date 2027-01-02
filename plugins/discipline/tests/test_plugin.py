@@ -14,7 +14,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 REPO = PLUGIN.parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from discipline import __version__, build, config, init, lenses, overlays, plugin, prompt, tasks, yamlconf  # noqa: E402
+from discipline import __version__, build, config, init, lenses, overlays, paths, plugin, prompt, tasks, yamlconf  # noqa: E402
 from test_team import clean_env, read_config, write_config  # noqa: E402
 from test_build_loop import rendered  # noqa: E402
 from test_prompt import reviewed  # noqa: E402
@@ -551,6 +551,21 @@ class ProjectTemplateTest(unittest.TestCase):
         self.assertIn("{files}", comments)
         self.assertIn("`discipline gate --affected`", comments)
         self.assertIn("ADAPT: set name, gate, affectedGate", comments)
+
+    def test_bootstrap_reads_its_later_steps_with_the_old_places_on_the_old_layout(self) -> None:
+        """Review finding method#1 (E10): step 3 says init keeps the pre-0.9 layout; the same step tells the
+        agent to read the later steps' `AGENTS.md` and `.discipline/*.yaml` as the old places and to create
+        neither new place, so the guide never starts a half-migration (`paths.both_places`)."""
+        text = " ".join((PLUGIN / "skills/bootstrap/SKILL.md").read_text().split())
+        step = text.split("3. **Copy the templates:**", 1)[1].split(" 4. ", 1)[0]
+        keeps = step.index("it keeps that layout and moves nothing")
+        rest = step[keeps:]
+        for phrase in ("`AGENTS.md` is `CLAUDE.md`", "`.claude/review/project.yaml` and `.claude/review/units.yaml`",
+                       "create neither new place", "`discipline migrate`"):
+            self.assertIn(phrase, rest)
+        self.assertEqual(paths.LOCATIONS["instructions"].old, "CLAUDE.md")
+        self.assertEqual(paths.LOCATIONS["units"].old + ".yaml", ".claude/review/units.yaml")
+        self.assertEqual(paths.LOCATIONS["project"].old + ".yaml", ".claude/review/project.yaml")
 
     def test_smoke_is_offered_empty_and_bootstrap_asks_only_where_something_runs(self) -> None:
         """gate-speed §3.8, build step 12: the template has `smoke`, empty (nothing changes) until bootstrap

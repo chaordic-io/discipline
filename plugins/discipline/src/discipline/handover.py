@@ -13,8 +13,8 @@ older units.json):
         lines: 200
 
 The instruction files: `AGENTS.md`, the project's rules, has 200 lines; `CLAUDE.md` has 20 once the
-repository is migrated (it only imports `AGENTS.md` and adds what Claude Code alone needs), 200 while it
-is still the rules (the pre-0.9 layout).
+repository is migrated (it only imports `AGENTS.md`, with the line `@AGENTS.md`, and adds what Claude Code
+alone needs), 200 while it is still the rules (the pre-0.9 layout, or a merge left to do).
 
 Measures: "lines" counts lines; "entries" counts `## YYYY-MM-DD: ...` headings. A pattern with `*`
 (".agents/work/*.md") budgets every matching file.
@@ -44,10 +44,13 @@ DECISION = re.compile(r"^## \d{4}-\d{2}-\d{2}\b", re.M)
 
 
 def budgets(units: dict, root: Path | None = None) -> dict[str, dict[str, int]]:
-    """The budgets at `root`: the defaults (CLAUDE.md's `IMPORTING` where `root` has an AGENTS.md), then the
-    project's `handoverBudgets` over them."""
+    """The budgets at `root`: the defaults (CLAUDE.md's `IMPORTING` once it only imports the rules: `root`
+    has an AGENTS.md and its CLAUDE.md imports it, `paths.imports_rules`), then the project's
+    `handoverBudgets` over them. A CLAUDE.md that doesn't import AGENTS.md is still the rules (the pre-0.9
+    layout beside a person's own AGENTS.md, or a merge `discipline migrate` left to do) and keeps 200."""
     defaults = dict(DEFAULTS)
-    if root is not None and (root / paths.LOCATIONS["instructions"].new).is_file():
+    loc = paths.LOCATIONS["instructions"]
+    if root is not None and (root / loc.new).is_file() and paths.imports_rules(root / loc.old):
         defaults["CLAUDE.md"] = IMPORTING
     return {**defaults, **(units.get("handoverBudgets") or {})}
 

@@ -297,7 +297,9 @@ class HandoverBudgetTest(unittest.TestCase):
         shutil.rmtree(self.root, ignore_errors=True)
 
     def test_claude_md_is_budgeted_as_the_import_once_agents_md_exists(self) -> None:
-        (self.root / "CLAUDE.md").write_text("x\n" * 21)
+        # CLAUDE.md is the import only when it imports AGENTS.md (proposal §3.2, "once migrated"; docs/SPEC.md
+        # §5, the instruction files' handover budget): the fixture carries the `@AGENTS.md` line.
+        (self.root / "CLAUDE.md").write_text("@AGENTS.md\n" + "x\n" * 20)
         self.assertEqual(handover.over_budget_lines(self.root, {}), [])
         (self.root / "AGENTS.md").write_text("y\n" * 201)
         self.assertEqual(handover.over_budget_lines(self.root, {}),
@@ -305,6 +307,24 @@ class HandoverBudgetTest(unittest.TestCase):
         self.assertEqual(handover.over_budget_lines(self.root, {"handoverBudgets": {
             "CLAUDE.md": {"lines": 30}, "AGENTS.md": {"lines": 250}}}), [], "the project's own budgets win")
         self.assertEqual(handover.budgets({})["CLAUDE.md"], {"lines": 200}, "without a repository: the defaults")
+
+    def test_claude_md_that_is_still_the_rules_keeps_200_beside_an_agents_md(self) -> None:
+        # The pre-0.9 layout with a person's own AGENTS.md (one written for another tool): init writes the rules
+        # into CLAUDE.md there, so it is budgeted as the rules, not as the import (regression: gate#1, cli#2).
+        (self.root / ".claude" / "review").mkdir(parents=True)
+        (self.root / ".claude" / "review" / "units.yaml").write_text("units: {}\n")
+        (self.root / "AGENTS.md").write_text("# For another tool\n")
+        (self.root / "CLAUDE.md").write_text("rule\n" * 100)
+        self.assertEqual(handover.over_budget_lines(self.root, {}), [])
+        self.assertEqual(handover.budgets({}, self.root)["CLAUDE.md"], {"lines": 200})
+        # A merge `discipline migrate` left to do (new layout, CLAUDE.md not importing AGENTS.md): still the rules.
+        shutil.rmtree(self.root / ".claude")
+        (self.root / ".discipline").mkdir()
+        (self.root / ".discipline" / "units.yaml").write_text("units: {}\n")
+        self.assertEqual(handover.over_budget_lines(self.root, {}), [])
+        # Migrated: CLAUDE.md imports AGENTS.md, so it gets the import's 20 lines.
+        (self.root / "CLAUDE.md").write_text("@AGENTS.md\n" + "rule\n" * 99)
+        self.assertEqual(handover.over_budget_lines(self.root, {}), ["CLAUDE.md: 100 lines (budget 20)"])
 
 
 if __name__ == "__main__":

@@ -149,8 +149,9 @@ place and its old (pre-0.9) one:
   `@AGENTS.md` line, with the line to add (assumed 2027-01-02, not confirmed;
   docs/assumptions/agents-md-and-discipline-home.md#a8). An existing `AGENTS.md` is kept, and a new `CLAUDE.md`
   imports it. Lines init appends never rewrite a person's line, as before.
-- **The instruction files' handover budget:** `AGENTS.md` 200 lines; `CLAUDE.md` 20 lines where an
-  `AGENTS.md` exists (it only imports it), 200 where it is still the rules; a project's `handoverBudgets`
+- **The instruction files' handover budget:** `AGENTS.md` 200 lines; `CLAUDE.md` 20 lines once the
+  repository is migrated (an `AGENTS.md` exists and `CLAUDE.md` imports it with the line `@AGENTS.md`), 200
+  where it is still the rules (the pre-0.9 layout, even beside a person's own `AGENTS.md`); a project's `handoverBudgets`
   override both.
 
 **The config files and their loader.** The three configs people edit are read through one loader,
