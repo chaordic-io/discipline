@@ -2,7 +2,7 @@
 cache of passes.
 
     discipline gate [--affected [--since REV]] [--no-cache] [--json]
-                                      run the full gate (`gate` in .claude/review/project.yaml), or with
+                                      run the full gate (`gate` in .discipline/project.yaml), or with
                                       --affected the checks affected by the changed files (`affectedGate`)
 
 `discipline tasks built` and `discipline build commit` run the gate through `gate_run` and `run_gate`.
@@ -20,12 +20,12 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import config, review, worktrees
+from . import config, paths, review, worktrees
 from .tasks import RECORDS, TaskError, all_tasks, changed_since, project
 
 
 def gate_command() -> str:
-    """The project's gate as a command (`gate` in .claude/review/project.yaml; backticks around it are
+    """The project's gate as a command (`gate` in .discipline/project.yaml; backticks around it are
     dropped, as the template's prose sometimes has them)."""
     return str(project().get("gate") or "").strip().strip("`").strip()
 
@@ -62,7 +62,7 @@ def record_gate(row: dict) -> None:
 # between a task's verification and its commit (task files, review state, handover files, the build's
 # scratch files). A change only there is not a change to the code the gate judged.
 # RECORDS plus the build's scratch folder (worktrees, prompts), so a record added to RECORDS counts here too.
-CODE_RECORDS = RECORDS + (".claude/build/",)
+CODE_RECORDS = RECORDS + paths.prefixes("build")
 
 
 def code_tree(tree: str) -> str:
@@ -141,7 +141,7 @@ def record_pass(command: str, code: str, scope: str = "full") -> None:
     """Remember that `command` passed on `code` in `scope` (full | affected). Only passes are kept; a
     cache that can't be written loses time, never decides the gate. A line left unfinished (a crash
     mid-write) gets its own line, so the new row stays readable. Only the new file is written
-    (`cache_file`), never the old one under .claude/review/."""
+    (`cache_file`), never the old one in the review records (`review.LEGACY_GATE_CACHE`)."""
     if not command or not code:
         return
     row = {"tree": code, "command": command, "scope": scope,
@@ -168,7 +168,7 @@ FILES = "{files}"
 
 
 def affected_gate_command() -> str:
-    """The project's affected gate (`affectedGate` in .claude/review/project.yaml): the checks affected by
+    """The project's affected gate (`affectedGate` in .discipline/project.yaml): the checks affected by
     the changed files, run while building. "" when unset, not a string, or still a template placeholder
     (`discipline check` reports a value of the wrong type); backticks around it are dropped, as for `gate`."""
     return affected_gate_value(project().get("affectedGate"))
@@ -201,10 +201,11 @@ def affected_command(template: str, files: list[str]) -> tuple[str, str | None]:
 
 def default_since() -> str:
     """What the affected gate compares the working tree with when `--since` isn't given: the base of the
-    task being built (the builder's .claude/build/task.json, or else the one task building), or HEAD."""
+    task being built (the builder's .discipline/build/task.json, or else the one task building), or HEAD."""
     tid = ""
     try:
-        tid = str(json.loads((review.ROOT / ".claude" / "build" / "task.json").read_text(encoding="utf-8")).get("id") or "")
+        task_file = paths.get("build", review.ROOT) / "task.json"
+        tid = str(json.loads(task_file.read_text(encoding="utf-8")).get("id") or "")
     except (OSError, ValueError, AttributeError):
         tid = ""
     candidates = [t for t in all_tasks() if t.status == "building" and t.base and (not tid or t.id == tid)]
@@ -230,7 +231,7 @@ def resolve_tree(rev: str) -> str:
 
 def affected_files(base: str, now: str) -> tuple[list[str], list[str]]:
     """The code files changed between the trees `base` and `now`: (those still there, those deleted). The
-    records (`CODE_RECORDS`: docs/, .agents/, .claude/review/, .claude/build/) are left out, as from the
+    records (`CODE_RECORDS`: docs/, .agents/, .discipline/review/, .discipline/build/) are left out, as from the
     code the gate cache keys a pass by: starting a task changes its task file and proposal, every gate run
     appends to the runs log, and none of that is code for the affected checks; the full gate before the
     commit checks them."""
@@ -338,9 +339,9 @@ def run_gate(scope: str = "full", for_tasks: list[str] | tuple[str, ...] = (), s
 
 GATE_HELP = """Run the project's gate: `discipline gate [--affected [--since REV]] [--no-cache] [--json]`.
 
-Without --affected, the full gate (`gate` in .claude/review/project.yaml). With --affected, the affected
+Without --affected, the full gate (`gate` in .discipline/project.yaml). With --affected, the affected
 gate (`affectedGate`): the checks affected by the code files changed between REV and the working tree
-(the records under docs/, .agents/, .claude/review/ and .claude/build/ left out), run while building;
+(the records under docs/, .agents/, .discipline/review/ and .discipline/build/ left out), run while building;
 the full gate still runs before every commit. The command gets the changed files in
 place of `{files}` (space separated, shell quoted), or, without `{files}`, on standard input, one per
 line. REV defaults to the base of the task being built (or the one task building), else HEAD. Deleted
@@ -348,9 +349,9 @@ files aren't given (nothing is left to check in them): when the only changes are
 gate runs. No changed files: nothing runs, and it passes. No `affectedGate`: the full gate runs, and
 says so.
 
-Each run is timed and logged in .claude/review/runs.jsonl with its scope (full | affected); a pass is
+Each run is timed and logged in .discipline/review/runs.jsonl with its scope (full | affected); a pass is
 remembered in the gate cache, <git common dir>/discipline/gate.jsonl (local, shared by every worktree), by scope, command, files and code (the records under
-docs/, .agents/, .claude/review/ and .claude/build/ left out), and not run again on the same code
+docs/, .agents/, .discipline/review/ and .discipline/build/ left out), and not run again on the same code
 unless --no-cache. Exit status: 0 passed, 1 failed, 2 not run (no gate command, an unknown REV, --since without --affected).
 """
 

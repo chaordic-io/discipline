@@ -16,7 +16,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discipline import config, frontmatter, gate, tasks, yamlconf  # noqa: E402
-from test_team import DISCIPLINE, Repo, clean_env, write_config_file  # noqa: E402
+from test_team import DISCIPLINE, Repo, clean_env, write_config_file, L  # noqa: E402
 
 PROPOSAL = "---\ntitle: Invoicing\nstatus: {status}             # proposal | accepted | building | built | dropped\ndate: 2026-12-01\narea: [invoicing]\ndecisions: []\n---\n\n## Summary\n"
 
@@ -287,7 +287,7 @@ class ParallelTest(unittest.TestCase):
         r = self.repo
         r.ok("tasks", "new", "Billing", "--proposal", "invoicing", "--owns", "src/billing/")
         r.ok("tasks", "new", "Pages", "--proposal", "invoicing", "--owns", "src/pages/")
-        r.write(".claude/review/history.jsonl", json.dumps({"unit": "billing", "lens": "behaviour", "file": "src/billing/invoice.py",
+        r.write(f"{L.review}/history.jsonl", json.dumps({"unit": "billing", "lens": "behaviour", "file": "src/billing/invoice.py",
                                                             "title": "Rounding?", "status": "question", "at": 1}) + "\n")
         plan = r.plan()
         self.assertEqual([t["id"] for t in plan["selected"]], ["invoicing/02"])
@@ -329,7 +329,7 @@ class ReviewClaimTest(unittest.TestCase):
         self.repo.close()
 
     def run_file(self) -> Path:
-        return self.repo.root / ".claude/review/run.json"
+        return self.repo.root / f"{L.review}/run.json"
 
     def test_a_running_review_holds_back_tasks_on_its_units_until_it_marks(self):
         r = self.repo
@@ -444,7 +444,7 @@ class BuildTimeVerificationTest(unittest.TestCase):
         self.assertEqual(self.built().returncode, 0)
 
     def gates(self) -> list[dict]:
-        path = self.repo.root / ".claude/review/runs.jsonl"
+        path = self.repo.root / f"{L.review}/runs.jsonl"
         rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
         return [g for g in rows if g.get("kind") == "gate"]
 
@@ -489,7 +489,7 @@ class BuildTimeVerificationTest(unittest.TestCase):
     def test_a_runs_log_that_cannot_be_written_never_decides_the_gate(self):
         r = self.repo
         r.write("tests/test_numbers.py", "def test_seq(): pass\n")
-        (r.root / ".claude/review/runs.jsonl").mkdir()  # appending to it fails
+        (r.root / f"{L.review}/runs.jsonl").mkdir()  # appending to it fails
         out = self.built()
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(self.status(), "built")
@@ -530,25 +530,25 @@ class BuildTimeVerificationTest(unittest.TestCase):
         r.write("src/billing/numbers.py", "seq = 1\n")
         r.write("docs/SPEC.md", "spec\n")  # records a build updates
         r.write(".agents/work/main.md", "continuation point\n")  # a person's session keeps it current meanwhile
-        ledger = r.root / ".claude/review/ledger.jsonl"
+        ledger = r.root / f"{L.review}/ledger.jsonl"
         before = ledger.read_text() if ledger.exists() else ""
-        r.write(".claude/review/history.jsonl", json.dumps({"unit": "core", "status": "fixed", "at": 1}) + "\n")
+        r.write(f"{L.review}/history.jsonl", json.dumps({"unit": "core", "status": "fixed", "at": 1}) + "\n")
         # A loop running in another session logs its run meanwhile.
-        r.write(".claude/review/runs.jsonl", json.dumps({"run": "review-1", "loop": "review", "agents": 3}) + "\n")
-        r.write(".claude/review/ledger.jsonl", before + json.dumps({"unit": "core", "lens": "tests", "hash": "h", "at": 1}) + "\n")
+        r.write(f"{L.review}/runs.jsonl", json.dumps({"run": "review-1", "loop": "review", "agents": 3}) + "\n")
+        r.write(f"{L.review}/ledger.jsonl", before + json.dumps({"unit": "core", "lens": "tests", "hash": "h", "at": 1}) + "\n")
         status = (r.root / ".agents/STATUS.md").read_text()
         r.write(".agents/STATUS.md", status + "a line nobody reviews\n")
         out = self.built("--strict")
         self.assertIn("changed files outside what it owns: .agents/STATUS.md", out.stderr)
         self.assertNotIn("ledger", out.stderr)  # a row for a unit the task doesn't touch: another review run
         r.write(".agents/STATUS.md", status)
-        r.write(".claude/review/ledger.jsonl", before + json.dumps({"unit": "billing", "lens": "tests", "hash": "h", "at": 2}) + "\n")
+        r.write(f"{L.review}/ledger.jsonl", before + json.dumps({"unit": "billing", "lens": "tests", "hash": "h", "at": 2}) + "\n")
         out = self.built("--strict")
-        self.assertIn(".claude/review/ledger.jsonl", out.stderr)  # it would mark its own unit reviewed
+        self.assertIn(f"{L.review}/ledger.jsonl", out.stderr)  # it would mark its own unit reviewed
         self.assertEqual(self.status(), "building")
-        r.write(".claude/review/ledger.jsonl", before + "not json\n")
-        self.assertIn(".claude/review/ledger.jsonl", self.built("--strict").stderr)
-        r.write(".claude/review/ledger.jsonl", before)
+        r.write(f"{L.review}/ledger.jsonl", before + "not json\n")
+        self.assertIn(f"{L.review}/ledger.jsonl", self.built("--strict").stderr)
+        r.write(f"{L.review}/ledger.jsonl", before)
         units_file, units = config.path("units", r.root), r.read_config("units")
         before_units = units_file.read_bytes()
         r.write_config("units", {**units, "note": "fewer lenses"})
@@ -779,7 +779,7 @@ class NewFilesInUnitsTest(unittest.TestCase):
     def test_a_task_that_owns_units_json_may_change_it_as_it_likes(self):
         r = self.repo
         r.ok("tasks", "new", "Units", "--proposal", "invoicing", "--owns", "lib/", "tests/test_feed.py",
-             ".claude/review/units.json", "--acceptance", "tests/test_feed.py")
+             f"{L.place('units')}.json", "--acceptance", "tests/test_feed.py")
         r.ok("tasks", "set", "invoicing/01", "dropped")
         r.ok("tasks", "start", "invoicing/02")
         r.write("tests/test_feed.py", "def test_feed(): assert True\n")
@@ -933,7 +933,7 @@ class TasksCoverTheirFilesTest(unittest.TestCase):
         if self.units_file.suffix != ".json":
             data = r.read_config("units")
             self.units_file.unlink()
-            self.units_file = r.root / ".claude/review/units.json"
+            self.units_file = r.root / f"{L.place('units')}.json"
             self.units_file.write_text(json.dumps(data, indent=2) + "\n")
             r.commit("units in the older JSON")
         self.start("src/pkg/feed.py", "tests/test_feed.py")
@@ -1252,8 +1252,8 @@ class UnorderedOverlapTest(unittest.TestCase):
         self.assertEqual(len(self.pairs(self.task("p/01", ["src/a.py"], status="draft"), self.task("p/02", ["src/a.py"], status="building"))), 1)
 
     def test_a_config_files_two_names_count_as_one_path(self):
-        self.assertEqual(self.pairs(self.task("p/01", [".claude/review/units.yaml"]), self.task("p/02", [".claude/review/units.json"])),
-                         [("p/01", "p/02", ".claude/review/units.json")])
+        self.assertEqual(self.pairs(self.task("p/01", [L.units]), self.task("p/02", [f"{L.place('units')}.json"])),
+                         [("p/01", "p/02", f"{L.place('units')}.json")])
 
     def test_the_problem_names_both_tasks_the_path_and_the_fix(self):
         a, b = self.task("p/01", ["src/a.py"]), self.task("p/02", ["src/a.py"])
@@ -1263,7 +1263,7 @@ class UnorderedOverlapTest(unittest.TestCase):
 
     def test_shared_path_agrees_with_overlaps(self):
         paths = ["src/", "src/a.py", "src/a.pyc", "src/*.py", "src/b/**", "src/b/c.py", "docs/", "*", "",
-                 ".claude/review/units.json", ".claude/review/units.yaml", ".claude/review/"]
+                 f"{L.place('units')}.json", L.units, f"{L.review}/"]
         for x in paths:
             for y in paths:
                 found = tasks.shared_path([x], [y])
@@ -1424,7 +1424,9 @@ class AffectedGateTest(unittest.TestCase):
     changed since the task's base (or HEAD, or --since); no changed files, deleted files and no
     `affectedGate` at all; `tasks built --affected` uses it in place of the full gate."""
 
-    ARGS = ".claude/build/args"  # where the test commands write what they were given (no check reads it)
+    @property
+    def ARGS(self) -> str:  # noqa: N802 -- where the test commands write what they were given (no check reads it)
+        return f"{L.build}/args"
 
     def setUp(self):
         self.repo = TaskRepo()
@@ -1444,7 +1446,7 @@ class AffectedGateTest(unittest.TestCase):
         return (self.repo.root / self.ARGS).read_text().splitlines()
 
     def gates(self) -> list[dict]:
-        path = self.repo.root / ".claude/review/runs.jsonl"
+        path = self.repo.root / f"{L.review}/runs.jsonl"
         rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
         return [g for g in rows if g.get("kind") == "gate"]
 
@@ -1455,7 +1457,7 @@ class AffectedGateTest(unittest.TestCase):
 
     def test_files_with_spaces_and_quotes_are_shell_quoted_in_place_of_files(self):
         r = self.repo
-        self.settings(affectedGate=f"mkdir -p .claude/build && printf '%s\\n' {{files}} > {self.ARGS}")
+        self.settings(affectedGate=f"mkdir -p {L.build} && printf '%s\\n' {{files}} > {self.ARGS}")
         names = ["src/billing/a b.py", "src/billing/it's \"quoted\".py", "src/billing/$(echo no).py", "src/billing/-x.py"]
         for name in names:
             r.write(name, "x = 1\n")
@@ -1471,7 +1473,7 @@ class AffectedGateTest(unittest.TestCase):
 
     def test_without_files_the_command_reads_them_on_standard_input(self):
         r = self.repo
-        self.settings(affectedGate=f"`mkdir -p .claude/build && cat > {self.ARGS}`")  # backticks from prose dropped
+        self.settings(affectedGate=f"`mkdir -p {L.build} && cat > {self.ARGS}`")  # backticks from prose dropped
         r.write("src/billing/a b.py", "x = 1\n")
         r.write("src/new.py", "y = 1\n")
         out = self.gate("--affected")
@@ -1481,7 +1483,7 @@ class AffectedGateTest(unittest.TestCase):
 
     def test_with_files_standard_input_is_closed(self):
         r = self.repo
-        self.settings(affectedGate=f"mkdir -p .claude/build && cat > {self.ARGS}; true {{files}}")
+        self.settings(affectedGate=f"mkdir -p {L.build} && cat > {self.ARGS}; true {{files}}")
         r.write("src/new.py", "y = 1\n")
         self.assertTrue(self.gate("--affected")["passed"])
         self.assertEqual(self.given(), [])
@@ -1497,8 +1499,8 @@ class AffectedGateTest(unittest.TestCase):
     def test_the_records_are_not_changed_code(self):
         r = self.repo
         self.settings(affectedGate="exit 1")
-        r.write(".claude/review/runs.jsonl", "{}\n")
-        r.write(".claude/build/task.json", "{}\n")
+        r.write(f"{L.review}/runs.jsonl", "{}\n")
+        r.write(f"{L.build}/task.json", "{}\n")
         r.write("docs/SPEC.md", "a rule\n")
         r.write(".agents/work/main.md", "continuation point\n")
         out = self.gate("--affected")
@@ -1507,8 +1509,8 @@ class AffectedGateTest(unittest.TestCase):
 
     def test_deleted_files_are_left_out_and_only_deletions_run_the_full_gate(self):
         r = self.repo
-        self.settings(affectedGate=f"mkdir -p .claude/build && printf '%s\\n' {{files}} > {self.ARGS}",
-                      gate=f"mkdir -p .claude/build && echo full > {self.ARGS}")
+        self.settings(affectedGate=f"mkdir -p {L.build} && printf '%s\\n' {{files}} > {self.ARGS}",
+                      gate=f"mkdir -p {L.build} && echo full > {self.ARGS}")
         (r.root / "src/billing/invoice.py").unlink()
         out = self.gate("--affected")
         self.assertTrue(out["passed"], out)
@@ -1524,7 +1526,7 @@ class AffectedGateTest(unittest.TestCase):
 
     def test_unset_runs_the_full_gate_and_says_so(self):
         r = self.repo
-        self.settings(gate=f"mkdir -p .claude/build && echo full > {self.ARGS}")
+        self.settings(gate=f"mkdir -p {L.build} && echo full > {self.ARGS}")
         r.write("src/new.py", "y = 1\n")
         res = r.run("gate", "--affected")
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -1557,7 +1559,7 @@ class AffectedGateTest(unittest.TestCase):
 
     def test_since_compares_with_a_given_revision_and_refuses_an_unknown_one(self):
         r = self.repo
-        self.settings(affectedGate=f"mkdir -p .claude/build && printf '%s\\n' {{files}} > {self.ARGS}")
+        self.settings(affectedGate=f"mkdir -p {L.build} && printf '%s\\n' {{files}} > {self.ARGS}")
         r.write("src/one.py", "1\n")
         r.commit("one")
         r.write("src/two.py", "2\n")
@@ -1571,7 +1573,7 @@ class AffectedGateTest(unittest.TestCase):
         """Regression: `--since` without `--affected` was ignored and the full gate ran, though the help
         promises exit 2 for an unknown REV."""
         r = self.repo
-        self.settings(gate=f"mkdir -p .claude/build && echo full > {self.ARGS}")
+        self.settings(gate=f"mkdir -p {L.build} && echo full > {self.ARGS}")
         for rev in ("no-such-rev", "HEAD"):
             res = r.run("gate", "--since", rev)
             self.assertEqual(res.returncode, 2, rev)
@@ -1583,8 +1585,8 @@ class AffectedGateTest(unittest.TestCase):
         """Regression: thousands of changed files in place of {files} made the command longer than one
         argument may be (E2BIG), and the gate crashed with a traceback."""
         r = self.repo
-        self.settings(affectedGate=f"mkdir -p .claude/build && printf '%s\\n' {{files}} > {self.ARGS}",
-                      gate=f"mkdir -p .claude/build && echo full > {self.ARGS}")
+        self.settings(affectedGate=f"mkdir -p {L.build} && printf '%s\\n' {{files}} > {self.ARGS}",
+                      gate=f"mkdir -p {L.build} && echo full > {self.ARGS}")
         folder = r.root / "src" / ("vendored_" + "x" * 40)
         folder.mkdir(parents=True)
         for i in range(3000):
@@ -1596,13 +1598,13 @@ class AffectedGateTest(unittest.TestCase):
         self.assertIn("too many changed files for {files} (3000", out["note"])
         self.assertEqual(self.given(), ["full"])
         self.assertEqual([g["scope"] for g in self.gates()], ["full"])
-        self.settings(commit=False, affectedGate=f"mkdir -p .claude/build && cat > {self.ARGS}")
+        self.settings(commit=False, affectedGate=f"mkdir -p {L.build} && cat > {self.ARGS}")
         out = self.gate("--affected")  # standard input has no such limit
         self.assertEqual((out["scope"], len(self.given())), ("affected", 3000))
 
     def test_the_default_base_is_the_task_being_built(self):
         r = self.repo
-        self.settings(affectedGate=f"mkdir -p .claude/build && printf '%s\\n' {{files}} > {self.ARGS}")
+        self.settings(affectedGate=f"mkdir -p {L.build} && printf '%s\\n' {{files}} > {self.ARGS}")
         r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
         r.commit("a task")
         r.write("src/early.py", "1\n")  # changed before the task started: not the task's
@@ -1614,7 +1616,7 @@ class AffectedGateTest(unittest.TestCase):
 
     def test_tasks_built_affected_uses_the_affected_gate_over_the_tasks_changes(self):
         r = self.repo
-        self.settings(gate="exit 1", affectedGate=f"mkdir -p .claude/build && printf '%s\\n' {{files}} > {self.ARGS}")
+        self.settings(gate="exit 1", affectedGate=f"mkdir -p {L.build} && printf '%s\\n' {{files}} > {self.ARGS}")
         r.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/", "tests/")
         r.commit("a task")
         r.ok("tasks", "start", "invoicing/01")
@@ -1714,7 +1716,7 @@ class SmokeTest(unittest.TestCase):
         return self.repo.meta("docs/tasks/invoicing/01-numbers.md")["status"]
 
     def gates(self) -> list[dict]:
-        path = self.repo.root / ".claude/review/runs.jsonl"
+        path = self.repo.root / f"{L.review}/runs.jsonl"
         rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
         return [g for g in rows if g.get("kind") == "gate"]
 
@@ -1730,13 +1732,13 @@ class SmokeTest(unittest.TestCase):
 
     def test_a_passing_smoke_runs_after_the_gate_and_is_timed(self):
         r = self.repo
-        self.start("mkdir -p .claude/build && echo ran >> .claude/build/smoke-ran && echo product up")
+        self.start(f"mkdir -p {L.build} && echo ran >> {L.build}/smoke-ran && echo product up")
         out = self.built("--strict", "--json")
         self.assertEqual(out.returncode, 0, out.stderr)
         smoke = json.loads(out.stdout)["smoke"]
         self.assertEqual((smoke["passed"], smoke["timedOut"], smoke["timeout"]), (True, False, 300.0))
         self.assertEqual(self.status(), "built")
-        self.assertEqual((r.root / ".claude/build/smoke-ran").read_text(), "ran\n")
+        self.assertEqual((r.root / f"{L.build}/smoke-ran").read_text(), "ran\n")
         rows = [(g["scope"], g["step"], g["tasks"], g["passed"]) for g in self.gates()]
         self.assertEqual(rows, [("full", "verify", ["invoicing/01"], True), ("smoke", "verify", ["invoicing/01"], True)])
         self.assertIsInstance(self.gates()[-1]["seconds"], float)
@@ -1744,18 +1746,18 @@ class SmokeTest(unittest.TestCase):
 
     def test_without_strict_it_does_not_run(self):
         r = self.repo
-        self.start("mkdir -p .claude/build && touch .claude/build/smoke-ran")
+        self.start(f"mkdir -p {L.build} && touch {L.build}/smoke-ran")
         out = self.built()
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertFalse((r.root / ".claude/build/smoke-ran").exists())
+        self.assertFalse((r.root / f"{L.build}/smoke-ran").exists())
 
     def test_it_runs_only_after_the_gate_passes(self):
         r = self.repo
-        self.start("mkdir -p .claude/build && touch .claude/build/smoke-ran", gate_command="exit 1")
+        self.start(f"mkdir -p {L.build} && touch {L.build}/smoke-ran", gate_command="exit 1")
         out = self.built("--strict")
         self.assertEqual(out.returncode, 2)
         self.assertIn("the gate (`exit 1`) fails", out.stderr)
-        self.assertFalse((r.root / ".claude/build/smoke-ran").exists())
+        self.assertFalse((r.root / f"{L.build}/smoke-ran").exists())
 
     def test_a_failing_smoke_refuses_the_task_with_the_tail_of_its_output(self):
         self.start("echo starting; for i in $(seq 1 40); do echo line $i; done; echo 'health check: 503' >&2; exit 3")
@@ -1785,11 +1787,11 @@ class SmokeTest(unittest.TestCase):
 
     def test_what_a_passing_smoke_started_is_stopped_when_it_ends(self):
         r = self.repo
-        self.start("mkdir -p .claude/build && (sleep 60 & echo $! > .claude/build/server.pid; wait) & "
-                   "while [ ! -s .claude/build/server.pid ]; do sleep 0.05; done; echo checked")
+        self.start(f"mkdir -p {L.build} && (sleep 60 & echo $! > {L.build}/server.pid; wait) & "
+                   f"while [ ! -s {L.build}/server.pid ]; do sleep 0.05; done; echo checked")
         out = self.built("--strict")
         self.assertEqual(out.returncode, 0, out.stderr)
-        pid = int((r.root / ".claude/build/server.pid").read_text())
+        pid = int((r.root / f"{L.build}/server.pid").read_text())
         for _ in range(50):
             if not _alive(pid):
                 break
@@ -1802,7 +1804,7 @@ class SmokeTest(unittest.TestCase):
         r.ok("tasks", "set", "invoicing/01", "ready")
         text = (r.root / "docs/tasks/invoicing/01-numbers.md").read_text()
         r.write("docs/tasks/invoicing/01-numbers.md", text.replace("owns: [src/billing/, tests/billing/]",
-                                                                    "owns: [src/billing/, tests/billing/, .claude/review/project.json]"))
+                                                                    f"owns: [src/billing/, tests/billing/, {L.place('project')}.json]"))
         self.start("echo the old smoke; exit 1")
         project = r.read_config("project")
         project["smoke"] = "true"

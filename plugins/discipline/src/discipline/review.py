@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Bookkeeping for the incremental review loop: `discipline review <command>`.
 
-State lives in .claude/review/. The first four are committed and append-only (one JSON object per
+State lives in .discipline/review/ (in a repository set up before 0.9, the older place `paths` names,
+read there through 0.9.x). The first four are committed and append-only (one JSON object per
 line, merged with git's union driver, so branches combine their reviews without conflicts):
   ledger.jsonl   {unit, lens, hash, at}: the (unit, lens) pair was reviewed at that content
                  ({unit, lens, requeue, at}: reviews of the pair before that row no longer count)
@@ -112,7 +113,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-from . import config, worktrees
+from . import config, paths, worktrees
 
 
 def find_root() -> Path:
@@ -128,8 +129,8 @@ def find_root() -> Path:
 
 
 ROOT = find_root()
-STATE = ROOT / ".claude" / "review"
-# This project's review units (.claude/review/units.yaml, or the older units.json: `config`) are read on
+STATE = paths.get("review", ROOT)  # the review records, in the place in use (`paths`)
+# This project's review units (`config.load("units")`) are read on
 # first use, not at import, so a broken file is reported by the command that needs it (a ConfigError),
 # never as an import traceback. `review.UNITS` (module attribute) and `units_config()` give them.
 # Outside a set-up project (no units file yet) the scripts work with nothing configured.
@@ -360,6 +361,10 @@ def latest_trees() -> dict[str, str]:
 def snapshot_tree() -> str:
     """Record the working tree as a git tree object (no commit, no ref, private index)."""
     env = {**os.environ, "GIT_INDEX_FILE": str(INDEX)}
+    # The records' folder may not be there yet: on the 0.9 layout nothing else keeps .discipline/review/ in a
+    # fresh worktree before its first record (the pre-0.9 records' folder held the configs), and git can't
+    # make the index's lock file in a folder that doesn't exist.
+    INDEX.parent.mkdir(parents=True, exist_ok=True)
     try:  # the index's own side files, such as the `.lock` git holds while adding (the ignore line names
         # only the index, and naming an ignored path in a pathspec is an error): a snapshot that holds the
         # lock checks it out into worktrees made from it, and every later snapshot there fails

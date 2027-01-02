@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discipline import ai_evals, plugin, yamlconf  # noqa: E402
 from discipline import lenses  # noqa: E402
-from test_team import Repo  # noqa: E402
+from test_team import Repo, L  # noqa: E402
 
 EVALS = {"prompts": ["prompts/**"], "evals": "evals/{name}"}
 
@@ -319,7 +319,7 @@ class ProjectRulesTest(unittest.TestCase):
         self.refused("`overrides.rules` in", "must be a mapping of built-in lenses to {when, why}", overrides={"rules": ["ai"]})
 
 
-UNITS_JSON, UNITS_YAML = ".claude/review/units.json", ".claude/review/units.yaml"
+UNITS_JSON, UNITS_YAML = f"{L.place('units')}.json", L.units
 PROFILE_JSON, PROFILE_YAML = ".agents/profile.json", ".agents/profile.yaml"
 
 

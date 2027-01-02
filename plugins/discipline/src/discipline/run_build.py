@@ -44,9 +44,9 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import config, forge, pipelines, run_review, runners, runs, worktrees
+from . import config, forge, paths, pipelines, run_review, runners, runs, worktrees
 from .graph import WHOLE_TREE
-from .run import (PROMPT_HASH, PROMPTS, RUNS_LOG, UNSAFE, Context, Executor, Step, Stopped, agent_steps, clean_env,
+from .run import (PROMPT_HASH, UNSAFE, Context, Executor, Step, Stopped, agent_steps, clean_env, prompts, runs_log,
                   execute_pipeline, load_pipeline, resume_pipeline, run_lines, stages_of, start_pipeline)
 from .run import Refused  # noqa: F401  (re-exported: callers of start and resume catch it from here)
 
@@ -164,9 +164,10 @@ def full(batch: list[dict], lines: int, limits: dict) -> str:
     return ""
 
 
-def input_file(label: str) -> str:
-    """Where a bookkeeping step writes the input of the agent after it (`discipline prompt ... --input`)."""
-    return f"{PROMPTS}/{UNSAFE.sub('-', label)}.json"
+def input_file(label: str, root: Path) -> str:
+    """Where a bookkeeping step writes the input of the agent after it (`discipline prompt ... --input`), in
+    the build scratch of the worktree at `root`."""
+    return f"{prompts(root)}/{UNSAFE.sub('-', label)}.json"
 
 
 def not_done(who: str, r) -> str:
@@ -591,7 +592,7 @@ class Build:
                              f"in the tree (checkpoint {cp.get('ref')}): finish the task from there"]}
 
     def list_assumptions(self, label: str, items: list[dict], tid: str):
-        file = ".claude/build/assumptions.json"
+        file = paths.under("build", self.ctx.worktree, "assumptions.json")
         listed = yield self.cmd(label, ["assumptions", "add", "--json", file], files={file: items}, cleanup=[file])
         if listed.get("ok"):
             self.results["assumptions"] += len(items)
@@ -606,7 +607,7 @@ class Build:
     def build_again(self, t: dict, kind: str, data: dict):
         s = AGAIN[kind]
         tid = t["id"]
-        inp = input_file(f"{s['agent']}:{tid}")
+        inp = input_file(f"{s['agent']}:{tid}", self.ctx.worktree)
         parent = self.build_node.get(tid, self.scope)
         grow = "repair" if kind == "repair" else "step"
         resumed = yield self.cmd(f"{s['resume']}:{tid}", ["build", "prepare", tid, "--resume"], files={inp: data},
@@ -777,7 +778,7 @@ class Build:
         """One repair of a batch whose full gate failed, then the review of what it changed and the commit
         again. The last commit's result, or None when the review didn't complete."""
         rnd = self.round
-        inp = input_file(f"batch-repair:{rnd}")
+        inp = input_file(f"batch-repair:{rnd}", self.ctx.worktree)
         confined = yield self.cmd(f"confine:{rnd}", ["build", "repair", *_ids(batch)], files={inp: {"output": _out(failed)}},
                                   parent=commit_id, grow="batch-repair")
         if not confined.get("ok"):
@@ -1112,7 +1113,7 @@ def call_record(x: Executor, node) -> tuple[str, dict]:
     lines = run_lines(x.run, x.graph, "build", info.get("started"), info.get("tasks") or [], info.get("repairs"),
                       info.get("stopped") or "")
     row, lines = lines[0], lines[1:]
-    path = x.worktree / RUNS_LOG
+    path = runs_log(x.worktree)
     there = []
     if path.is_file():
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -1134,9 +1135,12 @@ def call_record_commit(x: Executor, node) -> tuple[str, dict]:
     commit, the runs log changed and nothing else is uncommitted in the run's worktree: work left uncommitted
     (a review pending, a failed task, the user's commit to make) keeps the record beside it, in the worktree
     the run keeps. Nothing else is taken in."""
-    rel = RUNS_LOG.as_posix()
+    rel = runs_log(x.worktree).relative_to(x.worktree).as_posix()
     env = clean_env()
-    status = subprocess.run(["git", "status", "--porcelain"], cwd=x.worktree, capture_output=True, text=True, env=env)
+    # Every untracked file by name: on the 0.9 layout the records' folder holds no tracked file before the first
+    # record is committed, and git would name only the folder.
+    status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=x.worktree, capture_output=True,
+                            text=True, env=env)
     changed = [line[3:] for line in status.stdout.splitlines() if line.strip()]
     if rel not in changed:
         return "done", {"committed": ""}

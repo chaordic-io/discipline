@@ -17,10 +17,10 @@
                                       units it changed, which the review loop then reviews (--json:
                                       with the lines of code it changed, for the build loop's batch
                                       limit); every gate
-                                      run is timed and logged in .claude/review/runs.jsonl; a gate
+                                      run is timed and logged in .discipline/review/runs.jsonl; a gate
                                       that passed with the same command on the same code (the
-                                      records under docs/, .agents/, .claude/review/ and
-                                      .claude/build/ left out) isn't run again, unless --no-cache
+                                      records under docs/, .agents/, .discipline/review/ and
+                                      .discipline/build/ left out) isn't run again, unless --no-cache
                                       (the gate cache, <git common dir>/discipline/gate.jsonl, local
                                       and shared by every worktree); with --affected, the
                                       affected gate over the files changed since the task's base in
@@ -53,12 +53,12 @@ the proposal is the approval: only tasks of proposals that are `accepted` or `bu
                  working tree approved
 
 Done is not a status: a built task is done when every lens of every unit it changed has been reviewed
-since it was built (`.claude/review/ledger.jsonl`). A dependency must be done, not only built, before
+since it was built (`.discipline/review/ledger.jsonl`). A dependency must be done, not only built, before
 the tasks that depend on it start, so the review loop's fixes never land under work built on top. An open
 review question in a task's units holds it back (it shows as waiting); assumptions don't: they are built
 and listed in docs/assumptions/ for people to confirm or change (`discipline assumptions`).
 
-A unit may always need a person (`human: true` in .claude/review/units.yaml: billing, user data,
+A unit may always need a person (`human: true` in .discipline/units.yaml: billing, user data,
 security, logging in, credentials; docs/proposals/gate-speed.md §3.8). A built task whose recorded units
 include one is verified and reviewed as usual, but then waits for a person's approval (state `approval`)
 until it is approved for the code as it is (`discipline build approve`) or committed: the tasks that depend
@@ -83,7 +83,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import config, frontmatter, lenses, review, worktrees
+from . import config, frontmatter, lenses, paths, review, worktrees
 
 if TYPE_CHECKING:
     from .gate import GateRun
@@ -95,8 +95,10 @@ NAME = re.compile(r"^(\d{2,})-[a-z0-9-]+\.md$")
 STATUSES = ("draft", "ready", "building", "built", "blocked", "dropped")
 SETTABLE = ("draft", "ready", "blocked", "dropped")
 APPROVED = ("accepted", "building")  # proposal statuses whose tasks may be built
-# Paths a task may change besides what it owns: the records every change updates.
-RECORDS = ("docs/", ".agents/", ".claude/review/")
+# Paths a task may change besides what it owns: the records every change updates (the review records and
+# the configs beside them, in both layouts: `paths.prefixes`).
+REVIEW_RECORDS = paths.prefixes("review", "project", "units")
+RECORDS = ("docs/", ".agents/", *REVIEW_RECORDS)
 
 COMMENTS = {
     "status": " | ".join(STATUSES),
@@ -401,7 +403,7 @@ def _marked(config: dict | None) -> set[str]:
 
 def human_units(base: str = "") -> set[str]:
     """The units that always need a person before an agent commits a change to them (`"human": true` in
-    .claude/review/units.yaml; docs/proposals/gate-speed.md §3.8): marked now, or in the units as the tree
+    .discipline/units.yaml; docs/proposals/gate-speed.md §3.8): marked now, or in the units as the tree
     `base` has it (the tree a task started from), so a task can't take the mark off its own change (the
     checks come from before the change)."""
     return _marked(review.UNITS) | (_marked(review.value_at(base, "units")) if base else set())
@@ -477,7 +479,7 @@ def code_now() -> str:
 
 def approval_current(t: Task) -> bool:
     """Whether a person approved the task for the code as it is now: the code of the tree they approved
-    (`approved-tree`) is the code of the working tree. Records (docs/, .agents/, .claude/review/) may change."""
+    (`approved-tree`) is the code of the working tree. Records (docs/, .agents/, .discipline/review/) may change."""
     from .gate import code_tree  # noqa: PLC0415 -- gate imports this module
     return bool(t.approved and t.approved_tree and review.tree_exists(t.approved_tree)
                 and code_tree(t.approved_tree) == code_now())
@@ -961,7 +963,7 @@ def changed_since(base: str, now: str = "") -> list[str]:
 
 def changed_lines(base: str, now: str) -> int:
     """The lines of code that differ between the trees `base` and `now` (added plus deleted), the records
-    under docs/, .agents/, .claude/review/ and .claude/build/ left out, as from the gate's code tree; a
+    under docs/, .agents/, .discipline/review/ and .discipline/build/ left out, as from the gate's code tree; a
     binary file counts nothing. 0 when either tree is missing: the build loop's batch limit (`build.batch`
     `lines`) then counts tasks only."""
     from .gate import CODE_RECORDS  # noqa: PLC0415 -- gate imports this module
@@ -981,7 +983,7 @@ def task_lines(t: Task) -> int:
     return changed_lines(t.base, t.built_tree)
 
 
-# Which files are tests, unless the project says (`testGlobs` in .claude/review/project.yaml).
+# Which files are tests, unless the project says (`testGlobs` in .discipline/project.yaml).
 DEFAULT_TEST_GLOBS = ["**/test_*", "**/*_test.*", "**/*.test.*", "**/*.spec.*", "**/tests/**",
                       "**/test/**", "**/__tests__/**", "**/spec/**", "**/specs/**"]
 
@@ -1004,7 +1006,7 @@ def checks_from(tree: str) -> Iterator[None]:
 
 
 def project() -> dict:
-    """The project's settings (.claude/review/project.yaml, or the older project.json: `config.load`), {}
+    """The project's settings (.discipline/project.yaml, or the older project.json: `config.load`), {}
     when there is none; TaskError when it is hand-edited into something unreadable or of the wrong shape
     (naming the file, and for YAML the line), which commands report rather than crash on. Inside
     `checks_from`, the gate commands come from that tree."""
@@ -1200,18 +1202,20 @@ def check_built(t: Task, changed: list[str], strict: bool, no_tests: str, base: 
 
 # What a build may change besides the paths it owns: the records it updates (docs/), and the branch work
 # files people's sessions keep current while it runs. Everything else under .agents/ (the handover files
-# every session reads) and under .claude/review/ (the review loop's state) is outside any task.
+# every session reads) and under the review records (the review loop's state, `paths`) is outside any task.
 BUILD_RECORDS = ("docs/", ".agents/work/")
 # What `discipline build commit` stages besides the tasks' paths and the new files their verification saw
 # (`built-tree`): new files under these records. Narrower than RECORDS and BUILD_RECORDS on docs/: a new
 # file elsewhere under docs/ that no task's verification saw is someone else's (a person's notes, another
 # tool's templates) and stays out of the task's commit.
 COMMIT_RECORDS = ("docs/tasks/", "docs/assumptions/", "docs/decisions/", "docs/proposals/", "docs/DECISIONS.md",
-                  "docs/SPEC.md", ".claude/review/", ".agents/")
+                  "docs/SPEC.md", *REVIEW_RECORDS, ".agents/")
 # Review state other runs append to: the history freely; the ledger and the diff bases only for units
 # the task doesn't touch (a row for one of its own units would decide its own review).
-REVIEW_APPENDED = {".claude/review/history.jsonl": None, ".claude/review/ledger.jsonl": "unit",
-                   ".claude/review/trees.jsonl": "unit", ".claude/review/runs.jsonl": None}
+# (in either layout's records folder).
+REVIEW_APPENDED = {f"{folder}{name}": key for folder in paths.prefixes("review")
+                   for name, key in (("history.jsonl", None), ("ledger.jsonl", "unit"), ("trees.jsonl", "unit"),
+                                     ("runs.jsonl", None))}
 
 
 def _lines_at(tree: str, path: str) -> set[str]:
@@ -1258,7 +1262,7 @@ def _units_list(data: dict) -> list[dict] | None:
 
 
 def units_change_refusal(base: str, changed: list[str]) -> str:
-    """Why the change to the units (.claude/review/units.yaml, or the older units.json; compared by value,
+    """Why the change to the units (.discipline/units.yaml, or the older units.json; compared by value,
     whichever file each side has: `config.load_at`) since the tree `base` needs the task to own it, "" when
     it doesn't: it only adds paths covering files the task added (files in `changed` absent from `base`),
     each a path or glob in an existing unit's `include` or in a new unit of only `id`, `include` and
@@ -1359,7 +1363,7 @@ def _unit_in(path: str, units: list[dict]) -> str | None:
 
 def not_allowed(t: Task, base: str, changed: list[str], may_own: list[str], new_units: bool = False) -> list[str]:
     """The files changed since `base` that a build of `t` may not change: outside `may_own` and the
-    records a build updates (`BUILD_RECORDS`); under .claude/review/, anything but the history and
+    records a build updates (`BUILD_RECORDS`); under the review records, anything but the history and
     the ledger and tree rows of units the task doesn't touch, and, with `new_units` (verifying a task),
     a units.yaml change that only adds paths covering files the task added (`units_change_refusal`)."""
     from .gate import LEGACY_GATE_CACHE_FILE  # noqa: PLC0415 -- gate imports this module
@@ -1368,7 +1372,7 @@ def not_allowed(t: Task, base: str, changed: list[str], may_own: list[str], new_
     for f in changed:
         if owned(f, may_own) or f.startswith(BUILD_RECORDS) or f == LEGACY_GATE_CACHE_FILE:
             continue
-        if f.startswith(".claude/review/") and _review_rows_allowed(f, base, units):
+        if f.startswith(paths.prefixes("review")) and _review_rows_allowed(f, base, units):
             continue
         if new_units and f in config.names("units") and not units_change_refusal(base, changed):
             continue
@@ -1476,7 +1480,7 @@ def built(tid: str, strict: bool = False, no_tests: str = "", gate: bool = True,
     `gate`, then the project's smoke command when it has one (`run_smoke`, never reused). The gate
     commands are those of the task's base (`checks_from`): a task that edits them is judged by the old
     ones. Returns the task, the files it changed outside what it owns (the records under docs/, .agents/
-    and .claude/review/ aside), the gate's run (None without `gate`), the smoke command's (None when
+    and .discipline/review/ aside), the gate's run (None without `gate`), the smoke command's (None when
     none ran) and the files put into a unit (`cover_new_files`). On a failed check the task stays
     building; TaskError says why."""
     t = find_valid(tid)

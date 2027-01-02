@@ -138,7 +138,7 @@ def history_for(run: runs.Run, primary: Path) -> eta.History:
     rows: list[dict] = []
     seen: set[str] = set()  # the lines of the logs read before: the run's worktree has the target's log too
     wt = Path(str(run.info().get("worktree") or ""))
-    for path in [primary / runmod.RUNS_LOG, *([wt / runmod.RUNS_LOG] if str(wt) not in ("", ".") else [])]:
+    for path in [runmod.runs_log(primary), *([runmod.runs_log(wt)] if str(wt) not in ("", ".") else [])]:
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:

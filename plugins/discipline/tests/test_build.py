@@ -16,8 +16,8 @@ sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_tasks import TaskRepo  # noqa: E402
 from test_proposals import FILLED as PROPOSAL_TEXT  # noqa: E402
-from test_team import DISCIPLINE, Repo, clean_env  # noqa: E402
-from discipline import proposals  # noqa: E402
+from test_team import DISCIPLINE, NEW, Repo, clean_env, L  # noqa: E402
+from discipline import paths, proposals  # noqa: E402
 
 
 class BuildTest(unittest.TestCase):
@@ -35,7 +35,7 @@ class BuildTest(unittest.TestCase):
         return json.loads(self.repo.ok(*args))
 
     def task_file(self, where: Path) -> dict:
-        return json.loads((where / ".claude/build/task.json").read_text())
+        return json.loads((where / f"{L.build}/task.json").read_text())
 
     def test_plan_gives_the_brief_and_the_settings(self):
         plan = self.json("build", "plan")
@@ -189,14 +189,14 @@ class BuildTest(unittest.TestCase):
 
     def test_a_builder_in_place_runs_the_affected_gate_over_its_own_task(self):
         r = self.repo
-        self.set_affected_gate("printf '%s\\n' {files} > .claude/build/args")
+        self.set_affected_gate(f"printf '%s\\n' {{files}} > {L.build}/args")
         r.write("src/pages/early.py", "x = 1\n")  # in the tree before the task started: not its change
         r.ok("build", "prepare", "invoicing/01")
         r.write("src/billing/numbers.py", "seq = 1\n")
         out = self.json("gate", "--affected", "--json")
         self.assertEqual((out["scope"], out["files"]), ("affected", ["src/billing/numbers.py"]))
-        self.assertEqual((r.root / ".claude/build/args").read_text(), "src/billing/numbers.py\n")
-        gates = [json.loads(line) for line in (r.root / ".claude/review/runs.jsonl").read_text().splitlines()]
+        self.assertEqual((r.root / f"{L.build}/args").read_text(), "src/billing/numbers.py\n")
+        gates = [json.loads(line) for line in (r.root / f"{L.review}/runs.jsonl").read_text().splitlines()]
         self.assertEqual([(g["scope"], g["tasks"]) for g in gates if g.get("kind") == "gate"], [("affected", ["invoicing/01"])])
 
     def test_in_place_the_builder_works_in_the_repository_and_integrate_clears_its_guard(self):
@@ -208,7 +208,7 @@ class BuildTest(unittest.TestCase):
         r.write("src/billing/numbers.py", "seq = 1\n")
         r.write("tests/billing/test_numbers.py", "def test(): pass\n")
         self.json("build", "integrate", "invoicing/01")
-        self.assertFalse((r.root / ".claude/build/task.json").exists())
+        self.assertFalse((r.root / f"{L.build}/task.json").exists())
         r.ok("tasks", "built", "invoicing/01", "--strict")
 
     def test_parallel_builders_work_in_worktrees_and_come_back_one_at_a_time(self):
@@ -321,7 +321,7 @@ class BuildTest(unittest.TestCase):
                          [("verify", ["invoicing/01"]), ("verify", ["invoicing/02"]),
                           ("commit", ["invoicing/01", "invoicing/02"])])
         self.assertTrue(all(g["passed"] and g["scope"] == "full" and g["tree"] for g in gates))
-        self.assertIn(".claude/review/runs.jsonl", r.git("show", "--name-only", "--format=", "HEAD"))
+        self.assertIn(f"{L.review}/runs.jsonl", r.git("show", "--name-only", "--format=", "HEAD"))
         out = r.run("build", "commit", "invoicing/01", "invoicing/02", "--no-cache")
         self.assertEqual(out.returncode, 2)
         self.assertIn("nothing to commit", out.stderr)
@@ -337,10 +337,10 @@ class BuildTest(unittest.TestCase):
         r.write("tests/billing/test_numbers.py", "def test(): pass\n")
         self.json("build", "integrate", "invoicing/01")
         r.ok("tasks", "built", "invoicing/01")
-        (r.root / ".claude/review/runs.jsonl").unlink()
+        (r.root / f"{L.review}/runs.jsonl").unlink()
         r.ok("build", "commit", "invoicing/01", "--no-cache")
-        self.assertIn(".claude/review/runs.jsonl", r.git("show", "--name-only", "--format=", "HEAD").split())
-        committed = [json.loads(line) for line in r.git("show", "HEAD:.claude/review/runs.jsonl").splitlines()]
+        self.assertIn(f"{L.review}/runs.jsonl", r.git("show", "--name-only", "--format=", "HEAD").split())
+        committed = [json.loads(line) for line in r.git("show", f"HEAD:{L.review}/runs.jsonl").splitlines()]
         self.assertEqual([g["step"] for g in committed if g.get("kind") == "gate"], ["commit"])
 
     def test_commit_leaves_out_files_its_own_gate_wrote(self):
@@ -354,14 +354,14 @@ class BuildTest(unittest.TestCase):
         r.ok("tasks", "built", "invoicing/01")
         project = r.read_config("project")
         project["gate"] = ("mkdir -p src/billing/__snapshots__ && echo x > src/billing/__snapshots__/x.snap"
-                           " && echo r > .claude/review/gate-report.txt")
+                           f" && echo r > {L.review}/gate-report.txt")
         r.write_config("project", project)
         r.ok("build", "commit", "invoicing/01")
         files = r.git("show", "--name-only", "--format=", "HEAD").split()
         self.assertIn("src/billing/numbers.py", files)
-        self.assertIn(".claude/review/runs.jsonl", files)
+        self.assertIn(f"{L.review}/runs.jsonl", files)
         self.assertNotIn("src/billing/__snapshots__/x.snap", files)
-        self.assertNotIn(".claude/review/gate-report.txt", files)
+        self.assertNotIn(f"{L.review}/gate-report.txt", files)
         self.assertTrue((r.root / "src/billing/__snapshots__/x.snap").exists())
 
 
@@ -407,8 +407,11 @@ class BuildTest(unittest.TestCase):
         text = (PLUGIN.parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
         entry = text[text.index("`discipline build commit` no longer commits"):]
         entry = entry[:entry.index("\n- ")]
+        # The review records are named in both layouts since docs/proposals/agents-md-and-discipline-home.md
+        # §3.1 (`paths.prefixes`); this 0.x entry names the pre-0.9 folder, which held them all.
+        old = paths.LOCATIONS["review"].old + "/"
         for record in tasks.COMMIT_RECORDS:
-            self.assertIn(f"`{record}`", entry)
+            self.assertIn(f"`{old if record in tasks.REVIEW_RECORDS else record}`", entry)
 
     def in_worktree(self, where: Path, *args: str) -> subprocess.CompletedProcess:
         env = clean_env()
@@ -427,13 +430,13 @@ class BuildTest(unittest.TestCase):
         self.assertIn("not building", r.run("build", "prepare", "invoicing/01", "--resume").stderr)
         self.json("build", "prepare", "invoicing/01")
         self.json("build", "integrate", "invoicing/01")
-        self.assertFalse((r.root / ".claude/build/task.json").exists())
+        self.assertFalse((r.root / f"{L.build}/task.json").exists())
         out = self.json("build", "prepare", "invoicing/01", "--resume")
         self.assertEqual((out["path"], out["worktree"]), (str(r.root), False))
         self.assertEqual(self.task_file(r.root)["owns"], ["src/billing/", "tests/billing/"])
         self.assertEqual(r.meta("docs/tasks/invoicing/01-numbers.md")["status"], "building")  # not started again
         self.json("build", "integrate", "invoicing/01")  # in place: only clears the task file again
-        self.assertFalse((r.root / ".claude/build/task.json").exists())
+        self.assertFalse((r.root / f"{L.build}/task.json").exists())
 
     def test_nothing_is_committed_while_another_task_building_here_has_changes_in_the_tree(self):
         r = self.repo
@@ -702,11 +705,11 @@ class BuildTest(unittest.TestCase):
         # The cache's place (docs/proposals/dag-runner.md §3.6): in git's common directory, outside the tree;
         # only the old file under .claude/review/ can be one git tracks (other machines' passes), and it is
         # read only while the new file is missing, never when git tracks it.
-        new, old = r.root / ".git/discipline/gate.jsonl", r.root / ".claude/review/gate.jsonl"
+        new, old = r.root / ".git/discipline/gate.jsonl", r.root / f"{L.review}/gate.jsonl"
         old.write_text(new.read_text())
         new.unlink()
         self.assertEqual(r.ok("build", "stamp").strip(), "Verified: gate, affected", "the old file, read while the new is missing")
-        r.git("add", "-f", ".claude/review/gate.jsonl")
+        r.git("add", "-f", f"{L.review}/gate.jsonl")
         self.assertEqual(r.ok("build", "stamp").strip(), "Verified: none", "a tracked old file is not read")
 
     def set_smoke(self, value, commit: bool = True) -> None:
@@ -722,7 +725,7 @@ class BuildTest(unittest.TestCase):
         is never reused: the product is started and checked again), timed with scope `smoke` and the
         batch; `Verified:` names it. Unset, the line is what it was."""
         r = self.repo
-        self.set_smoke("mkdir -p .claude/build && echo ran >> .claude/build/smoke-ran")
+        self.set_smoke(f"mkdir -p {L.build} && echo ran >> {L.build}/smoke-ran")
         self.json("build", "prepare", "invoicing/01")
         r.write("src/billing/numbers.py", "seq = 1\n")
         r.write("tests/billing/test_numbers.py", "def test(): pass\n")
@@ -730,11 +733,11 @@ class BuildTest(unittest.TestCase):
         r.ok("tasks", "built", "invoicing/01", "--strict")
         r.ok("build", "commit", "invoicing/01")
         self.assertEqual(self.verified(), "gate (cached), smoke")
-        self.assertEqual((r.root / ".claude/build/smoke-ran").read_text(), "ran\nran\n")  # tasks built, then the commit
+        self.assertEqual((r.root / f"{L.build}/smoke-ran").read_text(), "ran\nran\n")  # tasks built, then the commit
         smoke = [(g["step"], g["tasks"], g["passed"]) for g in self.runs() if g.get("scope") == "smoke"]
         self.assertEqual(smoke, [("verify", ["invoicing/01"], True), ("commit", ["invoicing/01"], True)])
-        self.assertNotIn(".claude/build/smoke-ran", r.git("show", "--name-only", "--format=", "HEAD").split())
-        self.assertEqual(self.json("build", "plan")["settings"]["smoke"], "mkdir -p .claude/build && echo ran >> .claude/build/smoke-ran")
+        self.assertNotIn(f"{L.build}/smoke-ran", r.git("show", "--name-only", "--format=", "HEAD").split())
+        self.assertEqual(self.json("build", "plan")["settings"]["smoke"], f"mkdir -p {L.build} && echo ran >> {L.build}/smoke-ran")
         self.set_smoke("")
         self.assertEqual(self.json("build", "plan")["settings"]["smoke"], "")
         self.json("build", "prepare", "invoicing/02")
@@ -809,13 +812,13 @@ class BuildTest(unittest.TestCase):
         a = Path(self.json("build", "prepare", "invoicing/01", "--worktree")["path"])
         (a / "src/billing/numbers.py").write_text("seq = 1\n")
         r.write("docs/notes.md", "records may change meanwhile\n")
-        ledger = r.root / ".claude/review/ledger.jsonl"
-        r.write(".claude/review/ledger.jsonl", (ledger.read_text() if ledger.exists() else "")
+        ledger = r.root / f"{L.review}/ledger.jsonl"
+        r.write(f"{L.review}/ledger.jsonl", (ledger.read_text() if ledger.exists() else "")
                 + json.dumps({"unit": "billing", "lens": "tests", "hash": "x", "at": 1}) + "\n")
         out = r.run("build", "integrate", "invoicing/01")
         self.assertEqual(out.returncode, 2)
         self.assertIn("changed outside the records", out.stderr)
-        self.assertIn(".claude/review/ledger.jsonl", out.stderr)
+        self.assertIn(f"{L.review}/ledger.jsonl", out.stderr)
         self.assertNotIn("docs/notes.md", out.stderr)
         self.assertTrue(a.exists())
         self.assertFalse((r.root / "src/billing/numbers.py").exists())  # nothing integrated
@@ -827,7 +830,7 @@ class BuildTest(unittest.TestCase):
         self.assertTrue((r.root / "src/billing/numbers.py").exists())
 
     def runs(self) -> list[dict]:
-        path = self.repo.root / ".claude/review/runs.jsonl"
+        path = self.repo.root / f"{L.review}/runs.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def test_record_logs_the_run_once_with_what_the_workflow_counted(self):
@@ -874,7 +877,7 @@ class BuildTest(unittest.TestCase):
         r = self.repo
         gate = {"kind": "gate", "started": 1765211000000, "seconds": 12.5, "passed": True, "scope": "full", "tree": "t",
                 "tasks": ["invoicing/01"], "step": "verify"}
-        r.write(".claude/review/runs.jsonl", json.dumps(gate) + "\n")
+        r.write(f"{L.review}/runs.jsonl", json.dumps(gate) + "\n")
         command = {"role": "command", "label": "plan:1", "result": "ok", "started": 1765211000100, "seconds": 3}  # defaults
         run = {"started": 1765211000100, "agents": 3, "tasks": ["invoicing/01"], "repairs": 0, "flakes": [],
                "steps": [command, self.STEP]}
@@ -892,7 +895,7 @@ class BuildTest(unittest.TestCase):
         self.assertEqual((again["logged"], again["stepsLogged"]), (False, 0))
         self.assertEqual(len(self.runs()), 4)
         # The readers: runs() the loop run alone, gates() the gate alone, steps() the steps (round trip).
-        with mock.patch.object(review, "RUNS", r.root / ".claude/review/runs.jsonl"):
+        with mock.patch.object(review, "RUNS", r.root / f"{L.review}/runs.jsonl"):
             self.assertEqual([x["run"] for x in review.runs()], [out["run"]])
             self.assertEqual(review.gates(), [gate])
             self.assertEqual([x["label"] for x in review.steps()], ["plan:1", "build:invoicing/01"])
@@ -1064,7 +1067,7 @@ class BatchTest(unittest.TestCase):
         self.assertEqual(r.git("log", "-1", "--format=%(trailers:key=Task,valueonly)").split(), ["invoicing/01", "invoicing/02"])
         files = r.git("show", "--name-only", "--format=", "HEAD").split()
         self.assertTrue({"src/billing/numbers.py", "src/pages/home.py"} <= set(files), files)
-        gates = [json.loads(x) for x in (r.root / ".claude/review/runs.jsonl").read_text().splitlines()]
+        gates = [json.loads(x) for x in (r.root / f"{L.review}/runs.jsonl").read_text().splitlines()]
         self.assertEqual([(g["scope"], g["step"], g["tasks"]) for g in gates if g.get("kind") == "gate"],
                          [("affected", "verify", ["invoicing/01"]), ("affected", "verify", ["invoicing/02"]),
                           ("full", "commit", ["invoicing/01", "invoicing/02"])])  # every commit passes the full gate
@@ -1111,11 +1114,11 @@ class BatchTest(unittest.TestCase):
         self.assertIn("broken", failed.stderr)
         out = self.json("build", "repair", "invoicing/01", "invoicing/02")
         self.assertEqual(out["owns"], ["src/billing/", "tests/billing/", "src/pages/", "tests/pages/"])
-        guard = json.loads((r.root / ".claude/build/task.json").read_text())
+        guard = json.loads((r.root / f"{L.build}/task.json").read_text())
         self.assertEqual((guard["id"], guard["owns"], guard["tasks"]),
                          ("batch invoicing/01, invoicing/02", out["owns"], ["invoicing/01", "invoicing/02"]))
         r.ok("build", "repair", "--end")
-        self.assertFalse((r.root / ".claude/build/task.json").exists())
+        self.assertFalse((r.root / f"{L.build}/task.json").exists())
         self.assertEqual(r.run("build", "repair").returncode, 2)  # neither tasks nor --end
         self.assertIn("building again, nothing committed: invoicing/01, invoicing/02", r.ok("build", "reopen", "invoicing/01", "invoicing/02"))
         for f in ("docs/tasks/invoicing/01-numbers.md", "docs/tasks/invoicing/02-pages.md"):
@@ -1206,7 +1209,7 @@ class ChangedLinesTest(unittest.TestCase):
         self.repo = TaskRepo()
         root = self.repo.root
         self.patches = [mock.patch.object(review_module(), "ROOT", root),
-                        mock.patch.object(review_module(), "INDEX", root / ".claude/review/snapshot.index")]
+                        mock.patch.object(review_module(), "INDEX", root / f"{L.review}/snapshot.index")]
         for p in self.patches:
             p.start()
 
@@ -1224,10 +1227,10 @@ class ChangedLinesTest(unittest.TestCase):
             ("a changed line: one deleted, one added", lambda: r.write("src/core/a.py", "x\nY\nz\n"), 2),
             ("a binary file", lambda: (r.root / "src/core/logo.bin").write_bytes(b"\x00\x01\x02\xff" * 8), 0),
             ("a deleted file", lambda: (r.root / "src/billing/invoice.py").unlink(), 1),
-            ("under .claude/build/", lambda: r.write(".claude/build/notes.txt", "a\nb\nc\n"), 0),
+            (f"under {L.build}/", lambda: r.write(f"{L.build}/notes.txt", "a\nb\nc\n"), 0),
             ("under docs/", lambda: r.write("docs/notes.md", "a\nb\n"), 0),
             ("under .agents/", lambda: r.write(".agents/work/x.md", "a\n"), 0),
-            ("under .claude/review/", lambda: r.write(".claude/review/extra.json", "{}\n"), 0),
+            (f"under {L.review}/", lambda: r.write(f"{L.review}/extra.json", "{}\n"), 0),
         ]
         for what, change, lines in table:
             with self.subTest(what):
@@ -1580,7 +1583,7 @@ class HumanUnitTest(unittest.TestCase):
         self.assertEqual((r.root / "src/billing/numbers.py").read_text(), "seq = 1\n")
         self.assertEqual((r.root / "src/billing/invoice.py").read_text(), "total = 1\n")
         self.assertEqual(r.git("diff", "--cached", "--name-only"), "")
-        self.assertFalse((r.root / ".claude/build/aside.json").exists())
+        self.assertFalse((r.root / f"{L.build}/aside.json").exists())
         self.assertEqual(json.loads(r.ok("tasks", "list", "--json"))[0]["state"], "approval")
         # Approved, it is committed on its own (the gate as it was).
         project["gate"] = "true"
@@ -1602,11 +1605,11 @@ class HumanUnitTest(unittest.TestCase):
         r.write_config("project", project)
         self.assertNotEqual(r.run("build", "commit", "invoicing/02").returncode, 0)
         self.assertFalse((r.root / "src/billing/numbers.py").exists())
-        self.assertTrue((r.root / ".claude/build/aside.json").exists())
+        self.assertTrue((r.root / f"{L.build}/aside.json").exists())
         r.ok("build", "cleanup")
         self.assertEqual((r.root / "src/billing/numbers.py").read_text(), "seq = 1\n")
         self.assertEqual((r.root / "src/billing/invoice.py").read_text(), "total = 1\n")
-        self.assertFalse((r.root / ".claude/build/aside.json").exists())
+        self.assertFalse((r.root / f"{L.build}/aside.json").exists())
 
     def test_a_set_aside_file_changed_after_an_interrupted_commit_is_kept(self):
         """Regression (records#2): restoring after an interrupted commit overwrote a person's later edits."""
@@ -1626,7 +1629,7 @@ class HumanUnitTest(unittest.TestCase):
         self.assertEqual((r.root / "src/billing/numbers.py").read_text(), "seq = 'mine'\n")
         self.assertIn("not put back, changed since a commit set them aside: src/billing/numbers.py", out.stderr)
         self.assertEqual((r.root / "src/billing/invoice.py").read_text(), "total = 1\n")  # unchanged: put back
-        self.assertFalse((r.root / ".claude/build/aside.json").exists())
+        self.assertFalse((r.root / f"{L.build}/aside.json").exists())
 
     def test_a_waiting_task_s_change_to_a_tracked_symlink_comes_back(self):
         """Regression (open#1): a set-aside symlink was compared by its target's content with HEAD's link
@@ -1821,7 +1824,7 @@ class SliceTest(unittest.TestCase):
         self.accept()
         self.repo.write("docs/tasks/notes.md", "not a task file\n")
         self.repo.write(".agents/STATUS.md", "status\n")
-        self.repo.write(".claude/review/notes.md", "notes\n")
+        self.repo.write(f"{L.review}/notes.md", "notes\n")
         self.commit_with("Return invoicing: 2 questions", "Proposal: invoicing")
         self.repo.write(".agents/work/main.md", "work\n")
         self.commit_with("Records", "proposal: docs/proposals/invoicing.md")
@@ -1906,7 +1909,9 @@ class SlicingTest(unittest.TestCase):
     """docs/proposals/accept-to-build.md §3.3, §3.5, build step 4: `build prepare --slice` confines the
     slicing agent, `build integrate --slice` says what it left and commits it on its own. Real git repositories."""
     FILE = "docs/proposals/invoicing.md"
-    TASK_FILE = ".claude/build/task.json"
+    @property
+    def TASK_FILE(self) -> str:  # noqa: N802 -- was a constant; the layout's build folder now (`L`)
+        return f"{L.build}/task.json"
 
     def setUp(self):
         self.repo = Repo()
@@ -2037,7 +2042,7 @@ class SlicingTest(unittest.TestCase):
     def test_loop_state_changed_beside_the_slicing_is_not_a_stray(self):
         self.ok("build", "prepare", "--slice", "invoicing")
         self.ok("tasks", "new", "Numbers", "--proposal", "invoicing", "--owns", "src/billing/")
-        self.repo.write(".claude/review/runs.jsonl", "{}\n")
+        self.repo.write(f"{L.review}/runs.jsonl", "{}\n")
         self.assertEqual(self.done("invoicing")["outcome"], "tasks")
 
     def test_a_failed_slicing_agent_holds_back_what_it_wrote(self):
@@ -2210,8 +2215,8 @@ class WidenTest(unittest.TestCase):
         profile = r.read_config("profile")
         profile["customLenses"] = {"money": {"checklist": "src/lenses/money.md", "when": "always"}}
         r.write_config("profile", profile)
-        for path, file in ((".claude/review/project.yaml", ".claude/review/project.yaml"),
-                           (".claude/review/units.json", ".claude/review/units.yaml"),  # one config, two names
+        for path, file in ((L.project, L.project),
+                           (f"{L.place('units')}.json", L.units),  # one config, two names
                            (".agents/profile.yaml", ".agents/profile.yaml"),
                            (".agents/overlays/security.md", ".agents/overlays/security.md"),
                            (".agents/overlays/", ".agents/overlays/"),
@@ -2225,23 +2230,26 @@ class WidenTest(unittest.TestCase):
     def test_the_gate_definition_in_the_place_not_in_use_yet_is_refused(self):
         # Regression: on the pre-0.9 layout the gate's definition listed only `.claude/review/`, so a builder
         # could widen to `.discipline/project.yaml`, which once written is the config in use (docs/SPEC.md §6.3).
+        # On the 0.9 layout the place not in use is the old one: the same refusal.
         r = self.repo
-        self.assertTrue((r.root / ".claude/review/units.yaml").exists() or (r.root / ".claude/review/units.json").exists())
-        self.assertFalse((r.root / ".discipline/project.yaml").exists() or (r.root / ".discipline/units.yaml").exists())
+        self.assertTrue((r.root / L.units).exists() or (r.root / f"{L.place('units')}.json").exists())
+        unused = {n: paths.LOCATIONS[n].old if L.name == NEW else paths.LOCATIONS[n].new for n in ("project", "units")}
+        folder = unused["units"].rsplit("/", 1)[0] + "/"
+        self.assertFalse(any((r.root / f"{p}.yaml").exists() for p in unused.values()))
         units = r.read_config("units")
-        units["roots"] = ["src/", "tests/", ".discipline/"]  # so only the gate-definition check can refuse it
+        units["roots"] = ["src/", "tests/", folder]  # so only the gate-definition check can refuse it
         r.write_config("units", units)
-        for path, file in ((".discipline/project.yaml", ".discipline/project.yaml"),
-                           (".discipline/units.yaml", ".discipline/units.yaml"),
-                           (".discipline/units.json", ".discipline/units.yaml"),  # one config, two names
-                           (".discipline/", ".discipline/units.yaml")):
+        for path, file in ((f"{unused['project']}.yaml", f"{unused['project']}.yaml"),
+                           (f"{unused['units']}.yaml", f"{unused['units']}.yaml"),
+                           (f"{unused['units']}.json", f"{unused['units']}.yaml"),  # one config, two names
+                           (folder, f"{unused['units']}.yaml")):
             self.assertIn(f"{path}: the gate's own definition ({file}) judges a change from before it (docs/SPEC.md §6.3)",
                           self.refused("src/core/ok.py", path), path)
 
     def test_the_review_state_docs_and_paths_outside_the_roots_are_refused(self):
-        err = self.refused(".claude/review/ledger.jsonl")
-        self.assertIn(".claude/review/ledger.jsonl: the loop's state (.claude/review/, .claude/build/)", err)
-        self.assertIn(".claude/build/task.json: the loop's state", self.refused(".claude/build/task.json"))
+        err = self.refused(f"{L.review}/ledger.jsonl")
+        self.assertIn(f"{L.review}/ledger.jsonl: the loop's state ({L.review}/, {L.build}/)", err)
+        self.assertIn(f"{L.build}/task.json: the loop's state", self.refused(f"{L.build}/task.json"))
         self.assertIn("docs/SPEC.md: docs/ is open to every builder already", self.refused("docs/SPEC.md"))
         self.assertIn("lib/x.py: outside the repository's roots", self.refused("lib/x.py"))
         self.assertIn("README.md: outside the repository's roots", self.refused("README.md"))

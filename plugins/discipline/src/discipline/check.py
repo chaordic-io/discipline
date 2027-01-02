@@ -3,7 +3,7 @@
 Run by every project's gate (locally and in CI). Problems fail the gate; warnings are printed and
 don't. Each check reads only the project's own files:
 
-- the configs (`.agents/profile.yaml`, `.claude/review/project.yaml`, `.claude/review/units.yaml`): each
+- the configs (`.agents/profile.yaml`, `.discipline/project.yaml`, `.discipline/units.yaml`): each
   readable, one file per config (a YAML file and its older JSON file both present is a problem), and
   matching its schema (`discipline.config`: a value of the wrong type is a problem naming the file, the
   line and the key; for a setting whose reader falls back on a malformed value, and for a key the schema
@@ -48,7 +48,10 @@ don't. Each check reads only the project's own files:
   task is legitimate), and commits without a `Verified:` line (warnings; `none (<reason>)` counts as
   one); a policy that lets agents commit with no `commits` setting is a warning;
 - work files: on the default branch, work files of merged branches left behind (warnings);
-- handover budgets: files every session reads that have grown past their budget (warnings).
+- handover budgets: files every session reads that have grown past their budget (warnings);
+- layout (`discipline.paths`): a config or the review records in both their new and their pre-0.9 place is a
+  problem; a repository still reading a location from its pre-0.9 place gets one warning that it uses the
+  pre-0.9 layout (read there through 0.9.x).
 """
 from __future__ import annotations
 
@@ -58,7 +61,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import (__version__, ai_evals, assumptions, build, config, decisions, handover, lenses, overlays, pipelines,
-               proposals, review, runners, spec_rules, tasks, work)
+               paths, proposals, review, runners, spec_rules, tasks, work)
 
 
 def _older(a: str, b: str) -> bool:
@@ -128,6 +131,8 @@ def run(root: Path | None = None) -> Result:
         if issue.level == config.PROBLEM:
             res.section(issue.section, [issue.message])
     checks(root, res)
+    if paths.pre09(root):  # once per repository, however many locations are in their old place (§3.5)
+        res.section("layout", warnings=[paths.PRE09_WARNING])
     for issue in configs.issues:
         if issue.level == config.WARNING:
             res.section(issue.section, warnings=[issue.message])

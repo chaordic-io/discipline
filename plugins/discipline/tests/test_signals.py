@@ -14,7 +14,7 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_team import Repo, clean_env  # noqa: E402
+from test_team import Repo, clean_env, L  # noqa: E402
 from discipline import signals, yamlconf  # noqa: E402
 
 DAY = signals.DAY_MS
@@ -659,11 +659,11 @@ class ReworkTest(unittest.TestCase):
         # the retro windows to their defaults; and no test read them from project.yaml.
         r = self.repo
         project = r.read_config("project")
-        r.write(".claude/review/project.yaml", yamlconf.dumps({**project, "gate": 5,
+        r.write(L.project, yamlconf.dumps({**project, "gate": 5,
                                                                "retro": {"reworkDays": 30, "escapedDays": 20}}))
         data = json.loads(r.run("retro", "--json").stdout)
         self.assertEqual((data["reworkDays"], data["signals"]["escaped"]["days"]), (30, 20))
-        r.write(".claude/review/project.json", json.dumps(project))  # two files: the documented fallback
+        r.write(f"{L.place('project')}.json", json.dumps(project))  # two files: the documented fallback
         data = json.loads(r.run("retro", "--json").stdout)
         self.assertEqual((data["reworkDays"], data["signals"]["escaped"]["days"]), (14, 90))
 
@@ -673,10 +673,10 @@ class ReworkTest(unittest.TestCase):
         project["retro"] = {"reworkDays": 40, "escapedDays": 120}
         r.write_config("project", project)
         now = BASE * 1000
-        r.write(".claude/review/history.jsonl", "".join(json.dumps(x) + "\n" for x in [
+        r.write(f"{L.review}/history.jsonl", "".join(json.dumps(x) + "\n" for x in [
             row("a", at=now, kind="missing-test"), row("b", at=now + 1, kind="missing-test"), row("c", "rejected", at=now + 2)]))
         # The run's agent steps beside it (harness-independence/02) leave every loop-run signal as it was.
-        r.write(".claude/review/runs.jsonl", json.dumps(run("review", now - 1, flakes=[{"lens": "tests"}])) + "\n"
+        r.write(f"{L.review}/runs.jsonl", json.dumps(run("review", now - 1, flakes=[{"lens": "tests"}])) + "\n"
                 + "".join(json.dumps({**step("reviewer", now + i, 20 + i), "run": f"review-{now - 1}"}) + "\n" for i in range(2)))
         self.commit({"src/x.py": "1\n"}, 0, task="p/01")
         self.commit({"src/x.py": "2\n"}, 20)
@@ -1199,9 +1199,9 @@ class EscapedTest(unittest.TestCase):
         passed = self.tree()
         self.commit({"src/x.py": self.lines(1, "two", 3, 4)}, 30, f"Fixes: {reviewed[:8]}")
         raised = self.tree()
-        r.write(".claude/review/ledger.jsonl", json.dumps({"unit": "core", "lens": "tests", "hash": "h", "at": self.ms(0.5)}) + "\n")
-        r.write(".claude/review/trees.jsonl", json.dumps({"unit": "core", "tree": passed, "at": self.ms(0.5)}) + "\n")
-        r.write(".claude/review/history.jsonl", json.dumps(
+        r.write(f"{L.review}/ledger.jsonl", json.dumps({"unit": "core", "lens": "tests", "hash": "h", "at": self.ms(0.5)}) + "\n")
+        r.write(f"{L.review}/trees.jsonl", json.dumps({"unit": "core", "tree": passed, "at": self.ms(0.5)}) + "\n")
+        r.write(f"{L.review}/history.jsonl", json.dumps(
             {"unit": "core", "lens": "tests", "file": "src/x.py", "line": 3, "title": "line three", "status": "fixed",
              "at": self.ms(30.5), "run": raised, "type": "defect"}) + "\n")
         project = r.read_config("project")

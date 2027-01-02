@@ -19,7 +19,7 @@
     discipline gate [--affected] [--since REV] [--no-cache] [--json]
                                       run the project's gate, or with --affected only the checks
                                       affected by the changed files (`affectedGate` in
-                                      .claude/review/project.yaml; without one, the full gate)
+                                      .discipline/project.yaml; without one, the full gate)
     discipline tasks new|list|plan|start|built|set
                                       the build steps of accepted proposals: what can be built next,
                                       and when a task is done (built, then reviewed); `built --strict`

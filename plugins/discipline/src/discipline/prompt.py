@@ -18,7 +18,7 @@ first and follow what it prints; a runner gives the same text to any agent CLI.
     discipline prompt slicer PROPOSAL
                           the agent that writes an accepted proposal's tasks (or returns it)
     discipline prompt reviewer UNIT [--run RUN]
-                          the read-only reviewer of a unit the review run planned (.claude/review/run.json:
+                          the read-only reviewer of a unit the review run planned (.discipline/review/run.json:
                           its lenses, base, changed files, review context); --run, the plan's `run`
     discipline prompt skeptic --input FILE
                           the verifier of a batch of findings: FILE holds {"scope", "findings": [...]}
@@ -50,7 +50,7 @@ import math
 import sys
 from pathlib import Path
 
-from . import assumptions, build, plugin, proposals, review, tasks
+from . import assumptions, build, paths, plugin, proposals, review, tasks
 
 # The roles of the workflows' agents (harness-independence phase 1).
 ROLES = ("builder", "repairer", "batch-repairer", "slicer", "reviewer", "skeptic", "second-verifier", "fixer",
@@ -271,7 +271,7 @@ def answers_parts() -> tuple[int, str]:
 
 RP = "discipline review"
 
-# Generic defaults. Each project overrides them in .claude/review/project.yaml, which `discipline review plan`
+# Generic defaults. Each project overrides them in .discipline/project.yaml, which `discipline review plan`
 # saves with the run (run.json `project`).
 PROJECT_DEFAULTS = {
     "name": "project",
@@ -356,7 +356,7 @@ class ReviewRun:
         for s in self.selected:
             if s["unit"] == unit:
                 return s
-        raise PromptError(f"unit {unit} is not in the review run's plan (.claude/review/run.json); "
+        raise PromptError(f"unit {unit} is not in the review run's plan ({paths.under('review', review.ROOT, 'run.json')}); "
                           "`discipline review plan` picks the units")
 
     def fallback(self, u: str) -> str:
@@ -627,7 +627,7 @@ def slice_parts(name: str) -> dict:
 
 
 def review_run(started=None) -> ReviewRun:
-    """The review run's plan (.claude/review/run.json): its selected units and the project's settings it saved;
+    """The review run's plan (.discipline/review/run.json): its selected units and the project's settings it saved;
     the settings as `plan` would give them now when it saved none. With `started` (the run an input or
     `--run` names), that run's plan: the latest, or one still in progress that a later plan carried
     (`otherRuns`: a nested review run saved over it); a run neither holds is the latest's, which refuses it."""

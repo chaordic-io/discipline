@@ -40,7 +40,7 @@ Times are milliseconds since the epoch (UTC), durations in days (one decimal); `
   rework       days, taskCommits, lines, commits: {sha, task, taskCommit, at, lines, afterDays}
                (commits without a `Task:` trailer that changed lines a task's commit wrote within `days`
                of it, one entry per (commit, task commit); records under docs/, .agents/ and
-               .claude/review/ aside; `taskCommit` is the task's commit, `task` its `Task:` trailers,
+               .discipline/review/ aside; `taskCommit` is the task's commit, `task` its `Task:` trailers,
                joined with commas when it has several), tasks: {task, lines}; weeks: {week, lines}.
   flow         tasks: {id, accepted, started, built, reviewed, waitDays, buildDays, reviewDays}
                (accepted is when the task file was first committed; reviewed is when the last of its
@@ -100,7 +100,7 @@ Times are milliseconds since the epoch (UTC), durations in days (one decimal); `
                unit, file, line, status, passedTree, passedAt; escapedFrom the commit of that tree,
                null when none}; weeks: {week, fixes, findings}.
 
-The rework window is `retro.reworkDays` in .claude/review/project.yaml (default 14); escaped defects
+The rework window is `retro.reworkDays` in .discipline/project.yaml (default 14); escaped defects
 have a window of their own, `retro.escapedDays` (default 90): a defect is often found long after its review.
 """
 from __future__ import annotations
@@ -115,13 +115,19 @@ import sys
 from functools import partial
 from pathlib import Path
 
-from . import config, frontmatter, review
+from . import config, frontmatter, paths, review
 
 VERSION = 1
 DAY_MS = 24 * 60 * 60 * 1000
 REWORK_DAYS = 14
 ESCAPED_DAYS = 90  # docs/decisions/2026-12-30-escaped-defects-have-their-own-window-retro-escapeddays-90-d.md
-RECORDS = ("docs/", ".agents/", ".claude/review/")  # rework counts code, not the records people answer in
+RECORDS = ("docs/", ".agents/", *paths.prefixes("review", "project", "units"))  # rework counts code, not the records people answer in
+
+
+def _record(name: str) -> str:
+    """Review record `name` as the repository names it, in the place in use (`paths`)."""
+    return paths.under("review", review.ROOT, name)
+
 
 # The data points a signal needs before its ratios mean anything.
 MINIMUM = {"findings": 10, "kinds": 5, "assumptions": 3, "tasks": 3, "flakes": 3, "rework": 1, "flow": 1,
@@ -282,7 +288,7 @@ def findings(history: list[dict], ledger: list[dict], lenses: list[str], since: 
                      "refutedShare": ratio(counts["refuted"], len(mine), enough)})
     silent = [r["lens"] for r in rows if r["reviews"] and not r["raised"]]
     events = [(f.get("at") or 0, {"raised": 1, category(f): 1}) for f in found]
-    return judged("findings", len(found), "no findings recorded yet (.claude/review/history.jsonl)",
+    return judged("findings", len(found), f"no findings recorded yet ({_record('history.jsonl')})",
                   lenses=rows, silent=silent, weeks=weeks(events, ("raised", "fixed", "refuted", "rejected")))
 
 
@@ -346,7 +352,7 @@ def tasks_signal(runs: list[dict], task_states: dict[str, str], since: int = 0) 
     enough = len(started) >= MINIMUM["tasks"]
     events = [(r.get("started") or 0, {"started": len(r.get("tasks") or []), "repairs": r.get("repairs") or 0})
               for r in build]
-    return judged("tasks", len(started), "no build run logged yet (.claude/review/runs.jsonl)", runs=len(build),
+    return judged("tasks", len(started), f"no build run logged yet ({_record('runs.jsonl')})", runs=len(build),
                   started=len(started), built=sum(1 for t in distinct if task_states.get(t) == "built"),
                   repairs=repairs, repairRate=ratio(repairs, len(started), enough), failing=failing,
                   weeks=weeks(events, ("started", "repairs")))
@@ -366,7 +372,7 @@ def flakes(runs: list[dict], since: int = 0) -> dict:
                 by_step[step] = by_step.get(step, 0) + 1
     events = [(r.get("started") or 0, {"flakes": len(r.get("flakes") or [])}) for r in kept]
     rows = lambda d, key: sorted(({key: k, "flakes": v} for k, v in d.items()), key=lambda x: (-x["flakes"], x[key]))  # noqa: E731
-    return judged("flakes", len(kept), "no loop run logged yet (.claude/review/runs.jsonl)",
+    return judged("flakes", len(kept), f"no loop run logged yet ({_record('runs.jsonl')})",
                   reviewRuns=sum(1 for r in kept if r.get("loop") == "review"),
                   buildRuns=sum(1 for r in kept if r.get("loop") == "build"),
                   lenses=rows(by_lens, "lens"), steps=rows(by_step, "step"), weeks=weeks(events, ("flakes",)))
@@ -413,7 +419,7 @@ def cost(runs: list[dict], history: list[dict], built_at: list[int], since: int 
                                        "reviewMinutes" if r.get("loop") == "review" else "buildMinutes": run_minutes(r)})
               for r in kept]
     events += [(f.get("at") or 0, {"fixed": 1}) for f in fixed] + [(b, {"built": 1}) for b in built]
-    return judged("cost", len(kept), "no loop run logged yet (.claude/review/runs.jsonl)", review=review_side,
+    return judged("cost", len(kept), f"no loop run logged yet ({_record('runs.jsonl')})", review=review_side,
                   build=build_side, weeks=weeks(events, ("reviewAgents", "reviewMinutes", "fixed", "buildAgents",
                                                          "buildMinutes", "built")))
 
@@ -651,7 +657,7 @@ def coverage(pairs: list[dict], now: int) -> dict:
     behind = [{"unit": p["unit"], "lens": p["lens"], "state": p["state"],
                "ageDays": days(now - p["last"]) if p.get("last") else None} for p in pairs if p["state"] != "ok"]
     behind.sort(key=lambda p: (p["ageDays"] is not None, -(p["ageDays"] or 0), p["unit"], p["lens"]))
-    return judged("coverage", len(pairs), "no review units configured (.claude/review/units.yaml)", pairs=len(pairs),
+    return judged("coverage", len(pairs), f"no review units configured ({config.rel('units', review.ROOT)})", pairs=len(pairs),
                   states=states, oldestDays=round(max(ages), 1) if ages else None, stale=behind)
 
 

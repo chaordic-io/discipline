@@ -906,7 +906,8 @@ class HelpTextTest(unittest.TestCase):
         self.assertEqual(config.issues("units", {**budgets, "units": []}, UNITS_YAML), [])
         for doc in (ai_evals.__doc__, spec_rules.__doc__):
             self.assertIn(".agents/profile.yaml", doc)
-        self.assertIn(".claude/review/units.yaml", handover.__doc__)
+        # The units' new place (docs/proposals/agents-md-and-discipline-home.md §3.3; was .claude/review/units.yaml).
+        self.assertIn(".discipline/units.yaml", handover.__doc__)
 
 
 class BrokenProfileCommandTest(unittest.TestCase):

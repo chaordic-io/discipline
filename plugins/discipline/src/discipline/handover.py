@@ -5,7 +5,7 @@
 
 A file over budget is a prompt to trim it, as described in /discipline:working ("Keeping the
 handover files small"); nothing here trims or fails. `review.py status` prints the files over budget,
-and the gate warns about them. Budgets can be changed per project in .claude/review/units.yaml (or the
+and the gate warns about them. Budgets can be changed per project in .discipline/units.yaml (or the
 older units.json):
 
     handoverBudgets:

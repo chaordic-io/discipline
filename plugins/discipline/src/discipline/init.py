@@ -1,7 +1,7 @@
 """Set a repository up with the working method: `discipline init [TARGET] [--dry-run] [--statusline]`.
 
 Copies the bootstrap templates into TARGET (default: the current directory): CLAUDE.md, .agents/,
-.claude/review/ and docs/. Existing files are never overwritten: they are listed as "kept", so you can
+the review folder (still the pre-0.9 one under .claude/, `paths`) and docs/. Existing files are never overwritten: they are listed as "kept", so you can
 merge by hand. It also enables the discipline plugin for everyone working in the repository, in
 .claude/settings.json (adding keys, never changing ones that are there), adds the review loop's
 per-run scratch files, `discipline report`'s default output and each person's own .agents/USER.local.md
@@ -9,7 +9,7 @@ to .gitignore, and the DAG runner's run state and run worktrees (.discipline/run
 under a heading of their own, writes the pipeline files into .discipline/pipelines/ (`discipline pipelines
 init`: the defaults filled from the project's settings, an existing file kept; they are committed), marks the append-only files for git's union merge in .gitattributes (so branches never
 conflict on them), and stamps the version into a new .agents/profile.yaml (edited in place, its comments
-kept). The configs (.agents/profile.yaml, .claude/review/project.yaml and units.yaml) are YAML; one already
+kept). The configs (.agents/profile.yaml, and project.yaml and units.yaml in the review folder) are YAML; one already
 there, as .yaml or the older .json, is kept (never a second file for it), and an older .json one is left
 as it is, neither stamped nor converted: `discipline config migrate` converts it. --statusline also installs the usage
 status line into ~/.claude/ (see the usage guard in /discipline:bootstrap). At the end it lists every file that still has ADAPT markers or
@@ -33,7 +33,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-from . import __version__, config, pipelines, plugin, yamlconf
+from . import __version__, config, paths, pipelines, plugin, yamlconf
 
 # Template path prefix → target path prefix. Names Claude Code treats specially (CLAUDE.md, .claude/)
 # are stored under neutral names in the templates, so they don't act as instructions inside the plugin.
@@ -44,7 +44,10 @@ MAPPING: list[tuple[str, str]] = [
     ("docs/", "docs/"),
 ]
 HOME_FILES = {"home/statusline-usage.sh": ".claude/statusline-usage.sh"}
-EMPTY_DIRS = [".claude/review"]
+# The places init writes, from the table of locations (`paths`): still the pre-0.9 ones until init moves to
+# the new layout (docs/proposals/agents-md-and-discipline-home.md §6 step 3).
+_REVIEW, _BUILD = paths.LOCATIONS["review"].old, paths.LOCATIONS["build"].old
+EMPTY_DIRS = [_REVIEW]
 MARKERS = ("ADAPT", "<PROJECT>")
 
 # Per-run files of the review loop: the ledger, history, trees and runs log are committed (shared review state);
@@ -54,11 +57,11 @@ MARKERS = ("ADAPT", "<PROJECT>")
 # running init again in an upgraded repository adds only the new line, not a second heading.
 GITIGNORE = [
     "# discipline: per-run review-loop files (ledger, history and trees are committed); personal preferences",
-    ".claude/review/run.json",
-    ".claude/review/snapshot.index",
-    ".claude/review/outcomes.tmp.json",
-    ".claude/review/gate.jsonl",
-    ".claude/build/",
+    f"{_REVIEW}/run.json",
+    f"{_REVIEW}/snapshot.index",
+    f"{_REVIEW}/outcomes.tmp.json",
+    f"{_REVIEW}/gate.jsonl",
+    f"{_BUILD}/",
     ".agents/USER.local.md",
     ".claude/report.html",
 ]
@@ -75,10 +78,10 @@ GITIGNORE_RUNS = [
 # merging two branches never conflicts on them. The decision index is regenerated after a merge.
 GITATTRIBUTES = [
     "# discipline: append-only files, merged by keeping both sides",
-    ".claude/review/ledger.jsonl merge=union",
-    ".claude/review/history.jsonl merge=union",
-    ".claude/review/trees.jsonl merge=union",
-    ".claude/review/runs.jsonl merge=union",
+    f"{_REVIEW}/ledger.jsonl merge=union",
+    f"{_REVIEW}/history.jsonl merge=union",
+    f"{_REVIEW}/trees.jsonl merge=union",
+    f"{_REVIEW}/runs.jsonl merge=union",
     ".agents/HISTORY.md merge=union",
     "docs/DECISIONS.md merge=union",
 ]

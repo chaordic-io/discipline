@@ -22,7 +22,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_run_build import CLEAN, USAGE, RunRepo, builds  # noqa: E402
-from test_team import DISCIPLINE, clean_env  # noqa: E402
+from test_team import DISCIPLINE, clean_env, L  # noqa: E402
 from discipline import run, run_review, runners, runs, worktrees  # noqa: E402
 from discipline.graph import Node  # noqa: E402
 
@@ -94,7 +94,7 @@ class RunCliTest(unittest.TestCase):
         """The runs-log lines of run `run_id`, from the target's checkout or, when it was kept, its worktree."""
         out = []
         for where in (r.root, r.root / ".discipline" / "worktrees" / run_id):
-            path = where / ".claude/review/runs.jsonl"
+            path = where / f"{L.review}/runs.jsonl"
             if path.is_file():
                 out += [x for x in map(json.loads, path.read_text().splitlines()) if x.get("dagRun") == run_id]
         return out
@@ -501,9 +501,9 @@ class StoppedLinesTest(unittest.TestCase):
             root = Path(tmp)
             subprocess.run(["git", "init", "-q", str(root)], check=True, env=clean_env())
             wt = root / "wt"
-            (wt / ".claude/review").mkdir(parents=True)
+            (wt / L.review).mkdir(parents=True)
             rec = runs.Run.create(root, time.time(), scope={"pipeline": "build"}, worktree=str(wt))
-            log = wt / ".claude/review/runs.jsonl"
+            log = wt / f"{L.review}/runs.jsonl"
             other = {"run": "build-other", "loop": "build", "dagRun": "x"}
             log.write_text(json.dumps(other) + "\n{torn\n")
             graph = runs.replay(rec.events())
@@ -581,11 +581,11 @@ class StoppedLinesTest(unittest.TestCase):
         after it writes nothing; stopped before it, the stop writes the run's line."""
         with tempfile.TemporaryDirectory() as tmp:
             rec = self.make_run(Path(tmp), "review")
-            (Path(tmp) / "wt/.claude/review").mkdir(parents=True)
+            (Path(tmp) / f"wt/{L.review}").mkdir(parents=True)
             reviewer = self.agent("review:billing", "reviewer", run_review.STAGE)
             self.assertEqual(run.stopped_lines(rec, self.graph_of(reviewer, self.record()), "stopped"), [])
             self.assertTrue(run.write_stopped_lines(rec, self.graph_of(reviewer, self.record()), "stopped"))
-            self.assertFalse((Path(tmp) / "wt/.claude/review/runs.jsonl").exists())
+            self.assertFalse((Path(tmp) / f"wt/{L.review}/runs.jsonl").exists())
             row, *steps = run.stopped_lines(rec, self.graph_of(reviewer), "stopped")
             self.assertEqual((row["loop"], row["units"], [s["label"] for s in steps]), ("review", ["billing"], ["review:billing"]))
 

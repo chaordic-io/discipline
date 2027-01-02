@@ -19,12 +19,11 @@ sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_review_context import ContextRepo  # noqa: E402
 from test_prompt import reviewed  # noqa: E402
-from discipline import config  # noqa: E402
+from test_team import L  # noqa: E402
 
 OVERLAY = ".agents/overlays/security.md"
-# The files init writes: the YAML ones (docs/proposals/configs-in-yaml.md §3.1; task configs-in-yaml/05).
-UNITS = config.names("units")[0]
-PROJECT = config.names("project")[0]
+# The files init writes: the YAML ones (docs/proposals/configs-in-yaml.md §3.1; task configs-in-yaml/05), in the
+# layout the test runs in (`L.units`, `L.project`).
 EDITS = "This change edits the checks themselves"
 
 
@@ -233,7 +232,7 @@ class UnitsJsonTest(unittest.TestCase):
 
     def test_a_task_that_drops_a_lens_is_still_reviewed_through_it(self):
         r = self.repo
-        tid = r.new_task("Numbers", UNITS)
+        tid = r.new_task("Numbers", L.units)
         r.start(tid)
         units = r.units()
         billing = next(u for u in units["units"] if u["id"] == "billing")
@@ -243,7 +242,7 @@ class UnitsJsonTest(unittest.TestCase):
         plan = r.review_plan()
         selected = next(s for s in plan["selected"] if s["unit"] == "billing")
         self.assertIn("security", selected["lenses"])
-        self.assertIn(UNITS, selected["checksEdited"])
+        self.assertIn(L.units, selected["checksEdited"])
         r.ok("review", "mark", *[f"billing:{lens}" for lens in selected["lenses"]])
         self.assertEqual(r.task_status(tid), "done")
         # Reviewed under the old lenses: from now on the unit has the new ones, and nothing more is due.
@@ -253,7 +252,7 @@ class UnitsJsonTest(unittest.TestCase):
 
     def test_a_lens_a_task_adds_applies_after_its_change_was_reviewed_under_the_old_ones(self):
         r = self.repo
-        tid = r.new_task("Pages", UNITS, "src/pages/")
+        tid = r.new_task("Pages", L.units, "src/pages/")
         r.start(tid)
         r.write("src/pages/home.py", "home = 1\n")
         units = r.units()
@@ -284,7 +283,7 @@ class UnitsJsonTest(unittest.TestCase):
 
     def test_another_units_lenses_are_not_this_units_checks(self):
         r = self.repo
-        tid = r.new_task("Numbers", UNITS)
+        tid = r.new_task("Numbers", L.units)
         r.start(tid)
         units = r.units()
         next(u for u in units["units"] if u["id"] == "core")["lenses"].remove("security")
@@ -296,7 +295,7 @@ class UnitsJsonTest(unittest.TestCase):
         # The workflow builds its review schema from the plan's `lenses`: a lens the unit is still reviewed
         # through must be in it, or the reviewer's findings for it are rejected (review-loop#1).
         r = self.repo
-        tid = r.new_task("Numbers", UNITS)
+        tid = r.new_task("Numbers", L.units)
         r.start(tid)
         units = r.units()
         units["lenses"].remove("security")
@@ -321,20 +320,20 @@ class UnitsJsonTest(unittest.TestCase):
         r.write(contract, "v: 1\n")
         r.commit("billing's security review depends on the contract")
         r.review_all()
-        tid = r.new_task("Contract", "src/api/", UNITS)
+        tid = r.new_task("Contract", "src/api/", L.units)
         r.start(tid)
         r.write(contract, "v: 2\n")
         units = r.units()
         del next(u for u in units["units"] if u["id"] == "billing")["context"]
         r.write_config("units", units)
         r.ok("tasks", "built", tid)
-        self.assertIn(UNITS, json.loads(r.ok("review", "context", "billing", "--json"))["checksEdited"])
+        self.assertIn(L.units, json.loads(r.ok("review", "context", "billing", "--json"))["checksEdited"])
         plan = r.review_plan()
         billing = next(s for s in plan["selected"] if s["unit"] == "billing")
         # The contract is in the diff review of the lens it judged, under the context from the base.
         self.assertIn(contract, billing["changed"])
         self.assertNotIn(contract, billing["ownChanged"])
-        self.assertIn(UNITS, billing["checksEdited"])
+        self.assertIn(L.units, billing["checksEdited"])
         self.assertIn(contract, r.ok("review", "diff", "--unit", "billing", "--since", billing["since"]))
         # `touched` checks the files the run reviewed the unit through, its base's context included.
         r.write(contract, "v: 3\n")
@@ -363,19 +362,19 @@ class GateTest(unittest.TestCase):
         r = self.repo
         r.set_project(gate="test -e src/billing/fixed.py")
         r.commit("a gate the code must pass")
-        tid = r.new_task("Numbers", PROJECT)
+        tid = r.new_task("Numbers", L.project)
         r.start(tid)
         r.set_project(gate="true")  # the task's own, weaker gate
         out = r.run("tasks", "built", tid)
         self.assertEqual(out.returncode, 2)
         self.assertIn("the gate (`test -e src/billing/fixed.py`) fails", out.stderr)
-        self.assertIn(PROJECT, json.loads(r.ok("review", "context", "billing", "--json"))["checksEdited"])
+        self.assertIn(L.project, json.loads(r.ok("review", "context", "billing", "--json"))["checksEdited"])
         r.write("src/billing/fixed.py", "ok = 1\n")
         r.ok("tasks", "built", tid)
 
     def test_a_task_that_changes_the_gate_is_verified_by_the_old_one_and_the_next_by_the_new(self):
         r = self.repo
-        first = r.new_task("Stricter gate", PROJECT)
+        first = r.new_task("Stricter gate", L.project)
         r.start(first)
         r.set_project(gate="test -e src/billing/next.py")
         r.ok("tasks", "built", first)  # judged by `true`, the gate from before it
@@ -391,7 +390,7 @@ class GateTest(unittest.TestCase):
 
     def test_an_affected_gate_the_task_adds_judges_only_the_next_task(self):
         r = self.repo
-        tid = r.new_task("Affected", PROJECT)
+        tid = r.new_task("Affected", L.project)
         r.start(tid)
         r.set_project(affectedGate="true {files}")
         built = json.loads(r.ok("tasks", "built", tid, "--affected", "--json"))
@@ -403,7 +402,7 @@ class GateTest(unittest.TestCase):
         r = self.repo
         r.set_project(gate=None)
         r.commit("no gate yet")
-        tid = r.new_task("Gate", PROJECT)
+        tid = r.new_task("Gate", L.project)
         r.start(tid)
         r.set_project(gate="test -e src/billing/fixed.py")
         out = r.run("tasks", "built", tid)
@@ -413,7 +412,7 @@ class GateTest(unittest.TestCase):
         r = self.repo
         r.set_project(affectedGate="pytest {files}")
         r.commit("an affected gate")
-        tid = r.new_task("Numbers", PROJECT)
+        tid = r.new_task("Numbers", L.project)
         r.start(tid)
         r.set_project(affectedGate="true", gate="true && true")
         r.ok("tasks", "built", tid)
@@ -435,7 +434,7 @@ class WhichTaskJudgesTest(unittest.TestCase):
         r = self.repo
         r.write(OVERLAY, "Old rule.\n")
         r.commit("an overlay")
-        first, first_path = r.new_task_owning("First", "src/billing/a/", ".agents/overlays/", PROJECT)
+        first, first_path = r.new_task_owning("First", "src/billing/a/", ".agents/overlays/", L.project)
         r.ok("tasks", "start", first)
         r.write("src/billing/a/a.py", "a = 1\n")
         r.write(OVERLAY, "New rule.\n")
@@ -450,7 +449,7 @@ class WhichTaskJudgesTest(unittest.TestCase):
         self.assertNotEqual(base, r.meta(second_path)["base"])
         self.assertIn("Old rule.", r.checklist("security", "billing"))
         edited = json.loads(r.ok("review", "context", "billing", "--json"))["checksEdited"]
-        self.assertEqual(sorted(edited), sorted([OVERLAY, PROJECT]))
+        self.assertEqual(sorted(edited), sorted([OVERLAY, L.project]))
         plan = r.review_plan()
         billing = next(s for s in plan["selected"] if s["unit"] == "billing")
         self.assertEqual(billing["checksBase"], base)
@@ -520,7 +519,7 @@ class WhichTaskJudgesTest(unittest.TestCase):
         r.review_all()  # billing reviewed again, with this overlay in the tree
         r.write(OVERLAY, "Committed rule.\n")
         r.commit("the overlay changed after the review")
-        tid = r.new_task("Numbers", ".agents/overlays/", PROJECT)
+        tid = r.new_task("Numbers", ".agents/overlays/", L.project)
         r.start(tid)
         r.write(OVERLAY, "New rule.\n")
         r.set_project(gate="test -e src/billing/fixed.py")

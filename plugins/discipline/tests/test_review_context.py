@@ -16,6 +16,7 @@ sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_tasks import TaskRepo  # noqa: E402
 from test_prompt import reviewed  # noqa: E402
+from test_team import L  # noqa: E402
 
 
 class ContextRepo(TaskRepo):
@@ -173,7 +174,7 @@ class WhatDiffersFromTheReviewTest(unittest.TestCase):
     def review_later(self, ms: int = 3_600_000) -> None:
         """Move the last reviews `ms` into the future: every commit and task so far is dated before them."""
         for name in ("trees.jsonl", "ledger.jsonl"):
-            path = self.repo.root / ".claude/review" / name
+            path = self.repo.root / L.review / name
             rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
             path.write_text("".join(json.dumps({**row, "at": int(row["at"]) + ms}) + "\n" for row in rows))
 
@@ -255,12 +256,12 @@ class FallbackTest(unittest.TestCase):
         self.repo.close()
 
     def ledger_at(self, unit: str) -> int:
-        rows = [json.loads(line) for line in (self.repo.root / ".claude/review/ledger.jsonl").read_text().splitlines() if line.strip()]
+        rows = [json.loads(line) for line in (self.repo.root / f"{L.review}/ledger.jsonl").read_text().splitlines() if line.strip()]
         return max(int(row["at"]) for row in rows if row.get("unit") == unit and not row.get("requeue"))
 
     def test_a_review_only_in_the_ledger_counts_from_its_latest_review_not_a_requeue(self):
         r = self.repo
-        (r.root / ".claude/review/trees.jsonl").unlink()
+        (r.root / f"{L.review}/trees.jsonl").unlink()
         reviewed = self.ledger_at("core")
         lens = r.read_config("units")["units"][1]["lenses"][0]
         r.ok("review", "requeue", "--lens", lens, "--unit", "core", "--reason", "checklist changed")
@@ -272,7 +273,7 @@ class FallbackTest(unittest.TestCase):
 
     def test_a_pruned_review_tree_still_lists_the_commits_since_the_review(self):
         r = self.repo
-        path = r.root / ".claude/review/trees.jsonl"
+        path = r.root / f"{L.review}/trees.jsonl"
         rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
         path.write_text("".join(json.dumps({**row, "tree": "1" * 40}) + "\n" for row in rows))
         r.write("src/a.py", "a = 2\n")

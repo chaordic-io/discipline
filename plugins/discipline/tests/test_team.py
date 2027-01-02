@@ -13,7 +13,7 @@ from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
-from discipline import config, decisions, init, yamlconf  # noqa: E402
+from discipline import config, decisions, init, paths, yamlconf  # noqa: E402
 
 DISCIPLINE = str(PLUGIN / "bin" / "discipline")
 PROFILE = {"product": "Invoicing", "kinds": ["backend-service"], "languages": ["en"], "interfaces": [],
@@ -71,23 +71,132 @@ def as_json(root: Path, name: str):
 def _as(root: Path, name: str, which: int):
     """`as_yaml` (`which` 0) and `as_json` (1): every file of config `name` removed, then its value written
     to the `which`-th of `config.names(name)`."""
-    value = config.load(name, root, validate=False)
-    for rel in config.names(name):
+    value, names = config.load(name, root, validate=False), config.names(name, root)  # the place in use
+    for rel in names:
         (root / rel).unlink(missing_ok=True)
-    write_config_file(root / config.names(name)[which], value)
+    write_config_file(root / names[which], value)
     return value
 
 
-class Repo:
-    """A set-up repository on `main`, with one unit `core` (src/**) and the lenses the profile selects."""
+# The two layouts a test repository can be made in (docs/proposals/agents-md-and-discipline-home.md §3.1,
+# §3.5): OLD, the pre-0.9 one `init` writes (CLAUDE.md, .claude/review/, .claude/build/), read through 0.9.x;
+# NEW, the 0.9 one (AGENTS.md, .discipline/project.yaml, units.yaml, .discipline/review/, .discipline/build/).
+OLD, NEW = "old", "new"
+
+
+class Layout:
+    """The layout test repositories are made in now (`L`), and its places as the repository names them, for the
+    tests that write or read a record by its path: `L.review`, `L.build` (folders), `L.project`, `L.units` (the
+    YAML config files), `L.instructions`. OLD unless a test runs in another (`NewLayout`). One test runs at a
+    time in a process, so the one current layout is the running test's."""
 
     def __init__(self) -> None:
+        self.name = OLD
+
+    def place(self, name: str) -> str:
+        loc = paths.LOCATIONS[name]
+        return loc.new if self.name == NEW else loc.old
+
+    @property
+    def review(self) -> str:
+        return self.place("review")
+
+    @property
+    def build(self) -> str:
+        return self.place("build")
+
+    @property
+    def project(self) -> str:
+        return self.place("project") + ".yaml"
+
+    @property
+    def units(self) -> str:
+        return self.place("units") + ".yaml"
+
+    @property
+    def instructions(self) -> str:
+        return self.place("instructions")
+
+
+L = Layout()
+
+
+class NewLayout:
+    """Mixin: the tests of the TestCase after it, run with their repositories on the NEW layout (`L`). Put
+    before the suite's class: `class BuildTest(NewLayout, test_build.BuildTest)`."""
+    LAYOUT = NEW
+
+    def run(self, result=None):
+        before, L.name = L.name, self.LAYOUT
+        try:
+            return super().run(result)
+        finally:
+            L.name = before
+
+
+def on_new_layout(module, skip: tuple[str, ...] = (), why: str = "") -> dict[str, type]:
+    """Every TestCase class `module` defines, as a class of the same name run on the NEW layout (`NewLayout`),
+    for a module that runs a suite in the 0.9 layout too: `globals().update(on_new_layout(test_build))`. The
+    classes keep their tests and helpers; only the layout their repositories are made in, and the places `L`
+    names, change. `skip` names classes left out (`Class`) and tests skipped there with the reason `why`
+    (`Class.test_name`)."""
+    out = {}
+    for name, cls in vars(module).items():
+        if (isinstance(cls, type) and issubclass(cls, unittest.TestCase) and cls.__module__ == module.__name__
+                and name not in skip):
+            body = {"__doc__": f"{cls.__doc__ or name} (on the 0.9 layout)", "__module__": f"{module.__name__}_new_layout"}
+            for entry in skip:
+                owner, _, test = entry.partition(".")
+                if owner == name and test:
+                    if not callable(getattr(cls, test, None)):
+                        raise AttributeError(f"{entry}: no such test to skip")
+                    body[test] = unittest.skip(why or "not on the 0.9 layout yet")(getattr(cls, test))
+            out[name] = type(name, (NewLayout, cls), body)
+    return out
+
+
+def to_new_layout(root: Path) -> None:
+    """The repository `init` set up at `root` (the OLD layout) moved to the NEW one, as `discipline migrate`
+    will: the configs and review records to .discipline/, the build scratch after them, CLAUDE.md to AGENTS.md
+    with a CLAUDE.md that imports it, and the discipline lines of .gitignore, .gitattributes and the units'
+    globs on the new paths. Nothing is committed."""
+    for name in ("project", "units", "review", "build", "instructions"):
+        loc = paths.LOCATIONS[name]
+        for old in ([loc.old + ext for ext in paths.CONFIG_EXTENSIONS] if loc.kind == paths.CONFIG else [loc.old]):
+            src = root / old
+            if src.exists():
+                dst = root / (loc.new + old[len(loc.old):])
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(dst))
+    if (root / "AGENTS.md").exists():
+        (root / "CLAUDE.md").write_text("@AGENTS.md\n")
+    moves = [(paths.LOCATIONS[n].old + "/", paths.LOCATIONS[n].new + "/") for n in ("review", "build")]
+    for rel in (".gitignore", ".gitattributes", *(config.rel("units", root),)):
+        file = root / rel
+        if file.exists():
+            text = file.read_text()
+            for old, new in moves:
+                text = text.replace(old, new)
+            file.write_text(text)
+    review_old = root / paths.LOCATIONS["review"].old
+    if review_old.is_dir() and not any(review_old.iterdir()):
+        review_old.rmdir()
+
+
+class Repo:
+    """A set-up repository on `main`, with one unit `core` (src/**) and the lenses the profile selects, on the
+    layout `layout` (default: the current one, `L`)."""
+
+    def __init__(self, layout: str | None = None) -> None:
         self.root = Path(tempfile.mkdtemp())
+        self.layout = layout or L.name
         self.git("init", "-q", "-b", "main")
         self.git("config", "user.email", "t@example.invalid")
         self.git("config", "user.name", "t")
         self.git("config", "commit.gpgsign", "false")
         init.install(self.root)
+        if self.layout == NEW:
+            to_new_layout(self.root)
         profile = self.read_config("profile")
         profile.update(PROFILE)
         self.write_config("profile", profile)
@@ -157,13 +266,15 @@ class ConfigHelpersTest(unittest.TestCase):
 
     def to_yaml(self, name: str) -> Path:
         """Config `name` as its YAML file only, whichever format init wrote."""
+        names = config.names(name, self.repo.root)
         as_yaml(self.repo.root, name)
-        return self.repo.root / config.names(name)[0]
+        return self.repo.root / names[0]
 
     def to_json(self, name: str) -> Path:
         """Config `name` as its older JSON file only, whichever format init wrote."""
+        names = config.names(name, self.repo.root)
         as_json(self.repo.root, name)
-        return self.repo.root / config.names(name)[1]
+        return self.repo.root / names[1]
 
     def test_they_read_and_rewrite_yaml_profile_and_units_leaving_no_json(self):
         r = self.repo
@@ -175,7 +286,7 @@ class ConfigHelpersTest(unittest.TestCase):
             self.assertEqual(r.write_config(name, data), yaml_file)
             self.assertEqual(yamlconf.loads(yaml_file.read_text()), data)
             self.assertEqual(r.read_config(name), data)
-            self.assertFalse((r.root / config.names(name)[1]).exists(), f"{name}: a JSON file beside the YAML one")
+            self.assertFalse((r.root / config.names(name, r.root)[1]).exists(), f"{name}: a JSON file beside the YAML one")
         # The CLI reads what the helpers wrote: no "two sources of truth", the units and lenses as written.
         out = r.run("review", "status")
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -189,11 +300,11 @@ class ConfigHelpersTest(unittest.TestCase):
         project["gate"] = "true"
         self.assertEqual(r.write_config("project", project), json_file)
         self.assertEqual(json.loads(json_file.read_text()), project)
-        self.assertFalse((r.root / ".claude/review/project.yaml").exists())
+        self.assertFalse((r.root / L.project).exists())
 
     def test_a_missing_config_is_written_as_yaml(self):
         r = self.repo
-        for rel in config.names("project"):
+        for rel in config.names("project", r.root):
             (r.root / rel).unlink(missing_ok=True)
         # Proposal agents-md-and-discipline-home §3.1 (accepted 2027-01-01): a file missing from both places is
         # written to the new place, .discipline/ (was .claude/review/project.yaml).
@@ -253,10 +364,10 @@ class MergeTest(unittest.TestCase):
         self.assertTrue(all(s == "ok" for s in r.status_row()), "a fast-forward keeps branch a's review")
         merged = r.try_git("merge", "--no-edit", "feature/b")
         self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)  # no conflict in the review state
-        self.assertNotIn("<<<<<<<", (r.root / ".claude/review/ledger.jsonl").read_text())
+        self.assertNotIn("<<<<<<<", (r.root / f"{L.review}/ledger.jsonl").read_text())
 
         # Both branches' rows survive, and both findings are in the history.
-        titles = {json.loads(l)["title"] for l in (r.root / ".claude/review/history.jsonl").read_text().splitlines()}
+        titles = {json.loads(l)["title"] for l in (r.root / f"{L.review}/history.jsonl").read_text().splitlines()}
         self.assertEqual(titles, {"finding on feature/a", "finding on feature/b"})
         # The merged content (a = 2 and b = 2 together) was reviewed on neither branch: due again, as a diff.
         self.assertTrue(all(s == "stale" for s in r.status_row()))
@@ -266,14 +377,14 @@ class MergeTest(unittest.TestCase):
 
     def test_two_branches_log_runs_and_a_merge_keeps_both_without_conflicts(self):
         r = self.repo
-        runs = r.root / ".claude/review/runs.jsonl"
+        runs = r.root / f"{L.review}/runs.jsonl"
 
         def logged() -> list[str]:
             return sorted(json.loads(line)["run"] for line in runs.read_text().splitlines())
 
         def build_run(tasks: list[str]) -> str:
-            r.write(".claude/build/run.json", json.dumps({"agents": 3, "tasks": tasks, "repairs": 0, "flakes": []}))
-            out = r.run("build", "record", ".claude/build/run.json")
+            r.write(f"{L.build}/run.json", json.dumps({"agents": 3, "tasks": tasks, "repairs": 0, "flakes": []}))
+            out = r.run("build", "record", f"{L.build}/run.json")
             self.assertEqual(out.returncode, 0, out.stderr)
             return json.loads(out.stdout)["run"]
 
@@ -294,7 +405,7 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(logged(), sorted(set(a_lines) | {b_run}))
         self.assertTrue({main_run, a_run, b_run} <= set(logged()))
         self.assertEqual(len([x for x in logged() if x.startswith("review-")]), 1)
-        attr = r.try_git("check-attr", "merge", ".claude/review/runs.jsonl").stdout
+        attr = r.try_git("check-attr", "merge", f"{L.review}/runs.jsonl").stdout
         self.assertIn("merge: union", attr)
 
     def test_decisions_from_two_branches_merge_and_the_index_is_regenerated(self):
@@ -477,7 +588,7 @@ class EvidenceTest(unittest.TestCase):
     def test_every_outcome_keeps_its_evidence_and_the_report_shows_it(self):
         r = self.repo
         plan = json.loads(r.run("review", "plan").stdout)
-        snapshot = json.loads((r.root / ".claude/review/run.json").read_text())["tree"]
+        snapshot = json.loads((r.root / f"{L.review}/run.json").read_text())["tree"]
         o = r.root / "o.json"
         o.write_text(json.dumps([
             {"unit": "core", "lens": "security", "severity": "critical", "file": "src/a.py", "line": 1, "title": "SQL injection",
@@ -487,7 +598,7 @@ class EvidenceTest(unittest.TestCase):
         ]))
         self.assertEqual(r.run("review", "record", str(o)).returncode, 0)
         r.run("review", "mark", *[f"{s['unit']}:{l}" for s in plan["selected"] for l in s["lenses"]])
-        row = json.loads((r.root / ".claude/review/history.jsonl").read_text().splitlines()[0])
+        row = json.loads((r.root / f"{L.review}/history.jsonl").read_text().splitlines()[0])
         self.assertEqual((row["scenario"], row["verdict"], row["run"]), ("x' OR '1'='1 returns every org", "reproduced", snapshot))
         report = r.run("review", "evidence").stdout
         self.assertIn("## Coverage", report)
@@ -515,6 +626,7 @@ class InitTeamTest(unittest.TestCase):
             r = subprocess.run(["git", "check-ignore", ".agents/USER.local.md", ".agents/USER.md"], cwd=root,
                                capture_output=True, text=True, env=clean_env())
             self.assertEqual(r.stdout.split(), [".agents/USER.local.md"])
+            # init writes the pre-0.9 layout until docs/proposals/agents-md-and-discipline-home.md §6 step 3.
             r = subprocess.run(["git", "check-attr", "merge", ".claude/review/ledger.jsonl"], cwd=root, capture_output=True, text=True, env=clean_env())
             self.assertIn("merge: union", r.stdout)
             self.assertEqual((root / "docs/DECISIONS.md").read_text(), decisions.render([]))
@@ -667,7 +779,7 @@ class ResumeTest(unittest.TestCase):
 
     def test_review_state_and_the_work_files_do_not_count_as_changes(self):
         self.age_work_file()
-        self.repo.write(".claude/review/ledger.jsonl", "{}\n")
+        self.repo.write(f"{L.review}/ledger.jsonl", "{}\n")
         self.repo.write(".agents/work/other.md", "x\n")
         self.assertIsNone(self.hook({"hook_event_name": "Stop"}))
 

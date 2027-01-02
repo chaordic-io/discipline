@@ -13,7 +13,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discipline import __version__, check, lenses  # noqa: E402
-from test_team import clean_env  # noqa: E402
+from test_team import clean_env, L  # noqa: E402
 
 FILLED = {"product": "Invoicing", "kinds": ["web-app"], "languages": ["en"], "interfaces": [],
           "performance": "minor", "data": "customer data", "overrides": {"add": {}, "remove": {}}}
@@ -32,7 +32,7 @@ class Repo:
     def units(self, units: list, lenses_map: dict | None = None, roots=("src/",), **extra) -> None:
         cfg = {"lenses": lenses_map if lenses_map is not None else ["tests"],
                "globalExclude": [], "roots": list(roots), "units": units, **extra}
-        self.write(".claude/review/units.json", json.dumps(cfg))
+        self.write(f"{L.place('units')}.json", json.dumps(cfg))
 
     def profile(self, **changes) -> None:
         self.write(".agents/profile.json", json.dumps({**FILLED, **changes}))
@@ -111,9 +111,9 @@ class CheckTest(unittest.TestCase):
         out = self.repo.check()
         self.assertEqual((out["rc"], out["problems"]), (0, []), out)
         self.assertTrue(any("used by no unit" in w and "simplicity" in w for w in out["warnings"]), out["warnings"])
-        units = json.loads((self.repo.root / ".claude/review/units.json").read_text())
+        units = json.loads((self.repo.root / f"{L.place('units')}.json").read_text())
         units["units"][0]["lenses"] = list(units["lenses"])
-        self.repo.write(".claude/review/units.json", json.dumps(units))
+        self.repo.write(f"{L.place('units')}.json", json.dumps(units))
         out = self.repo.check()
         self.assertEqual((out["rc"], out["problems"]), (0, []), out)
         self.assertFalse(any("used by no unit" in w for w in out["warnings"]), out["warnings"])
@@ -151,14 +151,14 @@ class CheckTest(unittest.TestCase):
         "" are no affected gate."""
         self.configured()
         for value in ("", None, "go test ./... {files}"):
-            self.repo.write(".claude/review/project.json", json.dumps({"affectedGate": value}))
+            self.repo.write(f"{L.place('project')}.json", json.dumps({"affectedGate": value}))
             self.assertEqual(self.repo.check()["rc"], 0, value)
         for value in (["make", "test"], 3, True, {"cmd": "x"}):
-            self.repo.write(".claude/review/project.json", json.dumps({"affectedGate": value}))
+            self.repo.write(f"{L.place('project')}.json", json.dumps({"affectedGate": value}))
             out = self.repo.check()
             self.assertEqual(out["rc"], 1, value)
             self.assertEqual(len(out["problems"]), 1, out["problems"])
-            self.assertIn("project settings: `affectedGate` in .claude/review/project.json must be a command",
+            self.assertIn(f"project settings: `affectedGate` in {L.place('project')}.json must be a command",
                           out["problems"][0])
 
     def test_a_units_human_mark_must_be_true_or_false(self):
@@ -183,14 +183,14 @@ class CheckTest(unittest.TestCase):
         unset, null and "" are no smoke command."""
         self.configured()
         for value in ("", None, "make smoke", {"command": "make smoke"}, {"command": "make smoke", "timeout": 120}):
-            self.repo.write(".claude/review/project.json", json.dumps({"smoke": value}))
+            self.repo.write(f"{L.place('project')}.json", json.dumps({"smoke": value}))
             self.assertEqual(self.repo.check()["rc"], 0, value)
-        for value, words in ((["make", "smoke"], "`smoke` in .claude/review/project.json must be a command"),
-                             (3, "`smoke` in .claude/review/project.json must be a command"),
-                             ({"command": "x", "timeout": "5m"}, "`smoke.timeout` in .claude/review/project.json must be a positive number"),
-                             ({"command": ["x"]}, "`smoke.command` in .claude/review/project.json must be a command"),
-                             ({"timeout": 600}, "`smoke` in .claude/review/project.json has `timeout` but no `command`")):
-            self.repo.write(".claude/review/project.json", json.dumps({"smoke": value}))
+        for value, words in ((["make", "smoke"], f"`smoke` in {L.place('project')}.json must be a command"),
+                             (3, f"`smoke` in {L.place('project')}.json must be a command"),
+                             ({"command": "x", "timeout": "5m"}, f"`smoke.timeout` in {L.place('project')}.json must be a positive number"),
+                             ({"command": ["x"]}, f"`smoke.command` in {L.place('project')}.json must be a command"),
+                             ({"timeout": 600}, f"`smoke` in {L.place('project')}.json has `timeout` but no `command`")):
+            self.repo.write(f"{L.place('project')}.json", json.dumps({"smoke": value}))
             out = self.repo.check()
             self.assertEqual(out["rc"], 1, value)
             self.assertEqual(len(out["problems"]), 1, out["problems"])
@@ -208,23 +208,23 @@ class CheckTest(unittest.TestCase):
                  "run": {"idle": 5, "ceilingFactor": 2.5, "ceilingFallback": 30}}
         with mock.patch.dict(os.environ, env, clear=True):
             for settings in ({}, {"runners": {}}, valid):
-                self.repo.write(".claude/review/project.json", json.dumps(settings))
+                self.repo.write(f"{L.place('project')}.json", json.dumps(settings))
                 out = self.repo.check()
                 self.assertEqual((out["rc"], out["problems"]), (0, []), settings)
-            (self.repo.root / ".claude/review/project.json").unlink()  # one file per config
-            self.repo.write(".claude/review/project.yaml", "runners:\n  default:\n    runner: claude-code\n"
+            (self.repo.root / f"{L.place('project')}.json").unlink()  # one file per config
+            self.repo.write(L.project, "runners:\n  default:\n    runner: claude-code\n"
                                                            "  roles:\n    skeptic:\n      runner: claude-code\n"
                                                            "      model: sonnet\nrun:\n  idle: 15\n")
             self.assertEqual(self.repo.check()["problems"], [])
-            (self.repo.root / ".claude/review/project.yaml").unlink()
+            (self.repo.root / L.project).unlink()
             for runners_value, words in (
                     ({"default": {"runner": "codex"}}, "runners: `runners.default.runner` names no runner: 'codex'"),
                     ({"roles": {"painter": {"runner": "claude-code"}}}, "runners: `runners.roles.painter` names no role"),
                     ({"roles": {"skeptic": {"runner": "fake"}}},
                      "runners: the role skeptic can't run on the runner fake: the fake runner is for tests only"),
                     ({"default": {"runner": "claude-code", "billing": "free"}},
-                     "runners: `runners.default.billing` in .claude/review/project.json must be")):
-                self.repo.write(".claude/review/project.json", json.dumps({"runners": runners_value}))
+                     f"runners: `runners.default.billing` in {L.place('project')}.json must be")):
+                self.repo.write(f"{L.place('project')}.json", json.dumps({"runners": runners_value}))
                 out = self.repo.check()
                 self.assertEqual(out["rc"], 1, runners_value)
                 self.assertEqual(len(out["problems"]), 1, out["problems"])
@@ -258,7 +258,7 @@ class CheckTest(unittest.TestCase):
             self.assertTrue(any(w.startswith("pipelines: .discipline/pipelines/build.yaml:") and "colour" in w
                                 for w in out["warnings"]), out["warnings"])
             path.write_text(default, encoding="utf-8")
-            self.repo.write(".claude/review/project.json", json.dumps({"runners": {"roles": {"fixer": {"runner": "fake"}}}}))
+            self.repo.write(f"{L.place('project')}.json", json.dumps({"runners": {"roles": {"fixer": {"runner": "fake"}}}}))
             problems = self.repo.check()["problems"]
             self.assertRegex(problems[-1], r"^pipelines: \.discipline/pipelines/review\.yaml:\d+: the role fixer can't "
                                            "run on the runner fake")
@@ -286,9 +286,9 @@ class CheckTest(unittest.TestCase):
     def test_a_custom_lens_end_to_end(self):
         self.configured()
         self.repo.write(".agents/review-context.md", "# Review context\n\n## tests\n\n- pytest\n")
-        units = json.loads((self.repo.root / ".claude/review/units.json").read_text())
+        units = json.loads((self.repo.root / f"{L.place('units')}.json").read_text())
         units["roots"].append(".claude/agents/")  # so the checklist would fall under a root
-        self.repo.write(".claude/review/units.json", json.dumps(units))
+        self.repo.write(f"{L.place('units')}.json", json.dumps(units))
         refused = self.repo.run("lenses", "new", "security", "--why", "x")
         self.assertEqual(refused.returncode, 2)
         self.assertIn("built-in lens", refused.stderr)
@@ -302,7 +302,7 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(profile["customLenses"]["gdpr"], {"checklist": ".claude/agents/gdpr-reviewer.md",
                                                            "why": "we process EU personal data", "secondOpinion": True})
         self.assertIn("\n## gdpr\n", (self.repo.root / ".agents/review-context.md").read_text())
-        units = json.loads((self.repo.root / ".claude/review/units.json").read_text())
+        units = json.loads((self.repo.root / f"{L.place('units')}.json").read_text())
         self.assertIn(".claude/agents/gdpr-reviewer.md", units["globalExclude"])
         self.assertEqual(self.repo.run("lenses", "new", "gdpr", "--why", "again").returncode, 2)
 
@@ -310,10 +310,10 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(out["rc"], 1)
         self.assertIn("discipline lenses apply", "\n".join(out["problems"]))
         self.assertEqual(self.repo.run("lenses", "apply").returncode, 0)
-        units = json.loads((self.repo.root / ".claude/review/units.json").read_text())
+        units = json.loads((self.repo.root / f"{L.place('units')}.json").read_text())
         self.assertEqual(units["lenses"][-1], "gdpr")
         units["units"][0]["lenses"].append("gdpr")
-        self.repo.write(".claude/review/units.json", json.dumps(units))
+        self.repo.write(f"{L.place('units')}.json", json.dumps(units))
         out = self.repo.check()
         self.assertEqual((out["rc"], out["problems"]), (0, []), out)
 
@@ -352,7 +352,7 @@ class MergeQueueTest(unittest.TestCase):
                        env=clean_env())
 
     def delivery(self, text: str) -> dict:
-        self.repo.write(PROJECT, "delivery:\n" + text)
+        self.repo.write(L.project, "delivery:\n" + text)
         return self.repo.check()
 
     def queue_warnings(self, out: dict) -> list[str]:
@@ -363,7 +363,7 @@ class MergeQueueTest(unittest.TestCase):
                      "  queue: merge-queue\n  via: merge\n  autoMerge: true\n"):
             out = self.delivery(text)
             self.assertEqual(out["rc"], 1, text)
-            self.assertEqual(out["problems"], [f"delivery: `delivery.queue` in {PROJECT}:2 is merge-queue but `delivery.via` "
+            self.assertEqual(out["problems"], [f"delivery: `delivery.queue` in {L.project}:2 is merge-queue but `delivery.via` "
                                                "is merge: a merge queue takes pull requests, so it needs `via: pr`"], text)
             self.assertEqual(self.queue_warnings(out), [], "the refusal says it; no warning besides")
 
@@ -372,7 +372,7 @@ class MergeQueueTest(unittest.TestCase):
             out = self.delivery(text)
             self.assertEqual((out["rc"], out["problems"]), (0, []), text)
             self.assertEqual(self.queue_warnings(out), [
-                f"delivery: `delivery.queue` in {PROJECT} is merge-queue but `delivery.autoMerge` is off: a run's pull or "
+                f"delivery: `delivery.queue` in {L.project} is merge-queue but `delivery.autoMerge` is off: a run's pull or "
                 "merge request then waits for a person to add it to the merge queue (GitLab: the merge train); set "
                 "`delivery.autoMerge: true` to let it enter once its checks pass"], text)
         out = self.delivery("  via: pr\n  queue: merge-queue\n  autoMerge: true\n")
@@ -413,7 +413,6 @@ class CommitsWarningTest(unittest.TestCase):
 
 # The project settings `discipline init` writes, which the messages name (YAML since configs-in-yaml/05,
 # docs/proposals/configs-in-yaml.md §3.1).
-PROJECT = ".claude/review/project.yaml"
 
 
 class UntracedCommitsTest(unittest.TestCase):
@@ -554,7 +553,7 @@ class UntracedCommitsTest(unittest.TestCase):
         self.policy("Agents commit and push")
         self.commits(by="agent")
         [problem] = self.policy_problems()
-        self.assertIn(f'`commits.push` in {PROJECT} should be "agent", but it is "user" (absent means user)', problem)
+        self.assertIn(f'`commits.push` in {L.project} should be "agent", but it is "user" (absent means user)', problem)
 
     def test_nothing_to_compare_means_no_problem(self):
         r = self.repo
@@ -599,7 +598,7 @@ class UntracedCommitsTest(unittest.TestCase):
             self.assertEqual(len(warns), int(warned), (name, warns))
             if warned:
                 said = name.split(";")[0].rstrip(".")
-                self.assertIn(f'says "{said}", but {PROJECT} has no `commits` setting', warns[0])
+                self.assertIn(f'says "{said}", but {L.project} has no `commits` setting', warns[0])
                 self.assertIn("the build loop never commits", warns[0])
         self.commits(by="agent", push="agent")  # once set, the comparison is a problem again, never a warning
         self.policy("Agents commit and push")
@@ -612,7 +611,7 @@ class UntracedCommitsTest(unittest.TestCase):
                                  ({"pushDefault": "yes"}, "pushDefault", 'must be true or false, not "yes"')]:
             self.commits(**values)
             out = self.check()
-            self.assertTrue([p for p in out["problems"] if p.startswith(f"commits: `commits.{key}` in {PROJECT}:")
+            self.assertTrue([p for p in out["problems"] if p.startswith(f"commits: `commits.{key}` in {L.project}:")
                              and f" {why}" in p], out["problems"])
         self.commits(by="user", push="user", pushDefault=False)
         self.assertEqual(self.policy_problems(), [])
@@ -645,22 +644,22 @@ class UntracedCommitsTest(unittest.TestCase):
 
     def test_an_unreadable_project_file_is_a_problem_not_a_crash(self):
         r = self.repo
-        path = r.root / PROJECT
+        path = r.root / L.project
         for broken in ('{"gate": "true",}', "[]", "gate: [make"):
             path.write_text(broken)
             out = r.run("check", "--json")
             self.assertNotIn("Traceback", out.stderr)
             problems = json.loads(out.stdout)["problems"]
-            self.assertTrue(any(PROJECT in p for p in problems), problems)
+            self.assertTrue(any(L.project in p for p in problems), problems)
         # The older JSON file, as a project set up before 0.9.0 has it.
         path.unlink()
-        path = r.root / ".claude/review/project.json"
+        path = r.root / f"{L.place('project')}.json"
         for broken in ('{"gate": "true",}', "[]"):
             path.write_text(broken)
             out = r.run("check", "--json")
             self.assertNotIn("Traceback", out.stderr)
             problems = json.loads(out.stdout)["problems"]
-            self.assertTrue(any("invalid .claude/review/project.json" in p for p in problems), problems)
+            self.assertTrue(any(f"invalid {L.place('project')}.json" in p for p in problems), problems)
 
 
 class ProposalWarningsTest(unittest.TestCase):

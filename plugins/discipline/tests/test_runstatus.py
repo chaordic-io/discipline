@@ -303,7 +303,7 @@ class StatusTest(unittest.TestCase):
 
     def test_the_eta_reads_earlier_runs(self):
         earlier = [{"kind": "step", "run": "r1", "role": "builder", "label": "b", "seconds": 400.0, "inputs": {}}] * 5
-        log = self.repo.root / runmod.RUNS_LOG
+        log = runmod.runs_log(self.repo.root)
         before = log.read_text() if log.is_file() else None
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text("".join(json.dumps(r) + "\n" for r in earlier) + "torn{\n")
@@ -328,13 +328,13 @@ class StatusTest(unittest.TestCase):
         worktree's log shares with the primary's (the target's history) is counted once."""
         line = json.dumps({"kind": "step", "run": "r1", "role": "builder", "label": "b", "seconds": 10.0, "inputs": {}})
         extra = json.dumps({"kind": "step", "run": "r2", "role": "builder", "label": "b", "seconds": 30.0, "inputs": {}})
-        log = self.repo.root / runmod.RUNS_LOG
+        log = runmod.runs_log(self.repo.root)
         before = log.read_text() if log.is_file() else None
         wt = Path(self.repo.root) / ".discipline" / "runs" / "wt"
-        (wt / runmod.RUNS_LOG).parent.mkdir(parents=True, exist_ok=True)
+        runmod.runs_log(wt).parent.mkdir(parents=True, exist_ok=True)
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text(f"{line}\n{line}\n")
-        (wt / runmod.RUNS_LOG).write_text(f"{line}\n{line}\n{extra}\n")
+        runmod.runs_log(wt).write_text(f"{line}\n{line}\n{extra}\n")
         try:
             run = self.make([], worktree=str(wt))
             h = runstatus.history_for(run, self.repo.root)

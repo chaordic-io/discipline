@@ -19,7 +19,7 @@ sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discipline import frontmatter, run as run_mod, runs, worktrees  # noqa: E402
 from test_tasks import TaskRepo  # noqa: E402
-from test_team import clean_env, write_config  # noqa: E402
+from test_team import clean_env, write_config, L  # noqa: E402
 
 
 class Base(unittest.TestCase):
@@ -222,7 +222,7 @@ class TaskWorktreeTest(Base):
         made = worktrees.task_worktree(path, "invoicing/01", "r1")
         task_path = Path(made["path"])
         self.assertTrue(made["worktree"])
-        self.assertEqual(task_path, path / ".claude" / "build" / "worktrees" / "invoicing__01")
+        self.assertEqual(task_path, path / L.build / "worktrees" / "invoicing__01")
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=task_path, capture_output=True, text=True,
                               env=clean_env()).stdout.strip()
         self.assertEqual(head, tip, "it starts from the run's commit, not the target's")
@@ -387,7 +387,7 @@ class ReviewPlanClaimTest(Base):
             self.assertEqual(out.returncode, 0, out.stderr)
             return json.loads(out.stdout)
 
-        history = r.root / ".claude" / "review" / "history.jsonl"
+        history = r.root / L.review / "history.jsonl"
         history.parent.mkdir(parents=True, exist_ok=True)
         rows = [{"at": 1, "unit": u, "lens": "behaviour", "severity": "low", "file": f"src/{u}/x.py", "line": 1,
                  "title": f"open in {u}", "status": "open", "scenario": "s", "fix": "f", "run": 1}
@@ -457,7 +457,7 @@ class DeliveryTest(Base):
         where, *held = self.log.read_text().splitlines()
         self.assertIn(".discipline/worktrees/r1.merge-", where, "the gate ran in the temporary worktree")
         self.assertEqual(held, ["from the run", "from main"], "on exactly the merged tree")
-        self.assertEqual(r.git("show", "--name-only", "--format=", merge).split(), [".claude/review/runs.jsonl"],
+        self.assertEqual(r.git("show", "--name-only", "--format=", merge).split(), [f"{L.review}/runs.jsonl"],
                          "the merge carries the gate's own line in the runs log, nothing else of its own")
         self.assertEqual(self.worktree_count(), 2, "the temporary worktree is gone; the run's stays")
         self.assertEqual(self.rev("discipline/run/r1"), merge, "the run builds on from the merge")
@@ -659,7 +659,7 @@ class DeliveryTest(Base):
             self.assertEqual(worktrees.delivery_wait(r.root), 1800.0, f"{bad!r} falls back to 30 minutes")
         self.set_project(build={"deliveryWait": 0.5})
         self.assertEqual(worktrees.delivery_wait(r.root), 30.0, "a fraction of a minute is allowed")
-        shutil.rmtree(r.root / ".claude")
+        (r.root / L.project).unlink()
         self.assertEqual(worktrees.delivery_wait(r.root), 1800.0, "no settings: 30 minutes")
 
     def test_a_crashed_deliverys_lock_lapses(self):
@@ -1205,8 +1205,8 @@ class NodeWorktreeTest(Base):
         (run / "src/new.py").write_text("new = 1\n")                # a new file
         tracked = next(p for p in r.git("ls-files", "src").split() if p != "src/a.py")
         (run / tracked).unlink()                                      # a deleted one
-        (run / ".claude/review").mkdir(parents=True, exist_ok=True)
-        (run / ".claude/review/run.json").write_text('{"tree": "x"}')  # the plan, ignored
+        (run / L.review).mkdir(parents=True, exist_ok=True)
+        (run / f"{L.review}/run.json").write_text('{"tree": "x"}')  # the plan, ignored
         before = worktrees.tree_of(run)
         head = self.rev("discipline/run/r1")
         pinned = worktrees.pin_nodes(run, "r1", ["review:billing", "verify:billing"])
@@ -1217,7 +1217,7 @@ class NodeWorktreeTest(Base):
         self.assertEqual(((path / "src/a.py").read_text(), (path / "src/new.py").read_text()), ("changed = 1\n", "new = 1\n"))
         self.assertFalse((path / tracked).exists())
         self.assertTrue((path / "setup-made.txt").is_file(), "worktreeSetup runs in a node's worktree")
-        self.assertEqual((path / ".claude/review/run.json").read_text(), '{"tree": "x"}')
+        self.assertEqual((path / f"{L.review}/run.json").read_text(), '{"tree": "x"}')
         detached = subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=path, capture_output=True, env=clean_env())
         self.assertEqual(detached.returncode, 1, "detached: no branch is checked out there")
         self.assertIn("src/a.py", worktrees.uncommitted(path), "git diff there shows the run's uncommitted change")
@@ -1237,7 +1237,7 @@ class NodeWorktreeTest(Base):
     def test_a_failing_setup_leaves_that_node_without_a_worktree(self):
         r = self.repo
         run = Path(worktrees.create(r.root, "r1")["path"])
-        (run / ".claude/review").mkdir(parents=True, exist_ok=True)
+        (run / L.review).mkdir(parents=True, exist_ok=True)
         project = r.read_config("project")
         project["worktreeSetup"] = "echo broken && false"
         write_config(run, "project", project)  # the settings as the run's worktree has them

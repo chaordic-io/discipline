@@ -17,7 +17,7 @@
                           ("ready, outside the plan's proposals"); `proposals` names the scope ([]:
                           all); a name that isn't a proposal is refused
     discipline build prepare ID [--worktree | --resume] [--batch ID ...]
-                          start the task and write .claude/build/task.json, which the builder's guard
+                          start the task and write .discipline/build/task.json, which the builder's guard
                           reads; its JSON carries the same `brief` as `plan`; with --worktree, in a fresh detached worktree of the repository as it
                           is (parallel builds); with --resume, write the task file again for a task
                           already building in the repository (a repair after integrate); with
@@ -56,8 +56,8 @@
                           the not-started tasks (draft, ready, blocked) of its proposal that own one get
                           it in their `depends-on`, and the widening is listed as an assumption in
                           docs/assumptions/<proposal>.md; refused, nothing written, for the gate's own
-                          definition (docs/SPEC.md §6.3), the loop's state (.claude/review/,
-                          .claude/build/), docs/, a path outside the roots or owned already, one a task
+                          definition (docs/SPEC.md §6.3), the loop's state (.discipline/review/,
+                          .discipline/build/), docs/, a path outside the roots or owned already, one a task
                           building (or built and not yet reviewed) owns, a second widening, and an order
                           that would make a cycle; prints JSON {id, widened, owns, ordered, assumption}
     discipline build integrate ID
@@ -104,14 +104,14 @@
                           remove leftover worktrees and task files of builds that died, and prune
                           the runs' checkpoints (refs/discipline/checkpoints/) older than 14 days
     discipline build record FILE.json
-                          log the run in .claude/review/runs.jsonl (once): FILE holds {started (the first
+                          log the run in .discipline/review/runs.jsonl (once): FILE holds {started (the first
                           plan's `now`), agents, tasks, repairs, flakes, steps (one per agent step: role,
                           label, model, promptHash, inputs, result, started, seconds, tokens, cost,
                           billing; each a line of its own, `kind: step`)}; the workflow calls it at the
                           end of each run
 
 The workflow (`/discipline:build-loop`) runs these; they also work by hand. Settings come from
-.claude/review/project.yaml (or the older project.json): `gate` (a runnable command), `affectedGate`
+.discipline/project.yaml (or the older project.json): `gate` (a runnable command), `affectedGate`
 (optional: the checks affected by the changed files, which builders run through `discipline gate --affected`), `smoke` (optional: a
 command, or {"command": C, "timeout": seconds, 300 by default}, that starts the product and checks it
 from outside; `tasks built --strict` and `build commit` run it after the gate), `build` ({"concurrency":
@@ -126,7 +126,7 @@ then reviews the batch once, runs the full gate once and makes one commit with e
 A batch closes early at a task that stands alone (`alone: yes`), when nothing more is ready, at the task
 limit or the usage limit. Without an `affectedGate` a batch is one task whatever the setting.
 
-Parallel builds need the code committed: only the records (docs/, .agents/, .claude/review/) may be
+Parallel builds need the code committed: only the records (docs/, .agents/, .discipline/review/) may be
 uncommitted, and the worktree gets them as they are in the repository (the tree the task started from),
 so builders read the current spec, proposals and decisions. A worktree's changes come back as one patch
 per task against that tree, applied in order; the decision index is regenerated after each, not patched.
@@ -146,9 +146,9 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from . import assumptions, config, gate as gates, overlays, proposals, review, tasks, trace, work
+from . import assumptions, config, gate as gates, overlays, paths, proposals, review, tasks, trace, work
 
-STATE = review.ROOT / ".claude" / "build"
+STATE = paths.get("build", review.ROOT)
 WORKTREES = STATE / "worktrees"
 TASK_FILE = "task.json"
 
@@ -197,7 +197,7 @@ def uncommitted_code() -> list[str]:
 
 
 def write_task_file(where: Path, t: tasks.Task) -> None:
-    folder = where / ".claude" / "build"
+    folder = paths.get("build", where)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / TASK_FILE).write_text(json.dumps({"id": t.id, "owns": t.owns, "title": t.title, "file": t.rel()}, indent=1) + "\n")
 
@@ -214,7 +214,7 @@ def _positive(value) -> int | None:
 
 def batch_limits(setting, affected: bool) -> dict:
     """The batch the build loop may build before it reviews, gates and commits (`build.batch` in
-    .claude/review/project.yaml): {tasks: N (default 1), lines: M (None: no limit)}. Without an
+    .discipline/project.yaml): {tasks: N (default 1), lines: M (None: no limit)}. Without an
     affected gate the batch is one task whatever the setting: each task's verification then needs the
     full gate anyway, and batching would save nothing. A value that isn't a positive whole number is the
     default."""
@@ -433,10 +433,11 @@ def integrate(tid: str) -> dict:
                                  f"changes first (its worktree is kept at {keep})")
         since = started or "HEAD"
         git("add", "-A", cwd=path)
-        patch = git("diff", "--cached", "--binary", since, "--", ".", ":(exclude)docs/DECISIONS.md",
-                    ":(exclude).claude/build", cwd=path).stdout
+        scratch = [f":(exclude){p.rstrip('/')}" for p in paths.prefixes("build")]
+        patch = git("diff", "--cached", "--binary", since, "--", ".", ":(exclude)docs/DECISIONS.md", *scratch,
+                    cwd=path).stdout
         applied = [p for p in git("diff", "--cached", "--name-only", since, "--", ".", ":(exclude)docs/DECISIONS.md",
-                                  ":(exclude).claude/build", cwd=path).stdout.splitlines() if p]
+                                  *scratch, cwd=path).stdout.splitlines() if p]
         if patch.strip():
             r = subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], cwd=review.ROOT, input=patch,
                                capture_output=True, text=True)
@@ -452,7 +453,7 @@ def integrate(tid: str) -> dict:
             from . import decisions  # noqa: PLC0415
             decisions.INDEX.write_text(decisions.render(decisions.entries(), decisions.elsewhere()))
         git("worktree", "remove", "--force", str(path))
-    (review.ROOT / ".claude" / "build" / TASK_FILE).unlink(missing_ok=True)
+    (paths.get("build", review.ROOT) / TASK_FILE).unlink(missing_ok=True)
     return {"id": tid, "applied": applied}
 
 
@@ -589,7 +590,7 @@ def _blobs(tree: str, files: list[str]) -> dict[str, str]:
 
 def set_aside(files: list[str], before: str) -> None:
     """Take `files` out of the working tree and the index, as HEAD has them (removed where HEAD has none),
-    noting them first in .claude/build/aside.json so `restore_aside` brings them back from `before` (a
+    noting them first in .discipline/build/aside.json so `restore_aside` brings them back from `before` (a
     pinned snapshot), even after an interrupted commit."""
     review.pin_trees({before})
     head = review.head_tree()
@@ -624,7 +625,7 @@ def _link_blob(path: Path) -> str:
 
 def restore_aside() -> list[str]:
     """Put back the files a commit set aside (`set_aside`), as they were in the working tree, leaving the
-    index alone; nothing without .claude/build/aside.json. A file changed since it was set aside (after an
+    index alone; nothing without .discipline/build/aside.json. A file changed since it was set aside (after an
     interrupted commit, by a person) is kept as it is and named, with the command that would bring the
     set-aside version back (confirmed: records#2, docs/assumptions/gate-speed.md#a85). Returns the files put back."""
     path = STATE / ASIDE_FILE
@@ -802,12 +803,12 @@ SMOKE_FAILS = "nothing committed: the smoke command"
 
 def repair(tids: list[str]) -> dict:
     """Confine one repair builder to a batch whose full gate fails before its commit: the task file the
-    builder's guard reads (.claude/build/task.json) names every task of the batch and their joint paths,
+    builder's guard reads (.discipline/build/task.json) names every task of the batch and their joint paths,
     and the tree before the repair (`before`), so `discipline build repair --end` (`end_repair`) knows what
     it changed."""
     ts = open_batch(tids)
     owns = list(dict.fromkeys(o for t in ts for o in t.owns))
-    folder = review.ROOT / ".claude" / "build"
+    folder = paths.get("build", review.ROOT)
     folder.mkdir(parents=True, exist_ok=True)
     before = review.snapshot_tree()
     review.pin_trees({before})
@@ -819,9 +820,14 @@ def repair(tids: list[str]) -> dict:
     return {"ids": [t.id for t in ts], "owns": owns, "path": str(review.ROOT)}
 
 
-# Loop state, not a repair's or a slicing's work: the gate's runs log and cache, the review loop's state,
-# the task file.
-LOOP_STATE = (".claude/review/", ".claude/build/")
+# Loop state, not a repair's or a slicing's work: the gate's runs log and cache, the review loop's state and
+# its configs, the task file; in both layouts (`paths.prefixes`).
+LOOP_STATE = paths.prefixes("review", "project", "units", "build")
+
+
+def loop_state_shown() -> str:
+    """The loop's state as messages name it: the review records' and the build scratch's folders in use."""
+    return f"{paths.rel('review', review.ROOT)}/, {paths.rel('build', review.ROOT)}/"
 
 
 def _work_changed_since(before: str) -> list[str]:
@@ -835,7 +841,7 @@ def end_repair() -> dict:
     the tree before it to the tree now, loop state aside) to every task of the batch, so `build commit
     --reviewed` waits until they are reviewed, even in a unit no task had changed. Returns {units: the
     units the repair changed, tasks: the batch}; both empty without a repair's task file."""
-    path = review.ROOT / ".claude" / "build" / TASK_FILE
+    path = paths.get("build", review.ROOT) / TASK_FILE
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -910,7 +916,7 @@ def _in_roots(path: str) -> bool:
 
 def widen_refusals(t: tasks.Task, paths: list[str], by_id: dict[str, tasks.Task]) -> list[str]:
     """Why each of `paths` may not be added to task `t`'s `owns` ([] when all may): the gate's own definition,
-    the loop's state (the review state, .claude/review/, and the build's, .claude/build/), docs/ (open to every
+    the loop's state (the review state, .discipline/review/, and the build's, .discipline/build/), docs/ (open to every
     builder already), a path outside the repository's roots, one the task owns already, and one a task that is
     building, or built and not yet reviewed, owns. A built task whose build is committed holds no paths: its work is in
     the history, whatever later edits to its units make of its review."""
@@ -923,7 +929,7 @@ def widen_refusals(t: tasks.Task, paths: list[str], by_id: dict[str, tasks.Task]
         if gate_file:
             out.append(f"{p}: the gate's own definition ({gate_file}) judges a change from before it (docs/SPEC.md §6.3)")
         elif tasks.shared_path([p], list(LOOP_STATE)):
-            out.append(f"{p}: the loop's state ({', '.join(LOOP_STATE)}); new files get their unit through `tasks built`")
+            out.append(f"{p}: the loop's state ({loop_state_shown()}); new files get their unit through `tasks built`")
         elif tasks.shared_path([p], ["docs/"]):
             out.append(f"{p}: docs/ is open to every builder already")
         elif not _in_roots(p):

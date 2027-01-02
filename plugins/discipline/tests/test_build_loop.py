@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_prompt import command_of, follow  # noqa: E402
 from test_tasks import PROPOSAL, TaskRepo  # noqa: E402
 from test_proposals import FILLED as PROPOSAL_TEXT  # noqa: E402
-from test_team import Repo  # noqa: E402
+from test_team import Repo, L  # noqa: E402
 
 
 class LoopRepo(TaskRepo):
@@ -158,7 +158,7 @@ class BuildLoopTest(unittest.TestCase):
         self.assertEqual(run["agents"], len(out["prompts"]))  # every agent the run spawned, the record step included
         self.assertEqual(run["flakes"], [{"step": "commit:1"}])  # a step whose agent returned nothing
         prompt = out["prompts"]["record"]
-        self.assertIn("discipline build record .claude/build/run.json && rm .claude/build/run.json", prompt)
+        self.assertIn(f"discipline build record {L.build}/run.json && rm {L.build}/run.json", prompt)
         # The record gets the run and its agent steps (docs/SPEC.md §6.1, task harness-independence/02).
         self.assertEqual(json.loads(prompt.rsplit("\n", 1)[1]), {**run, "steps": out["result"]["steps"]})
         # A run that stops at once is logged too, without a start when no plan came back.
@@ -185,7 +185,7 @@ class BuildLoopTest(unittest.TestCase):
                           "result": "finished"})
         repair = by["repair:invoicing/01"]
         self.assertEqual((repair["role"], repair["result"], repair["promptHash"]), ("repairer", "unfinished", None))
-        self.assertEqual(repair["inputs"], {"task": "invoicing/01", "input": ".claude/build/prompts/repair-invoicing-01.json"})
+        self.assertEqual(repair["inputs"], {"task": "invoicing/01", "input": f"{L.build}/prompts/repair-invoicing-01.json"})
         self.assertEqual({k: by["plan:1"][k] for k in ("role", "promptHash", "inputs", "result")},
                          {"role": "command", "promptHash": None, "inputs": {}, "result": "ok"})
         self.assertEqual(by["built:invoicing/01"]["result"], "not-ok")
@@ -201,10 +201,10 @@ class BuildLoopTest(unittest.TestCase):
         # What the workflow sends, the real record command takes: each step a line of its own (round trip).
         repo = LoopRepo(plan([])["settings"])
         try:
-            repo.write(".claude/build/run.json", out["prompts"]["record"].rsplit("\n", 1)[1])
-            logged = json.loads(repo.ok("build", "record", ".claude/build/run.json"))
+            repo.write(f"{L.build}/run.json", out["prompts"]["record"].rsplit("\n", 1)[1])
+            logged = json.loads(repo.ok("build", "record", f"{L.build}/run.json"))
             self.assertEqual((logged["logged"], logged["stepsLogged"]), (True, len(steps)))
-            lines = [json.loads(x) for x in (repo.root / ".claude/review/runs.jsonl").read_text().splitlines()]
+            lines = [json.loads(x) for x in (repo.root / f"{L.review}/runs.jsonl").read_text().splitlines()]
             self.assertEqual([x["label"] for x in lines if x.get("kind") == "step"], [s["label"] for s in steps])
             self.assertEqual({x["run"] for x in lines}, {logged["run"]})
         finally:
@@ -263,7 +263,7 @@ class BuildLoopTest(unittest.TestCase):
         self.assertEqual(out["result"]["built"], ["invoicing/01"])
         # What failed reaches the repairer's prompt through the file the resume step writes (harness-independence/01).
         self.assertEqual(command_of(out["prompts"]["repair:invoicing/01"]),
-                         ["repairer", "invoicing/01", "--input", ".claude/build/prompts/repair-invoicing-01.json"])
+                         ["repairer", "invoicing/01", "--input", f"{L.build}/prompts/repair-invoicing-01.json"])
         self.assertEqual(json.loads(out["prompts"]["resume:invoicing/01"].rsplit("\n", 1)[1]), {"fixing": "code changed without a test"})
         self.assertIn("code changed without a test", rendered(out, "repair:invoicing/01"))
         self.assertEqual(out["types"]["repair:invoicing/01"], "discipline:builder")
@@ -326,7 +326,7 @@ class BuildLoopTest(unittest.TestCase):
         self.assertEqual(json.loads(p["resume-widened:invoicing/01"].rsplit("\n", 1)[1]),
                          {"fixing": "- tests/test_init.py pins the old template", "widened": self.NEEDS})
         self.assertEqual(command_of(p["rebuild:invoicing/01"]),
-                         ["repairer", "invoicing/01", "--input", ".claude/build/prompts/rebuild-invoicing-01.json"])
+                         ["repairer", "invoicing/01", "--input", f"{L.build}/prompts/rebuild-invoicing-01.json"])
         self.assertEqual(out["types"]["rebuild:invoicing/01"], "discipline:builder")
         self.assertIn("The loop widened the task's paths for what could not be done inside them: tests/test_init.py (pins the "
                       "old template); README.md (links the renamed file).", rendered(out, "rebuild:invoicing/01"))
@@ -508,14 +508,14 @@ class BuildLoopTest(unittest.TestCase):
         two = [task("invoicing/01"), task("invoicing/02", ("pages",))]
         responses = {"plan:1": plan(two), "plan:2": plan([]), "commit:1": OK}
         for t in ("invoicing/01", "invoicing/02"):
-            responses.update({f"prepare:{t}": {"ok": True, "path": f"/repo/.claude/build/worktrees/{t}"}, f"build:{t}": BUILT,
+            responses.update({f"prepare:{t}": {"ok": True, "path": f"/repo/{L.build}/worktrees/{t}"}, f"build:{t}": BUILT,
                               f"integrate:{t}": OK, f"built:{t}": OK})
         out = self.run_loop(responses, {"concurrency": 2})
         self.assertIn("--max 2", out["prompts"]["plan:1"])
         self.assertIn("prepare invoicing/02 --worktree", out["prompts"]["prepare:invoicing/02"])
         self.assertEqual(command_of(out["prompts"]["build:invoicing/02"]),
-                         ["builder", "invoicing/02", "--where", "/repo/.claude/build/worktrees/invoicing/02"])
-        self.assertIn("Work in /repo/.claude/build/worktrees/invoicing/02 (a", rendered(out, "build:invoicing/02"))
+                         ["builder", "invoicing/02", "--where", f"/repo/{L.build}/worktrees/invoicing/02"])
+        self.assertIn(f"Work in /repo/{L.build}/worktrees/invoicing/02 (a", rendered(out, "build:invoicing/02"))
         self.assertIn("cd there first", rendered(out, "build:invoicing/02"))
         self.assertEqual(out["calls"][0]["args"], {"units": ["billing", "pages"]})
         self.assertIn("build commit invoicing/01 invoicing/02", out["prompts"]["commit:1"])
@@ -525,7 +525,7 @@ class BuildLoopTest(unittest.TestCase):
         needs it (a repository path with a space, or a quote)."""
         two = [task("invoicing/01"), task("invoicing/02", ("pages",))]
         responses = {"plan:1": plan(two), "plan:2": plan([]), "commit:1": OK}
-        where = {"invoicing/01": "/home/a b/repo/.claude/build/worktrees/invoicing/01", "invoicing/02": "/home/o'neil/w"}
+        where = {"invoicing/01": f"/home/a b/repo/{L.build}/worktrees/invoicing/01", "invoicing/02": "/home/o'neil/w"}
         for t in where:
             responses.update({f"prepare:{t}": {"ok": True, "path": where[t]}, f"build:{t}": BUILT, f"integrate:{t}": OK, f"built:{t}": OK})
         out = self.run_loop(responses, {"concurrency": 2})
@@ -677,7 +677,7 @@ class BuildLoopTest(unittest.TestCase):
         self.assertIn("`discipline build repair invoicing/01 invoicing/02`", p["confine:3"])
         # The gate's output reaches the repairer's prompt through the file the confine step writes (harness-independence/01).
         self.assertEqual(command_of(p["batch-repair:3"]),
-                         ["batch-repairer", "invoicing/01", "invoicing/02", "--input", ".claude/build/prompts/batch-repair-3.json"])
+                         ["batch-repairer", "invoicing/01", "invoicing/02", "--input", f"{L.build}/prompts/batch-repair-3.json"])
         self.assertEqual(json.loads(p["confine:3"].rsplit("\n", 1)[1]), {"output": self.GATE_FAILED["output"]})
         repair = rendered(out, "batch-repair:3", self.BATCHED)
         self.assertEqual(out["types"]["batch-repair:3"], "discipline:builder")
@@ -1278,7 +1278,7 @@ class OverlappingSliceTest(unittest.TestCase):
         self.assertIn("held back as drafts: invoicing/01, invoicing/02", r.stderr)
         self.assertEqual((self.status_of(a), self.status_of(b)), ("draft", "draft"))
         self.assertEqual(self.repo.git("rev-parse", "HEAD"), before)  # nothing committed
-        self.assertFalse((self.repo.root / ".claude/build/task.json").exists())  # the guard is released
+        self.assertFalse((self.repo.root / f"{L.build}/task.json").exists())  # the guard is released
 
     def test_ordered_they_are_accepted_and_committed(self):
         self.ok("build", "prepare", "--slice", "invoicing")

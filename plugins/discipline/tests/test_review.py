@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discipline import ai_evals, handover, review, spec_rules  # noqa: E402
 from discipline import lenses as lens_profile  # noqa: E402
-from test_team import clean_env  # noqa: E402
+from test_team import clean_env, L  # noqa: E402
 from test_prompt import command_of, input_of, plan_run, reviewed  # noqa: E402
 from test_tasks import TaskRepo  # noqa: E402
 
@@ -930,26 +930,26 @@ class ContextTest(GitRepoCase):
         import json
         old = {"units": [{"id": "u", "include": ["a/**"]}]}
         base = self.commit({"a/x.txt": b"1", "lib/new.py": b"code", "b/other.txt": b"o",
-                            ".claude/review/units.json": json.dumps(old).encode()})
+                            f"{L.place('units')}.json": json.dumps(old).encode()})
         widened = {"id": "u", "include": ["a/**", "lib/**"], "lenses": ["tests"]}
         now = review.snapshot_tree()
         self.assertEqual(review.changed_files(base, now, widened), [])  # what the plan used to give
         self.assertEqual(review.newly_covered(widened, base), ["lib/new.py"])
         fixed = review.tree_without(base, ["lib/new.py"])
         self.assertEqual(review.changed_files(fixed, now, widened), ["lib/new.py"])
-        self.assertEqual(sorted(review.tree_entries(fixed)), [".claude/review/units.json", "a/x.txt", "b/other.txt"])
+        self.assertEqual(sorted(review.tree_entries(fixed)), [f"{L.place('units')}.json", "a/x.txt", "b/other.txt"])
         # A unit as it was, or a base with no units.json, takes in nothing.
         self.assertEqual(review.newly_covered({"id": "u", "include": ["a/**"]}, base), [])
-        bare = self.commit({".claude/review/units.json": b"not json"})
+        bare = self.commit({f"{L.place('units')}.json": b"not json"})
         self.assertEqual(review.newly_covered(widened, bare), [])
         # A lens's context counts as covered too: a contract the unit now names is read in full.
-        ctx = self.commit({".claude/review/units.json": json.dumps(old).encode(), "api/openapi.yaml": b"v1"})
+        ctx = self.commit({f"{L.place('units')}.json": json.dumps(old).encode(), "api/openapi.yaml": b"v1"})
         self.assertEqual(review.newly_covered({**widened, "context": {"contracts": ["api/**"]}}, ctx),
                          ["api/openapi.yaml", "lib/new.py"])
         # Which taken-in files changed since the base: an edited one, not an untouched one (delta1#1).
         self.assertEqual(review.differing(base, now, ["lib/new.py"]), [])
         edited = self.commit({"a/x.txt": b"1", "lib/new.py": b"code v2", "lib/more.py": b"m", "b/other.txt": b"o",
-                              ".claude/review/units.json": json.dumps(old).encode()})
+                              f"{L.place('units')}.json": json.dumps(old).encode()})
         self.assertEqual(review.differing(base, edited, ["lib/new.py", "lib/more.py", "b/other.txt", "lib/new.py"]),
                          ["lib/more.py", "lib/new.py"])
 
@@ -959,7 +959,7 @@ class ContextTest(GitRepoCase):
 
         def base_with(units) -> str:
             return self.commit({"a/x.txt": b"1", "lib/new.py": b"code", "b/other.txt": b"o",
-                                ".claude/review/units.json": json.dumps({"units": units}).encode()})
+                                f"{L.place('units')}.json": json.dumps({"units": units}).encode()})
         widened = {"id": "u", "include": ["a/**", "lib/**"], "lenses": ["tests"]}
         # An old `exclude` that hid a file the unit now covers: the file was taken in.
         hid = base_with([{"id": "u", "include": ["a/**", "lib/**"], "exclude": ["lib/new.py"]}])
@@ -1311,7 +1311,7 @@ class WorkflowBookkeepingTest(unittest.TestCase):
         self.assertEqual([o["title"] for o in written["outcomes"]], [o["title"] for o in result["outcomes"]])
         # The run and its agent steps (docs/SPEC.md §6.1, task harness-independence/02).
         self.assertEqual(written["run"], {**result["run"], "steps": result["steps"]})
-        self.assertIn("discipline review record .claude/review/outcomes.tmp.json", prompts["record"])
+        self.assertIn(f"discipline review record {L.review}/outcomes.tmp.json", prompts["record"])
         # Every agent the run spawned is counted, the record step included; Q2 got no verdict from two verifiers.
         self.assertEqual(result["run"], {"agents": len(prompts), "repairs": 0,
                                          "flakes": [{"lens": "behaviour", "unit": "core", "file": "src/a.py", "title": "Q2"}]})
@@ -1329,7 +1329,7 @@ class WorkflowBookkeepingTest(unittest.TestCase):
                     {"index": 2, "real": True, "reason": "open"}, {"index": 3, "real": False, "reason": "guarded"}]
         _, prompts, result = self.run_loop(fix=fix, plan=plan, findings=[self.DEFECT, self.QUESTION, {**self.QUESTION, "title": "Q2"}, security],
                                            verdicts=verdicts, extra={"verify2:core": {"verdicts": [{"index": 0, "real": False, "reason": "no"}]}})
-        file = ".claude/build/prompts/{}.json".format
+        file = f"{L.build}/prompts/{{}}.json".format
         # The reviewer names its run (docs/SPEC.md §6.6: a nested run's plan never gives this run's prompts; review-loop#1).
         self.assertEqual(command_of(prompts["review:core"]), ["reviewer", "core", "--run", "1765211000123"])
         expected = {"verify:core": ["skeptic", "--input", file("verify-core")], "verify2:core": ["second-verifier", "--input", file("verify2-core")],
@@ -1365,9 +1365,9 @@ class WorkflowBookkeepingTest(unittest.TestCase):
                     fix=fix, plan=plan, findings=[security], verdicts=[{"index": 0, "real": False, "reason": "guarded"}],
                     extra={"verify2:core": second, "verify2-again:core": second})
                 self.assertIn("verify2-again:core", prompts)
-                self.assertEqual(command_of(prompts["verify2-again:core"]), ["second-verifier", "--input", ".claude/build/prompts/verify2-again-core.json"])
+                self.assertEqual(command_of(prompts["verify2-again:core"]), ["second-verifier", "--input", f"{L.build}/prompts/verify2-again-core.json"])
                 self.assertNotEqual(outcomes["S1"]["status"], "rejected", outcomes["S1"])
-                written = json.loads(input_of(prompts, "fix", ".claude/build/prompts/fix.json"))
+                written = json.loads(input_of(prompts, "fix", f"{L.build}/prompts/fix.json"))
                 self.assertEqual([f["title"] for f in written["findings"]], ["S1"])
                 self.assertEqual(result["run"]["flakes"], [{"lens": "security", "unit": "core", "file": "src/a.py", "title": "S1"}])
         # A second verifier that answers the retry decides: refuted by both, the finding is rejected.
@@ -1414,11 +1414,11 @@ class WorkflowBookkeepingTest(unittest.TestCase):
                           "inputs": {"unit": "core", "lenses": ["behaviour"]}, "result": "ok"})
         self.assertEqual({k: by["verify:core"][k] for k in ("role", "model", "promptHash", "inputs")},
                          {"role": "skeptic", "model": "default", "promptHash": None,
-                          "inputs": {"scope": "core", "findings": ["core#1", "core#2", "core#3"], "input": ".claude/build/prompts/verify-core.json"}})
+                          "inputs": {"scope": "core", "findings": ["core#1", "core#2", "core#3"], "input": f"{L.build}/prompts/verify-core.json"}})
         self.assertEqual((by["verify-again:core"]["inputs"]["findings"], by["verify-again:core"]["result"]), (["core#3"], "no-verdicts"))
         self.assertEqual({k: by["fix"][k] for k in ("role", "promptHash", "inputs", "result")},
                          {"role": "fixer", "promptHash": digest, "result": "gate-failing",
-                          "inputs": {"findings": ["core#1"], "assume": ["core#2"], "input": ".claude/build/prompts/fix.json"}})
+                          "inputs": {"findings": ["core#1"], "assume": ["core#2"], "input": f"{L.build}/prompts/fix.json"}})
         self.assertEqual((by["delta:1"]["role"], by["delta:1"]["model"], by["delta:1"]["inputs"]["units"]), ("delta-reviewer", "opus", ["core"]))
         self.assertEqual((by["input:verify:core"]["role"], by["plan"]["role"], by["plan"]["result"]), ("command", "command", "ok"))
         for s in steps:
@@ -1429,12 +1429,12 @@ class WorkflowBookkeepingTest(unittest.TestCase):
         # id and tree; recording again writes nothing twice (round trip).
         repo = TaskRepo()
         try:
-            repo.write(".claude/review/run.json", json.dumps({"started": plan["run"], "tree": "t" * 40, "selected": plan["selected"]}))
+            repo.write(f"{L.review}/run.json", json.dumps({"started": plan["run"], "tree": "t" * 40, "selected": plan["selected"]}))
             repo.write("o.json", prompts["record"].split("is interpolated):\n", 1)[1].split("\n2. Run", 1)[0])
             for _ in range(2):
                 r = repo.run("review", "record", "o.json")
                 self.assertEqual(r.returncode, 0, r.stderr)
-            lines = [json.loads(x) for x in (repo.root / ".claude/review/runs.jsonl").read_text().splitlines()]
+            lines = [json.loads(x) for x in (repo.root / f"{L.review}/runs.jsonl").read_text().splitlines()]
             logged = [x for x in lines if x.get("kind") == "step"]
             self.assertEqual([x["label"] for x in logged], [s["label"] for s in steps])
             self.assertEqual({(x["run"], x["inputs"]["tree"]) for x in logged}, {(lines[0]["run"], "t" * 40)})
@@ -1607,7 +1607,7 @@ class CoverCase(unittest.TestCase):
     """A real temporary git repository with the units of COVER_YAML (or COVER_JSON) and COVER_FILES
     committed (`self.base`, the commit), the units read from its file as the command reads them."""
 
-    UNITS_TEXT, UNITS_REL, FILES = COVER_YAML, ".claude/review/units.yaml", COVER_FILES
+    UNITS_TEXT, UNITS_REL, FILES = COVER_YAML, L.units, COVER_FILES
 
     def setUp(self):
         import tempfile
@@ -1796,7 +1796,7 @@ class CoverCommandTest(CoverCase):
         out = self.cli("src/shared/four.py", "--unit", "web")
         self.assertEqual(out.returncode, 2)
         self.assertIn("src/shared/four.py: refused: it is already in unit 'web'", out.stderr)
-        self.assertIn("nothing written to .claude/review/units.yaml", out.stderr)
+        self.assertIn(f"nothing written to {self.UNITS_REL}", out.stderr)
         out = self.cli("--unit", "nope")
         self.assertEqual(out.returncode, 2)
         self.assertIn("refused: unknown unit 'nope'", out.stderr)
@@ -1833,7 +1833,7 @@ class CoverCommandTest(CoverCase):
 class CoverJsonTest(CoverCase):
     """The same on the older units.json, edited in place."""
 
-    UNITS_TEXT, UNITS_REL = COVER_JSON, ".claude/review/units.json"
+    UNITS_TEXT, UNITS_REL = COVER_JSON, f"{L.place('units')}.json"
 
     def test_exactly_the_paths_are_appended_and_every_other_byte_kept(self):
         self.write("src/shared/four.py", "")
@@ -1856,7 +1856,7 @@ class CoverConfigsInYamlShapeTest(CoverCase):
     unit with most modules in the folder takes each, and the new folder goes in as `<folder>/**`; the
     change passes `tasks.units_change_refusal` for a task that doesn't own the units."""
 
-    UNITS_REL = ".claude/review/units.yaml"
+    UNITS_REL = L.units
     UNITS_TEXT = """\
 lenses: [tests]
 globalExclude: []

@@ -15,7 +15,7 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_team import Repo  # noqa: E402
+from test_team import Repo, L  # noqa: E402
 from test_signals import gate, row, run, stamped  # noqa: E402
 from test_team import clean_env  # noqa: E402
 from discipline import report, runs as dag_runs, signals  # noqa: E402
@@ -635,7 +635,7 @@ class CommandTest(unittest.TestCase):
     def test_out_and_since(self):
         r = self.repo
         now = 1_800_000_000_000
-        r.write(".claude/review/history.jsonl", "".join(json.dumps(x) + "\n" for x in
+        r.write(f"{L.review}/history.jsonl", "".join(json.dumps(x) + "\n" for x in
                                                         [row("a", at=now, kind="missing-test"), row("b", at=now + 1, kind="missing-test")]))
         out = r.run("report", "--out", "sub/dir/r.html")
         self.assertEqual(out.returncode, 0, out.stderr)

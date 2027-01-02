@@ -10,7 +10,9 @@
     profile       .agents/profile       .agents/profile          (a config; unchanged)
 
 `get(name, root)` is the place in use: the new one if it exists, else the old one if it exists, else the
-new one (where a new file goes). A config "exists" when its `.yaml` or its `.json` file does; which of the
+new one (where a new file goes); the build scratch, which is git-ignored and made on use, in neither place
+goes where the review records are (`follows`), so a fresh worktree of a pre-0.9 repository keeps its
+scratch beside the layout its hooks read. A config "exists" when its `.yaml` or its `.json` file does; which of the
 two is read is `config.path`'s rule, inside the folder chosen here. Through 0.9.x every reader falls back to
 the old place; a location present in both places is a `discipline check` problem (`both_places`), as two
 files for one config are. This module reads the file system only: nothing is created, moved or parsed.
@@ -25,11 +27,13 @@ FILE, DIR, CONFIG = "file", "dir", "config"
 
 @dataclass(frozen=True)
 class Location:
-    """One location: its new and old repository-relative paths (a config's without its extension) and
-    its kind (FILE, DIR or CONFIG)."""
+    """One location: its new and old repository-relative paths (a config's without its extension), its
+    kind (FILE, DIR or CONFIG) and, for one made on use, the location whose layout it takes when it is in
+    neither place (`follows`)."""
     new: str
     old: str
     kind: str
+    follows: str = ""
 
 
 LOCATIONS: dict[str, Location] = {
@@ -37,7 +41,7 @@ LOCATIONS: dict[str, Location] = {
     "project": Location(".discipline/project", ".claude/review/project", CONFIG),
     "units": Location(".discipline/units", ".claude/review/units", CONFIG),
     "review": Location(".discipline/review", ".claude/review", DIR),
-    "build": Location(".discipline/build", ".claude/build", DIR),
+    "build": Location(".discipline/build", ".claude/build", DIR, follows="review"),
     "profile": Location(".agents/profile", ".agents/profile", CONFIG),
 }
 
@@ -66,12 +70,37 @@ def rel(name: str, root: Path | str) -> str:
         return loc.new
     if loc.old != loc.new and exists_at(loc.old, loc.kind, root):
         return loc.old
+    if loc.follows and rel(loc.follows, root) == LOCATIONS[loc.follows].old != LOCATIONS[loc.follows].new:
+        return loc.old
     return loc.new
 
 
 def get(name: str, root: Path | str) -> Path:
     """`rel(name, root)` under `root`."""
     return Path(root) / rel(name, root)
+
+
+def under(name: str, root: Path | str, *parts: str) -> str:
+    """The repository-relative path of `parts` inside folder location `name` in use at `root` (a record's
+    path as git names it: `under("review", root, "runs.jsonl")`)."""
+    return "/".join((rel(name, root), *parts))
+
+
+def prefixes(*names: str) -> tuple[str, ...]:
+    """Locations `names` in both their places, new first, as the repository-relative prefixes the lists of
+    records are matched with (`str.startswith`): a folder with its `/`, a config's two files, a file
+    itself. Both places, so a list means the same in either layout and in one half migrated."""
+    out: list[str] = []
+    for name in names:
+        loc = LOCATIONS[name]
+        for place in dict.fromkeys((loc.new, loc.old)):
+            if loc.kind == DIR:
+                out.append(place + "/")
+            elif loc.kind == CONFIG:
+                out += [place + ext for ext in CONFIG_EXTENSIONS]
+            else:
+                out.append(place)
+    return tuple(out)
 
 
 def _nested(name: str) -> tuple[str, ...]:
@@ -116,3 +145,16 @@ def both_places(root: Path | str) -> list[str]:
             out.append(f"{name}: both `{shown(name, loc.new)}` and `{shown(name, loc.old)}` are here (the new one is "
                        "read, the old one ignored); move the rest with `discipline migrate`")
     return out
+
+
+# The locations `discipline migrate` moves; the build scratch is recreated by the next run, so it is left out.
+MOVED = ("instructions", "project", "units", "review")
+PRE09_WARNING = "this repository uses the pre-0.9 layout: run `discipline migrate`"
+
+
+def pre09(root: Path | str) -> list[str]:
+    """The locations (`MOVED`) read from their old place at `root`: a repository on the pre-0.9 layout, or
+    half moved. `discipline check` warns once when there is any (`PRE09_WARNING`); through 0.9.x they are
+    read there (docs/proposals/agents-md-and-discipline-home.md §3.5)."""
+    return [name for name in MOVED
+            if LOCATIONS[name].old != LOCATIONS[name].new and rel(name, root) == LOCATIONS[name].old]

@@ -2,7 +2,7 @@
 """Choose the review lenses from the project profile (.agents/profile.yaml, or the older profile.json).
 
     discipline lenses show    # each lens, on or off, and why
-    discipline lenses apply   # write the selection into .claude/review/units.yaml (or units.json)
+    discipline lenses apply   # write the selection into .discipline/units.yaml (or units.json)
     discipline lenses check   # exit 1 if the units and the profile disagree
     discipline lenses new NAME --why REASON [--checklist PATH] [--second-opinion]
                               # add a project's own lens: its checklist, profile entry and context section
@@ -646,7 +646,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--second-opinion", action="store_true",
                    help="new: refuted critical/high findings of this lens get a second verifier")
     p.add_argument("--profile", type=Path, help="the profile (default: .agents/profile.yaml, or the older .json)")
-    p.add_argument("--units", type=Path, help="the units (default: .claude/review/units.yaml, or the older .json)")
+    p.add_argument("--units", type=Path, help="the units (default: the units config in use, .discipline/units.yaml or its pre-0.9 place, or the older .json)")
     a = p.parse_args(argv)
     a.profile = a.profile or config.path("profile", ROOT)
     a.units = a.units or config.path("units", ROOT)

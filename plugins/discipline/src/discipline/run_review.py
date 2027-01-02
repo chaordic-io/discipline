@@ -28,14 +28,14 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import runners, runs, worktrees
+from . import config, paths, runners, runs, worktrees
 from .graph import WHOLE_TREE
-from .run import (NO_PROMPT, PROMPT_HASH, PROMPTS, RECORDED, REVIEW_STAGE, UNSAFE, Context, Executor, Step, Stopped, agent_steps,
+from .run import (NO_PROMPT, PROMPT_HASH, RECORDED, REVIEW_STAGE, UNSAFE, Context, Executor, Step, Stopped, agent_steps, prompts,
                   execute_pipeline, resume_pipeline, stages_of, start_pipeline)
 from .run import Refused  # noqa: F401  (re-exported: callers of start and resume catch it from here)
 
 PIPELINE = "review"
-OUTCOMES = ".claude/review/outcomes.tmp.json"
+OUTCOMES = "outcomes.tmp.json"   # in the review records (`paths`): what the record step reads
 STAGE = REVIEW_STAGE          # the `stage` input of the review's agent nodes: the build's record leaves them to `review record`
 SECOND_OPINION = ("security", "supply-chain")
 _ID = re.compile(r"^\s*\[?([\w.-]+#\d+)", re.ASCII)
@@ -293,7 +293,7 @@ class Review:
     def input_file(self, label: str) -> str:
         """Where the input of the step `label` goes (review-loop.js `inputFile`): no two steps of a review share
         one, even where their labels do or differ only in characters a file name can't hold."""
-        base = f"{PROMPTS}/{UNSAFE.sub('-', label)}"
+        base = f"{prompts(self.ctx.worktree)}/{UNSAFE.sub('-', label)}"
         file, n = f"{base}.json", 2
         while file in self.inputs:
             file, n = f"{base}-{n}.json", n + 1
@@ -333,7 +333,8 @@ class Review:
         lenses = plan.get("lenses")
         lenses = list(lenses) if isinstance(lenses, list) else list((lenses or {}).keys()) if isinstance(lenses, dict) else []
         if not lenses:
-            return {"aborted": True, "reason": "no lenses in .claude/review/units.yaml (run discipline lenses apply)", "logs": self.logs}
+            return {"aborted": True, "reason": f"no lenses in {config.rel('units', self.ctx.worktree)} (run discipline lenses apply)",
+                    "logs": self.logs}
         quota = plan.get("quota") or {}
         if self.guarded:
             self.log(f"usage: {self.usage(quota) if quota.get('known') else 'unknown'} (stop at {self.limits_text})")
@@ -352,7 +353,7 @@ class Review:
         if open_rows:
             self.log(f"{len(open_rows)} open findings carried over from earlier runs ({len(reverify)} to verify first)")
         if uncovered:
-            self.log(f"files not covered by any unit (add them to .claude/review/units.yaml): {', '.join(uncovered)}")
+            self.log(f"files not covered by any unit (add them to {config.rel('units', self.ctx.worktree)}): {', '.join(uncovered)}")
         if not selected and not open_rows:
             self.log("every (unit, lens) pair is current — nothing to review")
             return {"clean": True, "remainingUnits": 0, "uncovered": uncovered, "logs": self.logs}
@@ -596,15 +597,17 @@ class Review:
         run_info = {"agents": len(self.agent_ids), "repairs": repairs,
                     "flakes": [{"lens": f.get("lens"), "unit": f.get("unit"), "file": f.get("file"), "title": f.get("title")} for f in flaky]}
         steps = self.ctx.steps(self.agent_ids)
-        rec = yield self.cmd("record", ["review", "record", OUTCOMES], ["review", "mark", *(["--no-advance"] if no_advance else []), *mark_pairs],
-                             ["review", "status"], files={OUTCOMES: {"outcomes": self.outcomes, "run": {**run_info, "steps": steps}}},
-                             cleanup=[OUTCOMES])
+        outcomes = paths.under("review", self.ctx.worktree, OUTCOMES)
+        rec = yield self.cmd("record", ["review", "record", outcomes], ["review", "mark", *(["--no-advance"] if no_advance else []), *mark_pairs],
+                             ["review", "status"], files={outcomes: {"outcomes": self.outcomes, "run": {**run_info, "steps": steps}}},
+                             cleanup=[outcomes])
         out = str((rec or {}).get("output") or "") if isinstance(rec, dict) else ""
         m = RECORDED.search(out)
         recorded = int(m.group(1)) if m else None
         record_ok = bool(isinstance(rec, dict) and rec.get("ok") and recorded == len(self.outcomes))
         if recorded is not None and recorded != len(self.outcomes):
-            self.log(f"record step wrote {recorded} rows, expected {len(self.outcomes)} — check .claude/review/history.jsonl")
+            self.log(f"record step wrote {recorded} rows, expected {len(self.outcomes)} — check "
+                     f"{paths.under('review', self.ctx.worktree, 'history.jsonl')}")
         if self.claimed:
             # Final: the review is recorded and marked, so a budget spent by the record step can't turn it into
             # one that recorded nothing.

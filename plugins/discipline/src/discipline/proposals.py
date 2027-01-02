@@ -58,7 +58,7 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import frontmatter, review, trace
+from . import frontmatter, paths, review, trace
 
 DIR = review.ROOT / "docs" / "proposals"
 TASKS = review.ROOT / "docs" / "tasks"
@@ -559,7 +559,7 @@ def return_(name: str, reasons: list[str], questions: list[str], check: str = "s
 # ---- what the build loop may slice --------------------------------------------------------------------
 
 # The records: a commit that changed only these did no work on the proposal (§3.2).
-RECORDS = ("docs/", ".agents/", ".claude/")
+RECORDS = ("docs/", ".agents/", ".claude/", *paths.prefixes("review", "project", "units", "build"))
 named = trace.named  # a `Proposal:` trailer value's proposal, read the same way `discipline trace` reads it
 NO_ACCEPTED_BY = "no accepted-by"
 UNCOMMITTED = "acceptance not committed"

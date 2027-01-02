@@ -28,7 +28,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import config, frontmatter, review
+from . import config, frontmatter, paths, review
 
 DIR = review.ROOT / ".agents" / "work"
 
@@ -153,7 +153,7 @@ def in_progress(text: str) -> str:
 
 
 # Changes to these don't make a work file stale: they are the handover itself and the review state.
-NOT_WORK = (".agents/work/", ".claude/review/")
+NOT_WORK = (".agents/work/", *paths.prefixes("review"))
 
 
 def changed_since(path: Path) -> list[str]:

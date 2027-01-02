@@ -58,7 +58,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
-from . import config
+from . import config, paths
 
 STATE = "discipline"                       # <git common dir>/discipline/
 CLAIMS = "claims"
@@ -616,7 +616,7 @@ def _on_proposal(primary: Path, run: str, tip: str) -> bool:
 NODES = ".nodes"                               # .discipline/worktrees/.nodes/<run>/<node>: read-only nodes' worktrees
 CHECKPOINTS = "refs/discipline/checkpoints/"   # a writing node's tree when it ended other than ok
 CHECKPOINT_DAYS = 14                           # checkpoints older than this are pruned
-REVIEW_STATE = (".claude/review/run.json",)    # the review plan (ignored), which a reader's commands read
+REVIEW_STATE = ("run.json",)    # in the review records (`paths`): the review plan (ignored), which a reader's commands read
 _REF_UNSAFE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
@@ -692,7 +692,7 @@ def pin_nodes(run_path: Path | str, run: str, nodes: list[str]) -> dict:
             continue
         try:
             reset_files(path, tree)
-            for rel in REVIEW_STATE:
+            for rel in (paths.under("review", run_path, name) for name in REVIEW_STATE):
                 if (run_path / rel).is_file():
                     (path / rel).parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(run_path / rel, path / rel)
@@ -785,14 +785,14 @@ def checkpoint_tree(cwd: Path | str, run: str, node: str) -> str:
 def restore_checkpoint(cwd: Path | str, run: str, node: str, into: Path | str) -> str:
     """The files of the worktree `into` set to a node's checkpoint (its files written, the files it didn't have
     removed, ignored ones aside; the index left alone), so a repair or a resume starts from the work the node
-    left. Only inside `.discipline/worktrees/` or `.claude/build/worktrees/` (a run's, a node's or a task's
+    left. Only inside `.discipline/worktrees/` or the build scratch's `worktrees/` (a run's, a node's or a task's
     worktree), never a person's checkout. Returns the tree, "" when nothing was restored."""
     tree = checkpoint_tree(cwd, run, node)
     into = Path(into)
     if not tree or not into.is_dir():
         return ""
     primary = primary_worktree(into)
-    allowed = [(primary / WORKTREES).resolve(), (primary / ".claude" / "build" / "worktrees").resolve()]
+    allowed = [(primary / WORKTREES).resolve(), *((primary / p / "worktrees").resolve() for p in paths.prefixes("build"))]
     where = into.resolve()
     if not any(where != a and where.is_relative_to(a) for a in allowed):
         return ""
@@ -978,7 +978,7 @@ def _merge(primary: Path, run: str, tip: str, target: str, old: str) -> dict:
                     "reason": f"the gate fails on {target} merged into the run's work; delivery stops for this run, "
                               f"and the target is untouched:\n{tail}"}
         # The gate's own line in the runs log goes in with the merge, as `build commit` takes it with a batch.
-        runs_log = ".claude/review/runs.jsonl"
+        runs_log = paths.under("review", tmp, "runs.jsonl")
         if _git(tmp, "status", "--porcelain", "--", runs_log, check=False).stdout.strip():
             _git(tmp, "add", "--", runs_log)
         verified = verified_value(gate=True, cached=bool(gate.get("reused")))
@@ -1498,7 +1498,7 @@ def _squash(primary: Path, run: str, state: dict, proposal: str, target: str, ol
             return {**stop, "state": "stopped", "tail": tail,
                     "reason": f"the gate fails on {state['branch']} squashed onto {target}; the proposal branch keeps "
                               f"the work, and the target is untouched:\n{tail}"}
-        runs_log = ".claude/review/runs.jsonl"
+        runs_log = paths.under("review", tmp, "runs.jsonl")
         if _git(tmp, "status", "--porcelain", "--", runs_log, check=False).stdout.strip():
             _git(tmp, "add", "--", runs_log)
         verified = verified_value(gate=True, cached=bool(gate.get("reused")))

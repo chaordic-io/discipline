@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_checks_from_base import EDITS, OVERLAY  # noqa: E402
 from test_review_context import ContextRepo  # noqa: E402
 from test_tasks import TaskRepo  # noqa: E402
-from test_team import clean_env  # noqa: E402
+from test_team import clean_env, L  # noqa: E402
 from discipline import runners, runs, run_review, worktrees  # noqa: E402
 from discipline.prompt import prompt_hash  # noqa: E402
 
@@ -114,7 +114,7 @@ class RunReviewTest(unittest.TestCase):
 
     def state(self, name: str) -> list[dict]:
         """A review record in the run's worktree (history, ledger, trees, runs)."""
-        return jsonl(self.wt / ".claude/review" / f"{name}.jsonl")
+        return jsonl(self.wt / L.review / f"{name}.jsonl")
 
     def started(self) -> dict[str, int]:
         counts: dict[str, int] = {}
@@ -165,7 +165,7 @@ class RunReviewTest(unittest.TestCase):
         self.assertEqual((counts.get("claim-units"), counts.get("release-units")), (1, 1))
         self.assertEqual(worktrees.claims(r.root), [])
         # The person's checkout has none of it: the records wait in the run's kept worktree.
-        self.assertEqual(jsonl(r.root / ".claude/review/ledger.jsonl"), [])
+        self.assertEqual(jsonl(r.root / f"{L.review}/ledger.jsonl"), [])
         self.assertFalse(out["worktree"]["removed"])
         self.assertIn("commit the review's records", out["next"])
         last = runs.Run.open(r.root, out["runId"]).events()[-1]
@@ -229,14 +229,14 @@ class RunReviewTest(unittest.TestCase):
         script = {"reviewer": found(DEFECT, security), "skeptic": verdicts(True, False),
                   "second-verifier": verdicts(False), "fixer": fixed(["billing#1"]), "delta-reviewer": found()}
         self.review(r, script)
-        plan_run = json.loads((self.wt / ".claude/review/run.json").read_text())["started"]
+        plan_run = json.loads((self.wt / f"{L.review}/run.json").read_text())["started"]
         added = {e["nodes"][0]["id"]: e["nodes"][0] for e in runs.Run.open(r.root, self.out["runId"]).events() if e["event"] == "added"}
         self.assertEqual(added["review:billing"]["inputs"]["args"], ["billing", "--run", str(plan_run)])
         expected = {"verify:billing": ("skeptic", "verify-billing"), "verify2:billing": ("second-verifier", "verify2-billing"),
                     "fix": ("fixer", "fix"), "delta:1": ("delta-reviewer", "delta-1")}
         for node, (role, name) in expected.items():
             inputs = added[node]["inputs"]
-            file = f".claude/build/prompts/{name}.json"
+            file = f"{L.build}/prompts/{name}.json"
             self.assertEqual((inputs["role"], inputs["args"], list(inputs["files"])), (role, ["--input", file], [file]), node)
             self.assertEqual(inputs["files"][file]["run"], plan_run, node)
             self.assertEqual(json.loads((self.wt / file).read_text())["run"], plan_run, node)
@@ -251,7 +251,7 @@ class RunReviewTest(unittest.TestCase):
         for call in self.fake.calls:
             self.assertIn(prompt_hash(call["prompt"]), {s["promptHash"] for s in steps.values()})
         self.assertEqual(steps["verify:billing"]["inputs"], {"scope": "billing", "findings": ["billing#1", "billing#2"],
-                                                             "input": ".claude/build/prompts/verify-billing.json"})
+                                                             "input": f"{L.build}/prompts/verify-billing.json"})
 
     def test_the_second_verifier_runs_only_for_refuted_critical_or_high_security_or_supply_chain_findings(self):
         """review-loop.js `needsSecondOpinion`: refuted by both, a serious finding is rejected; upheld by the second,
@@ -336,7 +336,7 @@ class RunReviewTest(unittest.TestCase):
         self.assertNotIn("delta:1", self.started())
         # The records committed and on main, as a person would after the run: the next run carries the open rows.
         for name in ("history", "ledger", "trees", "runs"):
-            shutil.copy(self.wt / ".claude/review" / f"{name}.jsonl", r.root / ".claude/review" / f"{name}.jsonl")
+            shutil.copy(self.wt / L.review / f"{name}.jsonl", r.root / L.review / f"{name}.jsonl")
         r.commit("the first review's records")
         out = self.review(r, {"fixer": fixed(["open#1"], ["open#2"]), "delta-reviewer": found()})
         self.assertEqual([c["role"] for c in self.fake.calls], ["fixer", "delta-reviewer"])
@@ -386,7 +386,7 @@ class RunReviewTest(unittest.TestCase):
             def attempt(self, role, prompt, schema, cwd, model, limits, session):
                 where = Path(cwd)
                 seen[role] = {"cwd": str(where), "invoice": (where / "src/billing/invoice.py").read_text(),
-                              "setup": (where / ".setup-ran").is_file(), "plan": (where / ".claude/review/run.json").is_file(),
+                              "setup": (where / ".setup-ran").is_file(), "plan": (where / f"{L.review}/run.json").is_file(),
                               "head": subprocess_out(["git", "rev-parse", "HEAD"], where)}
                 return super().attempt(role, prompt, schema, cwd, model, limits, session)
         self.fake = Looking({"reviewer": found(DEFECT), "skeptic": verdicts(True),
@@ -627,7 +627,7 @@ class RunReviewTest(unittest.TestCase):
         r = self.repo()
         self.review(r, {"reviewer": found(QUESTION), "skeptic": [{"answer": {"verdicts": []}}, {"answer": {"verdicts": []}}]})
         self.assertEqual(self.by_title()["Q1"]["status"], "open")
-        shutil.copy(self.wt / ".claude/review/history.jsonl", r.root / ".claude/review/history.jsonl")
+        shutil.copy(self.wt / f"{L.review}/history.jsonl", r.root / f"{L.review}/history.jsonl")
         r.commit("the first review's history")
         self.review(r, {"reviewer": found(), "skeptic": verdicts(True), "fixer": fixed(assumed=["open#1"]),
                         "delta-reviewer": found()})

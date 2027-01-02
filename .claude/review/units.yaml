@@ -149,6 +149,21 @@ units:
       - plugins/discipline/tests/test_delivery.py
       - plugins/discipline/src/discipline/paths.py
       - plugins/discipline/tests/test_paths.py
+      - plugins/discipline/tests/test_new_layout_build.py
+      - plugins/discipline/tests/test_new_layout_build_loop.py
+      - plugins/discipline/tests/test_new_layout_check.py
+      - plugins/discipline/tests/test_new_layout_checks_from_base.py
+      - plugins/discipline/tests/test_new_layout_gate_cache.py
+      - plugins/discipline/tests/test_new_layout_review.py
+      - plugins/discipline/tests/test_new_layout_review_context.py
+      - plugins/discipline/tests/test_new_layout_run_build.py
+      - plugins/discipline/tests/test_new_layout_run_review.py
+      - plugins/discipline/tests/test_new_layout_runstatus.py
+      - plugins/discipline/tests/test_new_layout_signals.py
+      - plugins/discipline/tests/test_new_layout_tasks.py
+      - plugins/discipline/tests/test_new_layout_team.py
+      - plugins/discipline/tests/test_new_layout_trace.py
+      - plugins/discipline/tests/test_new_layout_worktrees.py
     lenses:
       - security
       - behaviour

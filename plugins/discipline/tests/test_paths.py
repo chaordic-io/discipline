@@ -11,8 +11,10 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from discipline import config, paths  # noqa: E402
-from test_team import Repo  # noqa: E402
+from discipline import build, config, gate, paths, proposals, signals, tasks, work, worktrees  # noqa: E402
+from test_team import NEW, OLD, Repo, to_new_layout  # noqa: E402
+
+SRC = PLUGIN / "src" / "discipline"
 
 STATES = ("new only", "old only", "neither", "both")
 
@@ -80,6 +82,10 @@ class FallbackTest(unittest.TestCase):
                 with self.subTest(name=name, state=state):
                     put(root, name, state)
                     want = loc.old if state == "old only" else loc.new
+                    # The build scratch in neither place follows the review records, here in their old place
+                    # (docs/decisions/2027-01-02-the-build-scratch-in-neither-place-follows-the-review-records.md).
+                    if state == "neither" and loc.follows:
+                        want = loc.old
                     self.assertEqual(paths.rel(name, root), want)
                     self.assertEqual(paths.get(name, root), root / want)
                     both = state == "both" and loc.new != loc.old
@@ -138,6 +144,39 @@ class FallbackTest(unittest.TestCase):
         (old / "history.jsonl").write_text("")
         self.assertTrue(paths.in_both("review", root))
         self.assertEqual(len(paths.both_places(root)), 1)
+
+    def test_the_build_scratch_in_neither_place_follows_the_review_records(self):
+        """A fresh worktree has no build scratch (git-ignored): it goes where the review records are, so a
+        pre-0.9 repository's builder writes its task file where that layout's hooks read it."""
+        root = self.repo.root
+        put(root, "build", "neither")
+        self.assertEqual(paths.rel("build", root), ".claude/build")
+        put(root, "review", "new only")
+        self.assertEqual(paths.rel("build", root), ".discipline/build")
+        put(root, "build", "old only")  # one there already is used where it is
+        self.assertEqual(paths.rel("build", root), ".claude/build")
+        shutil.rmtree(root / ".claude")
+        put(root, "review", "neither")
+        put(root, "build", "neither")
+        self.assertEqual(paths.rel("build", root), ".discipline/build", "a repository with neither: the new place")
+
+    def test_prefixes_name_both_places_of_each_location(self):
+        self.assertEqual(paths.prefixes("review", "build"),
+                         (".discipline/review/", ".claude/review/", ".discipline/build/", ".claude/build/"))
+        self.assertEqual(paths.prefixes("project"), (".discipline/project.yaml", ".discipline/project.json",
+                                                     ".claude/review/project.yaml", ".claude/review/project.json"))
+        self.assertEqual(paths.prefixes("instructions", "profile"),
+                         ("AGENTS.md", "CLAUDE.md", ".agents/profile.yaml", ".agents/profile.json"))
+        self.assertEqual(paths.under("review", self.repo.root, "runs.jsonl"), ".claude/review/runs.jsonl")
+
+    def test_pre09_names_the_locations_read_from_their_old_place(self):
+        root = self.repo.root
+        self.assertEqual(paths.pre09(root), ["instructions", "project", "units", "review"])
+        for name in ("project", "units", "review"):
+            put(root, name, "new only")
+        self.assertEqual(paths.pre09(root), ["instructions"])
+        (root / "AGENTS.md").write_text("# rules\n")
+        self.assertEqual(paths.pre09(root), [], "CLAUDE.md beside AGENTS.md is the new layout")
 
     def test_a_name_the_table_lacks_is_a_key_error(self):
         with self.assertRaises(KeyError):
@@ -221,6 +260,130 @@ class ConfigFromPathsTest(unittest.TestCase):
     def test_the_template_is_found_for_either_place(self):
         for name in ("project", "units"):
             self.assertIsNotNone(config.template_file(name), name)
+
+
+class EveryReaderThroughPathsTest(unittest.TestCase):
+    """docs/proposals/agents-md-and-discipline-home.md §3.1, §6 step 2: every module that reads or writes a
+    location gets it from `paths`; no literal place of the review records or the build scratch is left in the
+    CLI's code outside the table, in any spelling, nor in its help texts and messages."""
+
+    SPELLINGS = (".claude/review", ".claude/build", '".claude" / "review"', '".claude" / "build"',
+                 '".claude", "review"', '".claude", "build"', "'.claude/review", "'.claude/build")
+
+    def test_no_literal_place_outside_the_table(self):
+        found = []
+        for file in sorted(SRC.rglob("*.py")):
+            if file.name == "paths.py":
+                continue
+            for n, line in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
+                if any(s in line for s in self.SPELLINGS):
+                    found.append(f"{file.relative_to(SRC)}:{n}: {line.strip()}")
+        self.assertEqual(found, [], "name the place through `paths` (paths.get, paths.under, paths.prefixes)")
+
+    def test_the_grep_finds_each_spelling(self):
+        """The test above would catch each spelling (it greps lines, so a spelling it can't see is a gap)."""
+        for spelling in self.SPELLINGS:
+            self.assertTrue(any(s in f"x = {spelling}" for s in self.SPELLINGS), spelling)
+
+    def test_the_record_lists_hold_both_layouts(self):
+        """The lists of records a change may touch besides its paths, built from the table, mean the same in
+        either layout and in one half migrated."""
+        review_both = set(paths.prefixes("review"))
+        configs_both = set(paths.prefixes("project", "units"))
+        for name, records in (("tasks.RECORDS", tasks.RECORDS), ("tasks.COMMIT_RECORDS", tasks.COMMIT_RECORDS),
+                              ("signals.RECORDS", signals.RECORDS), ("proposals.RECORDS", proposals.RECORDS),
+                              ("build.LOOP_STATE", build.LOOP_STATE), ("gate.CODE_RECORDS", gate.CODE_RECORDS)):
+            with self.subTest(name):
+                self.assertLessEqual(review_both | configs_both, set(records))
+        self.assertLessEqual(set(paths.prefixes("build")), set(build.LOOP_STATE) & set(gate.CODE_RECORDS))
+        self.assertLessEqual(review_both, set(work.NOT_WORK))
+        self.assertEqual({k for k in tasks.REVIEW_APPENDED if k.endswith("/ledger.jsonl")},
+                         {".discipline/review/ledger.jsonl", ".claude/review/ledger.jsonl"})
+        for old_or_new in ("old", "new"):
+            with self.subTest(old_or_new):
+                self.assertTrue(tasks.owned(f".{'claude' if old_or_new == 'old' else 'discipline'}/review/x.json",
+                                [p for p in tasks.RECORDS]) or any(
+                    f".{'claude' if old_or_new == 'old' else 'discipline'}/review/x.json".startswith(p)
+                    for p in tasks.RECORDS))
+        self.assertEqual(worktrees.REVIEW_STATE, ("run.json",))
+
+
+class LayoutWarningTest(unittest.TestCase):
+    """§3.5: through 0.9.x a repository on the pre-0.9 layout is read where it is, and `discipline check` warns
+    once, "this repository uses the pre-0.9 layout: run `discipline migrate`"; never a problem."""
+
+    def repo(self, layout: str) -> Repo:
+        r = Repo(layout=layout)
+        self.addCleanup(r.close)
+        return r
+
+    def warnings(self, r: Repo) -> list[str]:
+        out = r.run("check", "--json")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        import json  # noqa: PLC0415
+        return [w for w in json.loads(out.stdout)["warnings"] if w.startswith("layout:")]
+
+    def test_the_old_layout_is_warned_about_once(self):
+        r = self.repo(OLD)
+        self.assertEqual(self.warnings(r), [f"layout: {paths.PRE09_WARNING}"])
+        self.assertEqual(paths.PRE09_WARNING, "this repository uses the pre-0.9 layout: run `discipline migrate`")
+        out = r.run("check")
+        self.assertEqual(out.stdout.count("pre-0.9 layout"), 1, out.stdout)
+        self.assertIn("0 problems", out.stdout)
+
+    def test_the_new_layout_is_not_warned_about(self):
+        r = self.repo(NEW)
+        self.assertEqual(paths.pre09(r.root), [])
+        self.assertEqual(self.warnings(r), [])
+
+    def test_half_moved_is_still_one_warning(self):
+        r = self.repo(OLD)
+        (r.root / ".discipline").mkdir(exist_ok=True)
+        r.git("mv", ".claude/review/project.yaml", ".discipline/project.yaml")
+        self.assertEqual(paths.pre09(r.root), ["instructions", "units", "review"])
+        self.assertEqual(self.warnings(r), [f"layout: {paths.PRE09_WARNING}"])
+
+
+class NewLayoutRepoTest(unittest.TestCase):
+    """The test repositories on the 0.9 layout (`test_team.Repo(layout=NEW)`, `to_new_layout`) that the suites
+    run in too (tests/test_new_layout_*.py): every location in its new place, and the CLI writes its records
+    there, nothing under .claude/."""
+
+    def test_every_location_is_in_its_new_place_and_the_records_go_there(self):
+        r = Repo(layout=NEW)
+        self.addCleanup(r.close)
+        for name, loc in paths.LOCATIONS.items():
+            self.assertEqual(paths.rel(name, r.root), loc.new, name)
+        self.assertEqual(paths.both_places(r.root), [])
+        self.assertEqual((r.root / "CLAUDE.md").read_text(), "@AGENTS.md\n")
+        r.review_everything()
+        self.assertTrue((r.root / ".discipline/review/ledger.jsonl").is_file())
+        self.assertTrue((r.root / ".discipline/review/history.jsonl").is_file())
+        self.assertFalse((r.root / ".claude/review").exists())
+        self.assertEqual(r.try_git("check-ignore", "-q", ".discipline/review/run.json").returncode, 0)
+        attr = r.try_git("check-attr", "merge", ".discipline/review/ledger.jsonl").stdout
+        self.assertIn("merge: union", attr)
+
+    def test_a_snapshot_where_the_records_folder_is_not_there_yet(self):
+        """Regression: on the 0.9 layout a fresh worktree has no .discipline/review/ until its first record
+        (the pre-0.9 folder held the configs, so it always existed), and `review plan`'s snapshot failed
+        because git could not make its index's lock file there."""
+        r = Repo(layout=NEW)
+        self.addCleanup(r.close)
+        shutil.rmtree(r.root / ".discipline/review", ignore_errors=True)
+        out = r.run("review", "plan", "--max-units", "1")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue((r.root / ".discipline/review/run.json").is_file())
+
+    def test_to_new_layout_moves_an_init_layout(self):
+        r = Repo(layout=OLD)
+        self.addCleanup(r.close)
+        rules = (r.root / "CLAUDE.md").read_text()
+        to_new_layout(r.root)
+        self.assertEqual((r.root / "AGENTS.md").read_text(), rules)
+        self.assertEqual(paths.pre09(r.root), [])
+        self.assertNotIn(".claude/review/", (r.root / ".gitignore").read_text())
+        self.assertNotIn(".claude/review/", (r.root / ".gitattributes").read_text())
 
 
 if __name__ == "__main__":

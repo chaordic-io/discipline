@@ -5,7 +5,7 @@
     units     .discipline/units.yaml        the review units, their globs, lenses and context
 
 Where each one is comes from `paths` (one table of locations): the new place if the config is there, else
-its pre-0.9 place (`.claude/review/project`, `.claude/review/units`) if it is there, else the new place; the
+its pre-0.9 place (`paths.LOCATIONS`) if it is there, else the new place; the
 `.yaml`/`.json` rule below applies inside the folder chosen.
 
 Each is YAML (`yamlconf`, the strict subset of YAML 1.2). Until 1.0 the older `.json` file is still read
@@ -1084,7 +1084,8 @@ def migrate(root: Path | str | None = None, dry_run: bool = False, show=print) -
 
 
 CONFIG_HELP = """The config files people edit (.agents/profile.yaml, .discipline/project.yaml,
-.discipline/units.yaml; before 0.9 .claude/review/project.yaml and .claude/review/units.yaml).
+.discipline/units.yaml; before 0.9 project.yaml and units.yaml in the older review folder, still read
+there through 0.9.x).
 
     discipline config migrate [--dry-run]
 

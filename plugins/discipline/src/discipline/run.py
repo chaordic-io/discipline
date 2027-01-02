@@ -52,19 +52,29 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import runners, runs, worktrees
+from . import paths, runners, runs, worktrees
 from .graph import WHOLE_TREE, GraphError, Node
 
 SRC = Path(__file__).resolve().parents[1]
 OUTPUT_LINES = 200            # the end of a command's output a node keeps
 ENV_LEAKS = worktrees.ENV_LEAKS
 TARGET_CWD = "@target"        # a command run in the worktree that has the run's target checked out
-RUNS_LOG = Path(".claude") / "review" / "runs.jsonl"   # the runs log, in the run's worktree
-PROMPTS = ".claude/build/prompts"                      # where the pipelines write their agents' --input files
+PROMPTS = "prompts"           # in the build scratch (`paths`): where the pipelines write their agents' --input files
 UNSAFE = re.compile(r"[^\w.-]+", re.ASCII)              # what an input file's name can't hold (a step's label)
 REVIEW_STAGE = "review"       # the `stage` input of the review pipeline's agent nodes: `review record` logs them
 RECORDED = re.compile(r"^recorded (\d+)\s*$", re.M)   # the line `review record` prints once it wrote the review's lines
 PROMPT_HASH = {"type": "string", "description": "the hash of the prompt you were given (`discipline prompt ... --json`)"}
+
+
+def runs_log(root: Path) -> Path:
+    """The runs log of the repository or worktree at `root`, in its review records (`paths`)."""
+    return paths.get("review", root) / "runs.jsonl"
+
+
+def prompts(root: Path) -> str:
+    """The repository-relative folder of the agents' --input files in the worktree at `root`, in its build
+    scratch (`paths`)."""
+    return paths.under("build", root, PROMPTS)
 
 
 class Stopped(Exception):
@@ -623,7 +633,7 @@ def execute_pipeline(run: runs.Run, worktree: Path, program: Callable[[Context],
     became of the worktree, `worktrees.finish`). A step the graph refuses releases the run's claims and
     stops it (RunFailed, raised again); the caller writes the run's last event."""
     plan = plan_roles(settings, *stage_maps)
-    history = runners.step_history(worktree / RUNS_LOG)
+    history = runners.step_history(runs_log(worktree))
     budget = options.get("budget") or {}
     x = Executor(run, worktree, program, bounds=bounds, runner_for=runner_cache(make_runner, plan), calls=calls,
                  concurrency=concurrency, limits_for=stage_limits(settings, history, *stage_maps),
@@ -811,7 +821,7 @@ def on_stop_signals() -> None:
 def runs_log_of(run: runs.Run) -> Path | None:
     """The runs log in the run's worktree, None when the worktree is gone."""
     wt = Path(str(run.info().get("worktree") or ""))
-    return wt / RUNS_LOG if str(wt) not in ("", ".") and wt.is_dir() else None
+    return runs_log(wt) if str(wt) not in ("", ".") and wt.is_dir() else None
 
 
 def wrote_review_record(n) -> bool:

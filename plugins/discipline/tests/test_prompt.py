@@ -18,6 +18,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_tasks import TaskRepo  # noqa: E402
+from test_team import L  # noqa: E402
 from discipline import prompt  # noqa: E402
 
 COMMAND = re.compile(r"`(discipline prompt [^`]+)`")
@@ -45,7 +46,7 @@ def input_of(prompts: dict, label: str, file: str) -> str:
 
 def plan_run(repo, plan: dict) -> None:
     """The run.json a review plan would have saved for a scripted plan: its units and project settings."""
-    repo.write(".claude/review/run.json", json.dumps({"started": plan.get("run"), "selected": plan.get("selected", []),
+    repo.write(f"{L.review}/run.json", json.dumps({"started": plan.get("run"), "selected": plan.get("selected", []),
                                                       "project": plan.get("project") or {}}))
 
 
@@ -101,8 +102,8 @@ class PromptRepo(TaskRepo):
 
     def input(self, data, name: str = "in.json") -> str:
         text = data if isinstance(data, str) else json.dumps(data)
-        self.write(f".claude/build/prompts/{name}", text)
-        return f".claude/build/prompts/{name}"
+        self.write(f"{L.build}/prompts/{name}", text)
+        return f"{L.build}/prompts/{name}"
 
 
 class BuildRolesTest(unittest.TestCase):
@@ -327,10 +328,10 @@ class ReviewRolesTest(unittest.TestCase):
 
     def test_a_finished_run_is_not_carried_by_the_next_plan(self):
         r = self.repo
-        run = json.loads((r.root / ".claude/review/run.json").read_text())
-        r.write(".claude/review/run.json", json.dumps({**run, "finished": run["started"] + 1}))
+        run = json.loads((r.root / f"{L.review}/run.json").read_text())
+        r.write(f"{L.review}/run.json", json.dumps({**run, "finished": run["started"] + 1}))
         r.ok("review", "plan", "--max-units", "10", "--unit", "core")
-        self.assertNotIn("otherRuns", json.loads((r.root / ".claude/review/run.json").read_text()))
+        self.assertNotIn("otherRuns", json.loads((r.root / f"{L.review}/run.json").read_text()))
         self.assertIn("is not in progress", r.fails("reviewer", "billing", "--run", str(self.plan["run"])))
 
     def test_an_input_written_for_another_run_is_refused(self):
@@ -346,10 +347,10 @@ class ReviewRolesTest(unittest.TestCase):
         from discipline import config  # noqa: PLC0415
         r = self.repo
         # billing took in a file since its last review, so the reviewer's "took in" text is checked too.
-        run = json.loads((r.root / ".claude/review/run.json").read_text())
+        run = json.loads((r.root / f"{L.review}/run.json").read_text())
         run["selected"] = [{**s, "newlyCovered": ["src/billing/old.py"]} if s["unit"] == "billing" else s
                            for s in run["selected"]]
-        r.write(".claude/review/run.json", json.dumps(run))
+        r.write(f"{L.review}/run.json", json.dumps(run))
         data = {"run": self.plan["run"], "scope": "billing", "findings": [FINDING, QUESTION]}
         texts = {
             "builder": r.prompt("builder", "invoicing/01"),
@@ -370,8 +371,8 @@ class ReviewRolesTest(unittest.TestCase):
         yaml_names = {config.names(n)[0] for n in config.CONFIGS}
         for role, text in texts.items():
             self.assertIsNone(re.search(r"\b(?:profile|project|units)\.json\b", text), role)
-            for path in re.findall(r"(?:\.agents|\.claude/review)/[\w./-]+?\.(?:json|yaml)(?![\w])", text):
-                self.assertIn(path, yaml_names | {".claude/review/run.json"}, role)
+            for path in re.findall(rf"(?:\.agents|\{L.review})/[\w./-]+?\.(?:json|yaml)(?![\w])", text):
+                self.assertIn(path, yaml_names | {f"{L.review}/run.json"}, role)
 
 
 class CommandTest(unittest.TestCase):
@@ -419,8 +420,8 @@ class CommandTest(unittest.TestCase):
         self.assertIn("`findings` must be a list of objects",
                       self.one_line(r.fails("skeptic", "--input", r.input({"scope": "x", "findings": ["a"]}, "f.json"))))
         self.assertIn("`raised` must be a list of strings", self.one_line(r.fails("delta-reviewer", "--input", r.input({"raised": [1]}, "d.json"))))
-        self.assertIn("no input file .claude/build/prompts/gone.json",
-                      self.one_line(r.fails("fixer", "--input", ".claude/build/prompts/gone.json")))
+        self.assertIn(f"no input file {L.build}/prompts/gone.json",
+                      self.one_line(r.fails("fixer", "--input", f"{L.build}/prompts/gone.json")))
         self.assertIn("the following arguments are required: --input", r.fails("skeptic"))
 
 

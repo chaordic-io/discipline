@@ -14,7 +14,7 @@ sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discipline import pipelines as P  # noqa: E402
 from discipline import yamlconf  # noqa: E402
-from test_team import clean_env  # noqa: E402
+from test_team import clean_env, L  # noqa: E402
 
 NO_FAKE = {k: v for k, v in os.environ.items() if k != "DISCIPLINE_FAKE_RUNNER"}
 
@@ -324,7 +324,7 @@ class FilesTest(unittest.TestCase):
             self.assertNotIn("Traceback", r.stderr, args)
 
     def test_init_then_load_round_trips_to_the_defaults_filled_from_the_settings(self):
-        self.repo.write(".claude/review/project.yaml", SETTINGS)
+        self.repo.write(L.project, SETTINGS)
         out: list[str] = []
         self.assertEqual(P.init(self.repo.root, show=out.append), 0)
         self.assertEqual(out, ["wrote .discipline/pipelines/build.yaml", "wrote .discipline/pipelines/review.yaml"])
@@ -361,10 +361,10 @@ class FilesTest(unittest.TestCase):
     def test_check_warns_when_a_copy_no_longer_follows_the_build_settings(self):
         """cli#1 (assumed 2026-12-31, docs/assumptions/dag-runner.md): a copy written from the settings, then
         the settings changed: a warning per value that no longer agrees, naming `pipelines diff --default`."""
-        self.repo.write(".claude/review/project.yaml", SETTINGS)
+        self.repo.write(L.project, SETTINGS)
         P.init(self.repo.root, show=lambda _: None)
         self.assertEqual(P.problems(self.repo.root), ([], []))
-        self.repo.write(".claude/review/project.yaml", SETTINGS.replace("concurrency: 2", "concurrency: 4")
+        self.repo.write(L.project, SETTINGS.replace("concurrency: 2", "concurrency: 4")
                         .replace("tasks: 3", "tasks: 5"))
         errs, warns = P.problems(self.repo.root)
         self.assertEqual(errs, [])
@@ -374,7 +374,7 @@ class FilesTest(unittest.TestCase):
         self.assertIn("the plan stage's batch.tasks is 3 but the settings' build.batch.tasks is 5", "\n".join(warns))
         self.assertIn("the build stage's concurrency is 2 but the settings' build.concurrency is 4", "\n".join(warns))
         # No settings for a value: nothing to follow, no warning.
-        self.repo.write(".claude/review/project.yaml", "build: {}\n")
+        self.repo.write(L.project, "build: {}\n")
         self.assertEqual(P.problems(self.repo.root), ([], []))
 
     def test_drift_on_tricky_copies(self):
@@ -465,11 +465,11 @@ class DeliveryTest(unittest.TestCase):
             self.assertIn("the stage `deliver` has unknown keys vai", found.warnings[0])
 
     def test_a_copy_that_differs_from_the_delivery_settings_gets_the_drift_warning(self):
-        self.repo.write(".claude/review/project.yaml", DELIVERY)
+        self.repo.write(L.project, DELIVERY)
         P.init(self.repo.root, show=lambda _: None)
         self.assertEqual(P.problems(self.repo.root), ([], []))
         self.assertEqual(self.deliver(P.load("build", self.repo.root).value)["via"], "pr")
-        self.repo.write(".claude/review/project.yaml", DELIVERY.replace("via: pr", "via: merge")
+        self.repo.write(L.project, DELIVERY.replace("via: pr", "via: merge")
                         .replace("autoMerge: true", "autoMerge: false"))
         errs, warns = P.problems(self.repo.root)
         self.assertEqual(errs, [])
@@ -484,7 +484,7 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(len(warns), 1, warns)
         self.assertIn("x.yaml: the deliver stage's target is missing but the settings' delivery.target is \"trunk\"",
                       warns[0])
-        self.repo.write(".claude/review/project.yaml", "build: {}\n")
+        self.repo.write(L.project, "build: {}\n")
         self.assertEqual(P.problems(self.repo.root), ([], []))
 
 
@@ -515,7 +515,7 @@ class CommandTest(unittest.TestCase):
         self.assertIn("PROBLEM  .discipline/pipelines/review.yaml:15: `version` must be 1, not 9", r.stdout)
 
     def test_init_and_diff_from_the_command_line(self):
-        self.repo.write(".claude/review/project.yaml", SETTINGS)
+        self.repo.write(L.project, SETTINGS)
         r = self.repo.run("init")
         self.assertEqual(r.stdout, "wrote .discipline/pipelines/build.yaml\nwrote .discipline/pipelines/review.yaml\n")
         self.assertIn("concurrency: 2", self.repo.read(".discipline/pipelines/build.yaml"))

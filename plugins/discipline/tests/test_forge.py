@@ -20,7 +20,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discipline import forge  # noqa: E402
-from test_team import clean_env  # noqa: E402
+from test_team import clean_env, L  # noqa: E402
 
 # The fake `gh` and `glab`: each call appended to $FAKE_FORGE_LOG as {tool, args}; the requests kept in
 # $FAKE_FORGE_STATE ({requests: [...], checks, failOn}); the answers shaped as the real tools' (the JSON
@@ -458,7 +458,7 @@ class RequestTest(unittest.TestCase):
 
     def test_a_merge_train_through_glab_and_the_queue_read_from_the_settings(self):
         with_remote(self, self.root, "git@gitlab.com:g/r.git")
-        self.write(".claude/review/project.yaml", "delivery:\n  via: pr\n  queue: merge-queue\n  autoMerge: true\n")
+        self.write(L.project, "delivery:\n  via: pr\n  queue: merge-queue\n  autoMerge: true\n")
         self.commit("settings")
         self.branch_with_a_task()
         rec = forge.gather(self.root, "discipline/run/r1", "main", run="r1")

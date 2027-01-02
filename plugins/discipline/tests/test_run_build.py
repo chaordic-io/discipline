@@ -21,7 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_tasks import TaskRepo  # noqa: E402
-from test_team import DISCIPLINE, clean_env  # noqa: E402
+from test_team import DISCIPLINE, clean_env, L  # noqa: E402
 from test_forge import FakeForge, heads, with_remote  # noqa: E402
 from discipline import frontmatter, pipelines, run as runmod, runners, runs, run_build, worktrees  # noqa: E402
 from discipline.prompt import prompt_hash  # noqa: E402
@@ -135,7 +135,7 @@ class RunBuildTest(unittest.TestCase):
         return counts
 
     def runs_log(self, root: Path) -> list[dict]:
-        path = root / ".claude/review/runs.jsonl"
+        path = root / f"{L.review}/runs.jsonl"
         return [json.loads(x) for x in path.read_text().splitlines()] if path.is_file() else []
 
     # ---- the happy path --------------------------------------------------------------------------------
@@ -257,9 +257,9 @@ class RunBuildTest(unittest.TestCase):
         # Delivered: the fixer's change, the history and the ledger are in the commit on main.
         self.assertEqual(r.log("-3")[1:], ["Numbers", "tasks and settings"])
         self.assertEqual((r.root / "src/billing/numbers.py").read_text(), "numbers = 2\n")
-        history = [json.loads(x) for x in (r.root / ".claude/review/history.jsonl").read_text().splitlines()]
+        history = [json.loads(x) for x in (r.root / f"{L.review}/history.jsonl").read_text().splitlines()]
         self.assertEqual([(h["title"], h["status"]) for h in history], [("D1", "fixed")])
-        ledger = [json.loads(x) for x in (r.root / ".claude/review/ledger.jsonl").read_text().splitlines()]
+        ledger = [json.loads(x) for x in (r.root / f"{L.review}/ledger.jsonl").read_text().splitlines()]
         self.assertEqual({x["unit"] for x in ledger}, {"billing"})
         self.assertIn("review", r.git("log", "-1", "--skip=1", "--format=%(trailers:key=Verified,valueonly)"))
         counts = self.started(r.root, out["runId"])
@@ -384,10 +384,10 @@ class RunBuildTest(unittest.TestCase):
     def test_a_refused_widening_stops_the_run_with_the_reason(self):
         """`build widen` refuses the loop's own state (.claude/review/): the run stops, the task building."""
         r = self.repo()
-        needs = [{"path": ".claude/review/units.yaml", "why": "a unit for the new folder"}]
+        needs = [{"path": L.units, "why": "a unit for the new folder"}]
         out = self.run_build(r, {"builder": [{"answer": {**BUILT, "finished": False, "needsPaths": needs}}]}, review=False)
         self.assertTrue(out["stopped"].startswith("invoicing/01 could not widen its paths ("), out["stopped"])
-        self.assertIn("its paths could not be widened by .claude/review/units.yaml", out["failures"][0]["why"])
+        self.assertIn(f"its paths could not be widened by {L.units}", out["failures"][0]["why"])
         self.assertNotIn("resume-widened:invoicing/01", self.started(r.root, out["runId"]))
 
     def test_a_rebuild_that_returns_nothing_clears_its_task_file_and_stops(self):
@@ -398,7 +398,7 @@ class RunBuildTest(unittest.TestCase):
         self.assertEqual(out["stopped"], "invoicing/01 failed verification and stays building")
         self.assertEqual(out["failures"][0]["why"], "verification failed: the build after widening its paths failed")
         self.assertEqual(self.started(r.root, out["runId"]).get("release-widened:invoicing/01"), 1)
-        self.assertFalse((Path(out["worktree"]["path"]) / ".claude/build/task.json").exists())
+        self.assertFalse((Path(out["worktree"]["path"]) / f"{L.build}/task.json").exists())
 
     def test_a_blocking_question_builds_nothing_and_lists_it(self):
         r = self.repo()
@@ -529,7 +529,7 @@ class RunBuildTest(unittest.TestCase):
         self.assertEqual(sorted(out["committed"]), ["invoicing/01", "invoicing/02"])
         wt = r.root / ".discipline" / "worktrees" / out["runId"]
         cwds = sorted(c["cwd"] for c in self.fake.calls)
-        self.assertTrue(all(c.startswith(str(wt / ".claude" / "build" / "worktrees")) for c in cwds), cwds)
+        self.assertTrue(all(c.startswith(str(wt / L.build / "worktrees")) for c in cwds), cwds)
         self.assertEqual(len(set(cwds)), 2)
         self.assertTrue((r.root / "src/pages/numbers.py").is_file() and (r.root / "src/billing/numbers.py").is_file())
         # Both builders started before either finished: their paths don't overlap, and agents run 2 at once.
@@ -643,7 +643,7 @@ class RunBuildTest(unittest.TestCase):
 
         def failing_gate_then_land(x, node):
             # The gate fails only on the squashed tree: the proposal branch's tip is given a failing gate.
-            project = x.worktree / ".claude/review/project.yaml"
+            project = x.worktree / L.project
             text = project.read_text()
             self.assertIn("gate: 'true'\n", text)
             project.write_text(text.replace("gate: 'true'\n", "gate: echo squash fails; exit 1\n"))
