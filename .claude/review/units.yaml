@@ -145,6 +145,10 @@ units:
       - plugins/discipline/tests/test_run_tests.py
       - plugins/discipline/src/discipline/forge.py
       - plugins/discipline/tests/test_forge.py
+      - plugins/discipline/src/discipline/delivery.py
+      - plugins/discipline/tests/test_delivery.py
+      - plugins/discipline/src/discipline/paths.py
+      - plugins/discipline/tests/test_paths.py
     lenses:
       - security
       - behaviour

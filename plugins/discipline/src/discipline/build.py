@@ -891,9 +891,10 @@ def _widen_path(raw: str) -> str:
 
 def gate_definition() -> list[str]:
     """The files whose earlier version judges a change (docs/SPEC.md §6.3, `tasks.checks_from`): the units
-    file, the profile, the project settings (each under both its names), the lens overlays, the review context
-    and the project's own lens checklists the profile names."""
-    out = [n for name in ("units", "profile", "project") for n in config.names(name)]
+    file, the profile, the project settings (each under both its names, in both its places: a file in the place
+    not in use yet becomes the one in use once written), the lens overlays, the review context and the project's
+    own lens checklists the profile names."""
+    out = [n for name in ("units", "profile", "project") for n in config.all_names(name)]
     out += [review.OVERLAYS_REL + "/", review.REVIEW_CONTEXT_REL]
     profile = review.value_at("", "profile") or {}
     own = profile.get("customLenses") if isinstance(profile, dict) else None

@@ -195,7 +195,9 @@ class ConfigHelpersTest(unittest.TestCase):
         r = self.repo
         for rel in config.names("project"):
             (r.root / rel).unlink(missing_ok=True)
-        self.assertEqual(write_config(r.root, "project", {"gate": "true"}), r.root / ".claude/review/project.yaml")
+        # Proposal agents-md-and-discipline-home §3.1 (accepted 2027-01-01): a file missing from both places is
+        # written to the new place, .discipline/ (was .claude/review/project.yaml).
+        self.assertEqual(write_config(r.root, "project", {"gate": "true"}), r.root / ".discipline/project.yaml")
         self.assertEqual(read_config(r.root, "project"), {"gate": "true"})
 
 

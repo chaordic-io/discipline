@@ -205,4 +205,52 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] From the ref's reflog or the run id's timestamp; one of unknown age is pruned
   - [ ] Other:
 
+- [ ] **A32. Does a workflow or job that runs on pushes to the target but deploys nothing detect recognises count as shipping every commit?** — built (task node-worktrees-and-delivery/07 · plugins/discipline/src/discipline/delivery.py (_deploys_github, _gitlab); docs/SPEC.md §6.9 "Detect, then ask")
+  Otherwise every repository whose gate runs on push (this one's check.yml included) would read as push-to-deploy.
+  - [x] No: it is listed as `ci` and not counted; only workflows with an environment, a known deploy action or command, or a deploy/release/publish/ship name count _(recommended, built)_
+  - [ ] Yes: any workflow that runs on pushes to the target counts
+  - [ ] Other:
+
+- [ ] **A33. When a CI system detect doesn't read (CircleCI, Jenkins, Travis, ...) is present and the files it does read only release on tags, what does it say?** — built (task node-worktrees-and-delivery/07 · plugins/discipline/src/discipline/delivery.py (detect, UNREAD); docs/SPEC.md §6.9)
+  "Releases on tags" leads to `unit: run`, `via: merge`, the less safe side if the unread CI deploys on push.
+  - [x] "can't tell", naming the unread file, so the skills ask the person _(recommended, built)_
+  - [ ] "releases on tags", from the files it read
+  - [ ] Other:
+
+- [ ] **A34. Every commit ships, but `via: pr` can't work (no `commits.push: agent`, or no git remote): what do bootstrap and upgrade offer?** — built (task node-worktrees-and-delivery/07 · plugins/discipline/skills/bootstrap/SKILL.md batch 3 question 1c; plugins/discipline/skills/upgrade/SKILL.md step 4 "Delivery"; docs/SPEC.md §6.9)
+  §Q-a 3 says `via: pr` needs `commits.push: agent`, and check refuses `via: pr` with no remote.
+  - [x] Say why and let the person choose: agents push, or `unit: proposal`, `via: merge` (unfinished work still stays off the target) _(recommended, built)_
+  - [ ] Write `via: pr` anyway and let `discipline check` and the run refuse it
+  - [ ] Other:
+
+- [ ] **A35. When detection is clear, do the skills write the block straight away or ask the person to confirm it?** — built (task node-worktrees-and-delivery/07 · plugins/discipline/skills/bootstrap/SKILL.md question 1c; plugins/discipline/skills/upgrade/SKILL.md step 4)
+  The brief says both "ask only when it can't tell" and "write the delivery: block only with the person's answer".
+  - [x] Show the block detection gives and write it once the person confirms or corrects it; the question itself is asked only when it can't tell _(recommended, built)_
+  - [ ] Write the detected block without asking
+  - [ ] Other:
+
+- [ ] **A36. Where does the target come from when `--target` isn't given?** — built (task node-worktrees-and-delivery/07 · plugins/discipline/src/discipline/delivery.py resolve_target)
+  This is the same order `discipline run build` uses for its target.
+  - [x] `delivery.target`, else the branch checked out in the primary worktree (an unborn branch included), else the default branch, else main _(recommended, built)_
+  - [ ] The remote's default branch only
+  - [ ] Other:
+
+- [ ] **A37. Task node-worktrees-and-delivery/07 could not be finished inside its paths: the build loop widened them by README.md, plugins/discipline/README.md. Does the widening stand?** — built (task node-worktrees-and-delivery/07 · README.md, plugins/discipline/README.md)
+  Why: README.md: Its `discipline` command table needs a row for `discipline delivery detect` (test_plugin FeedbackLoopDocsTest.test_the_command_table_names_every_command_and_subcommand requires one for every cli.COMMANDS entry).; plugins/discipline/README.md: It must list exactly the CLI's commands, so it needs `delivery` (test_plugin TasksCoverTheirFilesDocsTest.test_the_plugin_readme_lists_exactly_the_cli_s_commands).
+  - [x] Confirmed: the task needed these paths, and the widening stands _(recommended, built)_
+  - [ ] It should have been a task of its own
+  - [ ] Other:
+
+- [ ] **A38. Where does the '0.9.0 section' of CHANGELOG.md go, given there is no 0.9.0 heading yet?** — built (task node-worktrees-and-delivery/08 · CHANGELOG.md, Unreleased: the introduction, the 'Delivery' entry, and the Migration item 'Delivery.')
+  A release heading carries a date and must match the tag (.github/release.py), so the section that is not yet released stays 'Unreleased' until the tag.
+  - [x] Inside the existing 'Unreleased' section (which the configs-in-yaml entry already says ships in 0.9.0), with a 'What to run' note in its introduction and a Migration item; the release adds the dated 0.9.0 heading _(recommended, built)_
+  - [ ] Add a separate '## 0.9.0' heading now
+  - [ ] Other:
+
+- [ ] **A39. How should SPEC §6.9 gain the delivery section, given tasks 01–07 already specified each part in detail?** — built (task node-worktrees-and-delivery/08 · docs/SPEC.md §6.9 'Delivery, in one view')
+  The detailed rules are cited by path and by heading from the assumptions and tests; moving them would break those references with no change in behaviour.
+  - [x] Add a plain-words overview, 'Delivery, in one view' (settings, a table of the modes, pushing, node worktrees, detect then ask), before 'Run worktrees, claims and delivery', and leave the detailed rules where they are _(recommended, built)_
+  - [ ] Move the phase 5 rules out into a new top-level section of their own
+  - [ ] Other:
+
 ## Settled

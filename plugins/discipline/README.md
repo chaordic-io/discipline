@@ -43,7 +43,7 @@ uvx --from "git+https://github.com/chaordic-io/discipline@v0.8.1#subdirectory=pl
 ```
 
 `discipline help` lists the commands: `init`, `check`, `config migrate`, `gate`, `pipelines …`, `run …`, `review …`, `lenses …`, `overlays`, `tasks …`,
-`proposals …`, `build …`, `prompt <role>`, `trace`, `decisions …`, `assumptions`, `retro`, `report`, `work`,
+`proposals …`, `build …`, `prompt <role>`, `trace`, `decisions …`, `assumptions`, `retro`, `report`, `delivery detect`, `work`,
 `spec-rules`, `ai-evals`, `handover`, `doc <guide>`.
 
 The loops' agents get their prompts from `discipline prompt <role>`, and the built-in lenses' rules are
@@ -52,12 +52,23 @@ Claude Code's workflow runtime, the only agent harness they run on so far.
 
 **Running the loops from the CLI.** `discipline run build` and `discipline run review` run the same loops
 as a graph in the CLI (the DAG runner, `src/discipline/run.py`), outside a Claude Code session or several
-at once, each in a worktree and branch of its own, delivered to its target branch by merge; `discipline
+at once, each in a worktree and branch of its own, delivered to its target branch (by merge unless the
+`delivery:` settings say otherwise, below); `discipline
 run status` follows them (`--watch`, `--json`), and `discipline run stop`, `discipline run resume`,
 `discipline run deliver` and `discipline run doctor` stop, continue, deliver and probe. What they run is in
 the pipeline files (`discipline pipelines show`, `discipline pipelines init`, `discipline pipelines diff
 --default`), and the agents run on Claude Code (`claude -p`). Inside a session, `/discipline:build-loop`
 and `/discipline:review-loop` stay on the workflows.
+
+**Delivery.** The `delivery:` block in `.claude/review/project.yaml` says how a run's work reaches the
+target (`src/discipline/worktrees.py`, `src/discipline/forge.py`): merged batch by batch (the default, and
+what a project without the block keeps), rebased with every commit gated again, collected on a branch per
+proposal and landed once its last task is done (squashed into one commit with `integrate: squash`), or
+pushed as a pull request on GitHub (`gh`) or a merge request on GitLab (`glab`) that a person merges, or
+that merges itself (`autoMerge`), through a merge queue or merge train (`queue: merge-queue`). Runs push
+only when `commits.push` is `agent`, never forced. `discipline delivery detect` reads the CI files
+(`src/discipline/delivery.py`); `/discipline:upgrade` shows what it found, asks only when it can't tell,
+and writes the block with the person's answer.
 
 **Permissions.** Agents the runner starts get their harness's full permissions (Claude Code's
 permission prompts skipped). discipline doesn't detect or require a sandbox: on a machine with no

@@ -11,8 +11,13 @@ Harness independence, phase 1 (docs/proposals/harness-independence.md, tasks har
 to 05): the groundwork for running the loops with other agent harnesses, built into the CLI and its
 records. discipline orchestrates and verifies, and the harness acts: it calls no model API and runs no
 agent's tool loop (docs/SPEC.md §0 and §6.8). In a Claude Code session the loops still run on its
-workflow runtime; phase 2, below, adds the DAG runner in the CLI, with Claude Code as its one harness.
-The Codex, Copilot and Pi adapters are later phases, each a proposal of its own.
+workflow runtime; phase 2, below, adds the DAG runner in the CLI, with Claude Code as its one harness,
+and phase 5 the choice of how its work is delivered (squash, rebase, pull and merge requests, merge
+queues). The Codex, Copilot and Pi adapters are later phases, each a proposal of its own.
+
+**What to run:** `/discipline:upgrade`, to choose how runs deliver your work (the `delivery:` block).
+Nothing changes without it: a project with no `delivery:` block delivers exactly as the DAG runner did
+before phase 5, merging each gated batch into its target.
 
 - **`discipline prompt <role>`.** Every role's agent prompt in both loops is built by the CLI: `builder`,
   `repairer`, `batch-repairer`, `slicer` (build loop); `reviewer`, `skeptic`, `second-verifier`, `fixer`,
@@ -152,6 +157,37 @@ The Codex, Copilot and Pi adapters are later phases, each a proposal of its own.
     [build|review]`, `discipline pipelines init` and `discipline pipelines diff --default`.
   - **The gate cache moved** from `.claude/review/gate.jsonl` to `discipline/gate.jsonl` in git's common
     directory, so a pass counts in every worktree.
+- **Delivery** (harness independence, phase 5: docs/proposals/node-worktrees-and-delivery.md, tasks
+  node-worktrees-and-delivery/01 to 08; docs/SPEC.md §6.9 "Delivery, in one view"). How a run's gated work
+  reaches the target, chosen in `delivery: {target, unit, via, integrate, queue, autoMerge, forge}` in
+  `.claude/review/project.yaml`, each key checked by `discipline check` (unknown values refused; combinations
+  that can't work refused one line each: `queue: merge-queue` without `via: pr`, `integrate: squash` without
+  `unit: proposal`, `via: pr` with no git remote; a warning when `delivery.unit` and `commits.granularity`
+  disagree, and when `queue: merge-queue` with `via: pr` has `autoMerge` off: a person then enqueues the
+  request). The build pipeline's `deliver` stage is filled from it.
+  - **Proposal branches and squash** (`unit: proposal`, `integrate: squash`): a run builds one proposal
+    (`discipline run build --proposal P`) on `discipline/proposal/<name>`; when its last task is done the
+    branch lands on the target, squashed into one gated commit with every task's `Task:`, `Fixes:` and
+    `Approved-by:` trailers, `Proposal:` and `Verified:`, each task's tree pinned under
+    `refs/discipline/tasks/<proposal>/<NN>` so `discipline trace` still shows its own diff.
+  - **Rebase, gated per commit** (`integrate: rebase`, never a default): each rebased commit passes the full
+    gate on its new tree before the target moves; the old-to-new map goes to `discipline/rewrites.jsonl` in
+    git's common directory, and task `base` fields, `Fixes:` values and `discipline trace` follow it.
+    `discipline run status` shows the time the per-commit gates took.
+  - **Pull and merge requests** (`via: pr`): the run pushes its own branch and opens or updates a pull request
+    with `gh` (GitHub) or a merge request with `glab` (GitLab; `delivery.forge` for a host that is neither
+    github.com nor gitlab.com), its title and body written from the records; with `unit: proposal` it stays a
+    draft until the last task is done. A person merges it unless `autoMerge: true`; `queue: merge-queue` with
+    `autoMerge` enters GitHub's merge queue or GitLab's merge train. The run doesn't wait for CI and never moves
+    the target; `discipline run status` shows the request's state. `via: pr` needs `commits.push: agent`.
+  - **Node worktrees and checkpoints:** read-only nodes (reviewer, skeptic, second verifier, delta reviewer)
+    run in a worktree of their own pinned at what they review; a writing node that doesn't finish leaves its
+    files as a tree under `refs/discipline/checkpoints/<run>/<node>`, never a commit, which its repair or a
+    resume starts from; `discipline build cleanup` and a run's removal prune checkpoints older than 14 days.
+  - **`discipline delivery detect [--target BRANCH] [--json]`** reads the CI files (GitHub Actions, then
+    GitLab CI) and says whether they deploy on every push to the target, release on tags, or can't tell, each
+    finding with its file and line, and the `delivery:` block that follows. It writes nothing. Bootstrap and
+    `/discipline:upgrade` show it and ask "Does every commit on <target> reach users?" only when it can't tell.
 
 ### Migration
 
@@ -206,8 +242,22 @@ The Codex, Copilot and Pi adapters are later phases, each a proposal of its own.
   is missing, unless git tracks it (a committed cache is never read, so the first gate runs in full);
   once the new one exists the old one may be deleted, as it only saves time. A tracked old file is
   removed with `git rm .claude/review/gate.jsonl`, and the removal committed.
-- `/discipline:upgrade` applies the template merges above (step 3), the DAG runner's files (step 3) and
-  the configs' migration (step 4), and changes nothing else for this release.
+- **Delivery.** Run `/discipline:upgrade`: its step 4 runs `discipline delivery detect`, shows what your CI
+  says, asks "Does every commit on <target> reach users?" only when it can't tell, and writes the `delivery:`
+  block in `.claude/review/project.yaml` with your answer (every commit ships: `unit: proposal`, `via: pr`;
+  tags ship (or releases by hand): `unit: run`, `via: merge`; no answer: `unit: proposal`, `via: pr`, with a
+  comment saying why). The same step sets `commits.granularity` in that file to match the unit (`proposal`
+  with `unit: proposal`, `task` with `unit: run`), and, for `via: pr` without `commits.push: agent`, sets
+  `commits.push: agent` only if you choose agents pushing (otherwise it writes `unit: proposal`, `via:
+  merge`). It records your answer, and any change of granularity, dated, in `.agents/WORKING.md` "Git".
+  Until then nothing changes: with no `delivery:` block, runs merge each gated batch into their target as
+  before, and a block already there is never changed unasked. `via: pr` pushes branches, so it needs
+  `commits.push: agent` (agents push only when that setting says so) and a git remote, with `gh` or `glab`
+  logged in; a merge queue needs your CI to run for it too (GitHub: `on: merge_group`; GitLab: merge train
+  pipelines).
+- `/discipline:upgrade` applies the template merges above (step 3), the DAG runner's files (step 3), the
+  configs' migration and the delivery choice with the `commits` settings and the `.agents/WORKING.md` entry it
+  brings (step 4), and changes nothing else for this release.
 
 ## 0.8.1 (2026-12-17)
 

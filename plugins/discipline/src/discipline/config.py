@@ -1,8 +1,12 @@
 """The config files people edit, read in one place (docs/proposals/configs-in-yaml.md §3.3, §3.5, §3.6).
 
     profile   .agents/profile.yaml          what kind of product this is (`discipline lenses`)
-    project   .claude/review/project.yaml   the gate, the affected gate, the build, commit and delivery policy
-    units     .claude/review/units.yaml     the review units, their globs, lenses and context
+    project   .discipline/project.yaml      the gate, the affected gate, the build, commit and delivery policy
+    units     .discipline/units.yaml        the review units, their globs, lenses and context
+
+Where each one is comes from `paths` (one table of locations): the new place if the config is there, else
+its pre-0.9 place (`.claude/review/project`, `.claude/review/units`) if it is there, else the new place; the
+`.yaml`/`.json` rule below applies inside the folder chosen.
 
 Each is YAML (`yamlconf`, the strict subset of YAML 1.2). Until 1.0 the older `.json` file is still read
 when the YAML file is missing, and `discipline check` warns about it (`old_format`); both present is an
@@ -34,15 +38,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import yamlconf
+from . import paths, yamlconf
 
-# The configs by name, repository-relative and without the extension: `<path>.yaml`, else `<path>.json`.
+# The configs by name, built from `paths.LOCATIONS`: each one's places (new, old), repository-relative and
+# without the extension (`<path>.yaml`, else `<path>.json`); the place in use is `paths.rel`'s.
 # project-owned-lenses adds `.agents/lenses` here, and harness-independence phase 2 its pipelines.
-CONFIGS: dict[str, str] = {
-    "profile": ".agents/profile",
-    "project": ".claude/review/project",
-    "units": ".claude/review/units",
-}
+PLACES: dict[str, tuple[str, str]] = {n: (paths.LOCATIONS[n].new, paths.LOCATIONS[n].old)
+                                      for n in ("profile", "project", "units")}
+# Each config's pre-0.9 base, the one the hooks' copy (`readonly_guard.CONFIG_BASES`) still names until
+# the hooks read both places (docs/proposals/agents-md-and-discipline-home.md §6 step 5).
+CONFIGS: dict[str, str] = {n: old for n, (_new, old) in PLACES.items()}
 
 MISSING = object()
 
@@ -70,28 +75,38 @@ def _root(root: Path | str | None) -> Path:
     return review.ROOT
 
 
-def names(name: str) -> tuple[str, str]:
-    """(the YAML file, the older JSON file) of config `name`, repository-relative."""
-    base = CONFIGS[name]
+def _pair(base: str) -> tuple[str, str]:
     return f"{base}.yaml", f"{base}.json"
 
 
+def names(name: str, root: Path | str | None = None) -> tuple[str, str]:
+    """(the YAML file, the older JSON file) of config `name`, repository-relative, in the place in use at
+    `root` (`paths.rel`: the new place, else the old one if the config is there)."""
+    return _pair(paths.rel(name, _root(root)))
+
+
+def all_names(name: str) -> tuple[str, ...]:
+    """Every file config `name` may be, repository-relative: both names in both places, the new place first.
+    A file in the place not in use yet is the config as soon as it is written (`paths.rel` prefers it)."""
+    return tuple(dict.fromkeys(n for place in PLACES[name] for n in _pair(place)))  # a config in one place: once
+
+
 def of(rel_path: str) -> str | None:
-    """The config whose file (either name) `rel_path` is, None when it is none."""
-    return next((n for n in CONFIGS if rel_path in names(n)), None)
+    """The config whose file (either name, in either place) `rel_path` is, None when it is none."""
+    return next((n for n, places in PLACES.items() for b in places if rel_path in _pair(b)), None)
 
 
 def alike(rel_path: str) -> tuple[str, ...]:
-    """`rel_path` and, for a config file, its other name: a task that owns `units.json` owns `units.yaml`."""
-    name = of(rel_path)
-    return names(name) if name else (rel_path,)
+    """`rel_path` and, for a config file, its other name in the same place: a task that owns `units.json`
+    owns `units.yaml`."""
+    return next((_pair(b) for places in PLACES.values() for b in places if rel_path in _pair(b)), (rel_path,))
 
 
 def path(name: str, root: Path | str | None = None) -> Path:
     """The file of config `name` in use: the YAML file, else the JSON file, else the YAML file a new one
     would be."""
     base = _root(root)
-    yaml_rel, json_rel = names(name)
+    yaml_rel, json_rel = names(name, base)
     if not (base / yaml_rel).is_file() and (base / json_rel).is_file():
         return base / json_rel
     return base / yaml_rel
@@ -105,13 +120,14 @@ def rel(name: str, root: Path | str | None = None) -> str:
 def exists(name: str, root: Path | str | None = None) -> bool:
     """Whether config `name` has a file (YAML or JSON): a file test, nothing parsed."""
     base = _root(root)
-    return any((base / r).is_file() for r in names(name))
+    return any((base / r).is_file() for r in names(name, base))
 
 
 def old_format(root: Path | str | None = None) -> list[str]:
     """The configs still read from their JSON file (no YAML file next to it), repository-relative."""
     base = _root(root)
-    return [names(n)[1] for n in CONFIGS if (base / names(n)[1]).is_file() and not (base / names(n)[0]).is_file()]
+    return [json_rel for yaml_rel, json_rel in (names(n, base) for n in CONFIGS)
+            if (base / json_rel).is_file() and not (base / yaml_rel).is_file()]
 
 
 def old_format_warnings(root: Path | str | None = None) -> list[str]:
@@ -138,7 +154,7 @@ def parse(text: str, source: str) -> tuple[object, dict]:
 
 def _read(name: str, root: Path) -> tuple[str, str] | None:
     """(text, repository-relative file) of config `name` in the working tree at `root`; None without one."""
-    yaml_rel, json_rel = names(name)
+    yaml_rel, json_rel = names(name, root)
     found = [r for r in (yaml_rel, json_rel) if (root / r).is_file()]
     if len(found) == 2:
         raise _both(yaml_rel, json_rel)
@@ -165,7 +181,8 @@ def load(name: str, root: Path | str | None = None, default=MISSING, validate: b
     found = _read(name, _root(root))
     if found is None:
         if default is MISSING:
-            raise ConfigError(f"{names(name)[0]} is missing", names(name)[0], reason="missing")
+            yaml_rel = names(name, root)[0]
+            raise ConfigError(f"{yaml_rel} is missing", yaml_rel, reason="missing")
         return default
     return _finish(name, found[0], found[1], validate)
 
@@ -218,9 +235,14 @@ def load_at(tree: str, name: str, default=MISSING, validate: bool = True, root: 
     if not tree:
         return load(name, root, default, validate)
     base = _root(root)
-    yaml_rel, json_rel = names(name)
-    texts = {r: _blob(tree, r, base) for r in (yaml_rel, json_rel)}
-    found = [r for r, data in texts.items() if data is not None]
+    for place in PLACES[name]:  # the new place in that tree, else the old one (a tree from before 0.9)
+        yaml_rel, json_rel = _pair(place)
+        texts = {r: _blob(tree, r, base) for r in (yaml_rel, json_rel)}
+        found = [r for r, data in texts.items() if data is not None]
+        if found:
+            break
+    else:
+        yaml_rel = _pair(PLACES[name][0])[0]
     if len(found) == 2:
         raise _both(yaml_rel, json_rel)
     if not found:
@@ -356,7 +378,7 @@ def append_in_place(name: str, edits: list[tuple[tuple, list]], root: Path | str
     base = _root(root)
     found = _read(name, base)
     if found is None:
-        raise ConfigError(f"{names(name)[0]} is missing", names(name)[0], reason="missing")
+        raise ConfigError(f"{names(name, base)[0]} is missing", names(name, base)[0], reason="missing")
     source = found[1]
     text = yamlconf.read_file(base / source)
     value = parse(text, source)[0]
@@ -868,6 +890,7 @@ def report(root: Path | str | None = None) -> Report:
     left to `lenses.validate`, which reports them with its value checks."""
     base = _root(root)
     out = Report(old=old_format_warnings(base))
+    out.issues += [Issue(PROBLEM, "layout", m) for m in paths.both_places(base)]
     for name in CONFIGS:
         try:
             found = _read(name, base)
@@ -922,11 +945,11 @@ def _uncommented(value, path_: tuple, comments: dict):
 def template_file(name: str) -> Path | None:
     """The plugin's bootstrap template of config `name` (its YAML file), None when the plugin has none."""
     from . import init  # noqa: PLC0415  (init imports this module)
-    yaml_rel = names(name)[0]
-    for src, dst in init.MAPPING:
-        if src.endswith("/") and yaml_rel.startswith(dst):
-            file = init.templates() / (src + yaml_rel[len(dst):])
-            return file if file.is_file() else None
+    for yaml_rel in (_pair(b)[0] for b in PLACES[name]):  # wherever init writes it
+        for src, dst in init.MAPPING:
+            if src.endswith("/") and yaml_rel.startswith(dst):
+                file = init.templates() / (src + yaml_rel[len(dst):])
+                return file if file.is_file() else None
     return None
 
 
@@ -1011,7 +1034,7 @@ def migrate(root: Path | str | None = None, dry_run: bool = False, show=print) -
     base = _root(root)
     ok, any_found = True, False
     for name in CONFIGS:
-        yaml_rel, json_rel = names(name)
+        yaml_rel, json_rel = names(name, base)
         has_yaml, has_json = (base / yaml_rel).is_file(), (base / json_rel).is_file()
         if not has_json:
             if has_yaml:
@@ -1060,8 +1083,8 @@ def migrate(root: Path | str | None = None, dry_run: bool = False, show=print) -
     return 0 if ok else 1
 
 
-CONFIG_HELP = """The config files people edit (.agents/profile.yaml, .claude/review/project.yaml,
-.claude/review/units.yaml).
+CONFIG_HELP = """The config files people edit (.agents/profile.yaml, .discipline/project.yaml,
+.discipline/units.yaml; before 0.9 .claude/review/project.yaml and .claude/review/units.yaml).
 
     discipline config migrate [--dry-run]
 

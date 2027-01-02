@@ -121,7 +121,7 @@ not built yet. The CLI can already run the loops itself, with Claude Code as the
 and review loops as a graph in the CLI (the [DAG runner](docs/proposals/dag-runner.md)), outside a
 Claude Code session or several at once: each run works in a worktree and branch of its own
 (`.discipline/worktrees/<run>/`), claims the tasks and units it takes so runs don't collide, and
-delivers each gated commit to its target branch by merge. A run is detached unless `--foreground`, and
+delivers each gated commit to its target branch (by merge unless you choose otherwise, below). A run is detached unless `--foreground`, and
 takes an optional budget (`--budget steps=N,minutes=M,usd=X`). Follow runs with `discipline run status`
 (`--watch` to keep it on screen: progress, cost so far, stalls and an ETA from earlier runs), stop one
 with `discipline run stop` and continue it with `discipline run resume`; `discipline run deliver` retries
@@ -131,6 +131,33 @@ pipelines show`, `discipline pipelines init`, `discipline pipelines diff --defau
 no copy can drop; `discipline init` writes them, to be committed, and keeps `.discipline/runs/` and
 `.discipline/worktrees/` out of git. Inside a Claude Code session, `/discipline:build-loop` and `/discipline:review-loop`
 stay on the workflows until the runner has been measured against them.
+
+**How work reaches your branch (delivery).** A run's work gets to the target branch the way the
+`delivery:` block in `.claude/review/project.yaml` says. Without one, a run merges each gated batch into
+the target as it is made, as before; nothing changes until you choose. The choices, in plain words:
+- **Merge** (the default, `unit: run`, `via: merge`): each gated batch lands on the target when it is
+  done. Right for projects that release on tags or by hand, where the target isn't what users run.
+- **Rebase** (`integrate: rebase`): the same, with a linear history; each rebased commit passes the gate
+  again before the target moves, and the old commit IDs stay traceable.
+- **A branch per proposal** (`unit: proposal`): the tasks of a proposal collect on
+  `discipline/proposal/<name>`, and the target gets them only when the last one is done, as one squashed,
+  gated commit with every task's trailers if you add `integrate: squash`.
+- **Pull or merge requests** (`via: pr`): the run pushes its branch (or the proposal's) and opens or
+  updates a pull request on GitHub (with `gh`) or a merge request on GitLab (with `glab`), its
+  description written from the records: the tasks, the review's outcome, the assumptions built, the
+  gate that ran, cost and time. Your CI checks it and a person merges it, unless `autoMerge: true` lets
+  it merge itself once its checks pass, through GitHub's merge queue or GitLab's merge train with `queue:
+  merge-queue`. Without `autoMerge` a person merges it or adds it to the queue (`discipline check` warns
+  about `queue: merge-queue` with `autoMerge` off). The run never moves the target itself. Right when every commit on the target
+  reaches users.
+
+Agents push only when `commits.push` is `agent`, never forced, so `via: pr` needs that setting; a pull
+or merge request pushes only the run's own `discipline/` branches, never the target. To choose, run `/discipline:upgrade` (or `/discipline:bootstrap` in a new repository): it
+runs `discipline delivery detect`, which reads your CI files and says whether they deploy on every
+push to the target, release on tags, or can't tell; it asks "Does every commit on <target> reach
+users?" only when it can't tell, and writes the block only with your answer. Whatever the mode,
+read-only reviewers work in a copy pinned at what they review, and an agent that stops half-way leaves
+its files as a checkpoint the repair starts from.
 
 **Permissions, in plain words.** Agents run with their harness's full permissions: the runner starts
 Claude Code with its permission prompts skipped, since no one is there to answer them. discipline
@@ -489,7 +516,7 @@ repair, or at the usage or task limit, and reports what waits and why. With `bui
 don't overlap are built in parallel git worktrees and brought back one at a time as patches; the
 builders report their assumptions instead of writing them, so nothing races. The build loop only
 commits when `commits.by` in `.claude/review/project.yaml` is `agent`, and only through the gate. It
-pushes only when `commits.push` is `agent` (the user pushes by default): after each commit, `discipline
+pushes only when `commits.push` is `agent` (`user`, the default, leaves pushing to people): after each commit, `discipline
 build push` sends the branch to its upstream, never forced and never to the default branch unless
 `commits.pushDefault` is true; a failed push stops the loop and the commit stays. `discipline check`
 fails when `commits.by` or `commits.push` disagrees with the policy in `.agents/WORKING.md` "Git", and
@@ -1105,6 +1132,7 @@ trailers or without a `Verified:` line, over-budget handover files.
 | `discipline lenses new NAME --why R` | Add a lens of the project's own: its checklist, profile entry and review-context section. |
 | `discipline pipelines show · init · diff` | The pipeline files the DAG runner executes (the workflows stay the default in a Claude Code session): `show [build\|review]` prints the pipeline in effect and where it came from (`.discipline/pipelines/<name>.yaml`, else the plugin's default); `init` writes the defaults into `.discipline/pipelines/`, filled from the project's settings, never overwriting a file; `diff --default` prints the project's copy against the current default. `discipline check` runs the fixed rules on the project's copies. |
 | `discipline run build · review · status · stop · resume · deliver · doctor` | The build and review loops run as a graph in the CLI (the DAG runner; the workflows stay the default in a Claude Code session): `build [--proposal P ...]` and `review` start a run in a worktree and branch of its own (`--proposal` builds and slices only those proposals' tasks), detached unless `--foreground`, with an optional `--budget steps=N,minutes=M,usd=X` and the usage guard (`--stop-at`, `--stop-at-5h`, on Claude Code only); `status [RUN] [--watch] [--json]` lists the runs, or one run's nodes, with progress, cost, stalls and an ETA; `stop` ends a run's agents and leaves it resumable; `resume` continues a stopped or crashed run from its events; `deliver` retries a delivery that waited; `doctor` probes each mapped runner headless in a throwaway worktree. |
+| `discipline delivery detect [--target BRANCH] [--json]` | What the CI files say about how work reaches users, each finding with its file and line: deploys on every push to the target, releases on tags, or can't tell; and the `delivery:` block that follows. It writes nothing: bootstrap and `/discipline:upgrade` show it and ask only when it can't tell. |
 | `discipline work [--list]` | This branch's work file, created if missing; or every branch in flight, from git. |
 | `discipline spec-rules` · `ai-evals` · `handover` | The individual checks, with details. |
 | `discipline doc engineering · working · stack · bootstrap · upgrade · answers · retro · tasks` | The guides, as text (for subagents and outside Claude Code). |

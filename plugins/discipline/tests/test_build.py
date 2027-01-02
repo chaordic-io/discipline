@@ -2222,6 +2222,22 @@ class WidenTest(unittest.TestCase):
             self.assertIn(f"{path}: the gate's own definition ({file}) judges a change from before it (docs/SPEC.md §6.3)",
                           self.refused("src/core/ok.py", path), path)
 
+    def test_the_gate_definition_in_the_place_not_in_use_yet_is_refused(self):
+        # Regression: on the pre-0.9 layout the gate's definition listed only `.claude/review/`, so a builder
+        # could widen to `.discipline/project.yaml`, which once written is the config in use (docs/SPEC.md §6.3).
+        r = self.repo
+        self.assertTrue((r.root / ".claude/review/units.yaml").exists() or (r.root / ".claude/review/units.json").exists())
+        self.assertFalse((r.root / ".discipline/project.yaml").exists() or (r.root / ".discipline/units.yaml").exists())
+        units = r.read_config("units")
+        units["roots"] = ["src/", "tests/", ".discipline/"]  # so only the gate-definition check can refuse it
+        r.write_config("units", units)
+        for path, file in ((".discipline/project.yaml", ".discipline/project.yaml"),
+                           (".discipline/units.yaml", ".discipline/units.yaml"),
+                           (".discipline/units.json", ".discipline/units.yaml"),  # one config, two names
+                           (".discipline/", ".discipline/units.yaml")):
+            self.assertIn(f"{path}: the gate's own definition ({file}) judges a change from before it (docs/SPEC.md §6.3)",
+                          self.refused("src/core/ok.py", path), path)
+
     def test_the_review_state_docs_and_paths_outside_the_roots_are_refused(self):
         err = self.refused(".claude/review/ledger.jsonl")
         self.assertIn(".claude/review/ledger.jsonl: the loop's state (.claude/review/, .claude/build/)", err)

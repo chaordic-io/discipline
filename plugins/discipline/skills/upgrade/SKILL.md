@@ -42,6 +42,21 @@ disable-model-invocation: true
    saying whether git still has it. A config it kept (exit 1) says why: both files present (delete the
    one the user doesn't want, then run it again), a JSON file that doesn't parse or fails the schema (fix it, then
    run it again). Do this before the steps below, which edit the configs.
+   **Delivery** (0.9.0): a project whose `.claude/review/project.yaml` has no `delivery:` block keeps
+   phase 2's behaviour (a run merges into its target) until this step asks; a block that is there is the
+   project's: never change it unasked (show it next to what detection says when they differ). Run
+   `discipline delivery detect` and show what it found, each with its file and line: "deploys on every
+   push to <target>", "releases on tags", or "can't tell". Ask "Does every commit on <target> reach
+   users?" only when it says "can't tell"; otherwise show the block it gives for the user to confirm or
+   correct. This is bootstrap's question 1c (`skills/bootstrap/SKILL.md`), asked and recorded the same
+   way. Write `delivery:` only with the user's answer: every commit ships: `unit: proposal`, `via:
+   pr`; tags ship (or releases by hand): `unit: run`, `via: merge`; no answer: `unit: proposal`, `via: pr`, with a YAML comment
+   above the block saying why (no answer, so the safe side: unfinished work never reaches the target).
+   `via: pr` pushes the run's branch: it needs `commits.push: agent` and a git remote, so when either is
+   missing say so and let the user choose between agents pushing (`commits.push: agent`) and `unit:
+   proposal`, `via: merge`. Set `commits.granularity` to match the unit (`proposal` with `unit: proposal`,
+   `task` with `unit: run`); `discipline check` warns when they disagree. Record the answer, dated, in
+   `.agents/WORKING.md` "Git", and a change of granularity or of who pushes as a dated entry there.
 5. **Profile and lenses:** answer any new profile fields, then `discipline lenses apply`; add newly
    enabled lenses to the units where they apply and fill their sections of
    `.agents/review-context.md`. **Reserved lens names:** a custom lens may not be named `builder` or

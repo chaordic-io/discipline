@@ -104,7 +104,10 @@ class LoadTest(unittest.TestCase):
         with self.assertRaises(config.ConfigError) as e:
             config.load("units", self.f.root)
         self.assertEqual(e.exception.reason, "missing")
-        self.assertEqual(config.path("units", self.f.root), self.f.root / UNITS_YAML, "a new file would be YAML")
+        # A new file goes to the new place, `.discipline/` (docs/proposals/agents-md-and-discipline-home.md
+        # §3.1, accepted 2027-01-01: "else the new one (what a new file gets)"); before it, `.claude/review/`.
+        self.assertEqual(config.path("units", self.f.root), self.f.root / ".discipline/units.yaml",
+                         "a new file would be YAML, in the new place")
         self.assertFalse(config.exists("units", self.f.root))
 
     def test_the_names_of_a_config_are_alike(self):
@@ -113,6 +116,20 @@ class LoadTest(unittest.TestCase):
         self.assertEqual(config.alike("src/units.json"), ("src/units.json",))
         self.assertEqual(config.of(PROFILE_YAML), "profile")
         self.assertIsNone(config.of(".claude/review/ledger.jsonl"))
+        # the new place's names are the config's too, each alike with its pair in the same place
+        self.assertEqual(config.of(".discipline/units.json"), "units")
+        self.assertEqual(config.alike(".discipline/units.json"), (".discipline/units.yaml", ".discipline/units.json"))
+        self.assertIsNone(config.of(".discipline/review/units.yaml"))
+
+    def test_all_names_of_a_config_are_both_names_in_both_places_whatever_is_in_use(self):
+        self.assertEqual(config.all_names("units"), (".discipline/units.yaml", ".discipline/units.json",
+                                                     UNITS_YAML, UNITS_JSON))
+        self.assertEqual(config.all_names("project"), (".discipline/project.yaml", ".discipline/project.json",
+                                                       ".claude/review/project.yaml", ".claude/review/project.json"))
+        self.assertEqual(config.all_names("profile"), (PROFILE_YAML, ".agents/profile.json"))  # one place: once
+        for name in config.PLACES:  # every name is the config's, and names() in use is among them
+            self.assertTrue(all(config.of(n) == name for n in config.all_names(name)), name)
+            self.assertTrue(set(config.names(name, self.f.root)) <= set(config.all_names(name)), name)
 
     def test_a_yaml_error_names_the_file_and_line(self):
         self.f.write(UNITS_YAML, "roots:\n  - src/\nunits: &a []\n")

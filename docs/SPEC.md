@@ -104,16 +104,44 @@ naming the file and the line, never a value read some other way.
   line and what to change by hand, and writes nothing. The result is read back before it is written and
   must be the old value with only that path changed. The whole file is never rewritten.
 
+**Where discipline's files are.** One table of named locations, `paths.py`
+(docs/proposals/agents-md-and-discipline-home.md §3.1, Q-a 3 (a), Q-a 5 (a)), gives each location its new
+place and its old (pre-0.9) one:
+
+| Name | New | Old |
+|---|---|---|
+| `instructions` | `AGENTS.md` | `CLAUDE.md` |
+| `project` (config) | `.discipline/project` | `.claude/review/project` |
+| `units` (config) | `.discipline/units` | `.claude/review/units` |
+| `review` (records) | `.discipline/review/` | `.claude/review/` |
+| `build` (scratch) | `.discipline/build/` | `.claude/build/` |
+| `profile` (config) | `.agents/profile` | unchanged |
+
+- **The place in use** (`paths.get(name, root)`): the new place if the location exists there, else the old
+  one if it exists there, else the new one (where a new file goes). A config exists when its `.yaml` or its
+  `.json` file does; the loader's YAML-first rule below applies inside the folder chosen. Through 0.9.x
+  every reader falls back to the old place; 0.10.0 stops reading old places, with a migration note.
+- **Both places:** a config or the review records present in both places is a `discipline check` problem
+  (section "layout") naming both, the new one being the one read: "move the rest with `discipline
+  migrate`". The old records folder `.claude/review/` holding only the old configs is not a second place
+  for the records. `CLAUDE.md` beside `AGENTS.md` and the build scratch in both places are not problems
+  (assumed 2027-01-02, not confirmed; `CLAUDE.md` stays as the file that imports `AGENTS.md`, and the
+  scratch is git-ignored and recreated).
+- `config.CONFIGS` and the loader are built from the table; the readers of the review records, the build
+  scratch and the instruction file move to it in the proposal's later steps (§6 steps 2 to 5).
+
 **The config files and their loader.** The three configs people edit are read through one loader,
 `config.py` (docs/proposals/configs-in-yaml.md §3.3, §3.5, §3.6; Q1 (a), Q4 (a)): the profile
-`.agents/profile.yaml`, the project's settings `.claude/review/project.yaml` and the review units
-`.claude/review/units.yaml`. No other module reads them, names their paths or parses them itself.
+`.agents/profile.yaml`, the project's settings `.discipline/project.yaml` (before 0.9
+`.claude/review/project.yaml`) and the review units `.discipline/units.yaml` (before 0.9
+`.claude/review/units.yaml`), each in the place "Where discipline's files are" gives. No other module
+reads them, names their paths or parses them itself.
 - **YAML first:** `<name>.yaml` is read; while it is missing, the older `<name>.json` is read, until 1.0,
   and `discipline check` warns "`<file>.json` is the old format: run `discipline config migrate`" (a
   warning, never a failure). Both present is an error naming both ("two sources of truth"). Neither
   present is the reader's default (no units: nothing configured). Messages name the file in use.
 - **At a git tree** (the checks that come from before the change, §6.3): the YAML file in that tree,
-  else its JSON file there, so a base from before a project migrated and a working tree after it compare
+  else its JSON file there, in the config's new place in that tree, else in its old one, so a base from before a project migrated and a working tree after it compare
   by value: the migration alone edits no check and makes no unit stale.
 - **Read on use:** the units are read when a command first needs them, not at import, so a broken file
   is reported by the command (the file and the line) and by `discipline check`, never as a traceback.
@@ -1036,10 +1064,14 @@ runs get their own worktrees already in this phase, and the runner needs no sand
 (`plugins/discipline/workflows/build-loop.js`, `review-loop.js`, on Claude Code's workflow runtime) stay
 the default until phase 3's benchmark compares them with the runner (harness-independence §Q-a 3):
 `/discipline:build-loop` and `/discipline:review-loop` run them, and Claude Code is the only harness
-either runs on so far. The benchmark, the adapters for Copilot and Pi, a worktree for every node
-with rebase, squash and pull-request delivery, `AGENTS.md` and `.discipline/` as the method's home, the
-retro's triggers and autonomy, starting on acceptance, and then the adapters for Codex and Antigravity
-are later phases, each a proposal of its own, in that order (harness-independence §7).
+either runs on so far. Phase 5 (docs/proposals/node-worktrees-and-delivery.md, built ahead of phase 4: decision
+docs/decisions/2027-01-01-phases-5-8-are-built-before-phase-4-which-waits-for-the-pilo.md) adds to the runner a pinned worktree for every read-only node, checkpoints for writing nodes, and
+delivery by proposal branch and squash, by rebase gated per commit, and by pull or merge request on GitHub
+and GitLab with merge queues, chosen in the `delivery:` settings after detecting, then asking (§6.9
+"Delivery, in one view"); its live runs against real GitHub and GitLab repositories are its last step, still
+to come. The benchmark, the adapters for Copilot and Pi, `AGENTS.md` and `.discipline/` as the method's
+home, the retro's triggers and autonomy, starting on acceptance, and then the adapters for Codex and
+Antigravity are later phases, each a proposal of its own, in that order (harness-independence §7).
 
 **What phase 1 built** (tasks harness-independence/01 to 04), the groundwork every later phase needs,
 in the CLI and its records, so it holds whatever runs the agents:
@@ -1082,8 +1114,10 @@ sandbox). In one view, each part described below:
   the Claude Code adapter and a fake runner for tests, roles mapped to runners in `runners:`, and a role
   its runner can't meet refused before anything starts.
 - **Permissions** (below).
-- **Worktrees and delivery** ("Run worktrees, claims and delivery"): a worktree and branch per run,
-  claims in git's common directory, each gated commit delivered to the target by merge, one at a time.
+- **Worktrees and delivery** ("Delivery, in one view", "Run worktrees, claims and delivery"): a worktree and
+  branch per run, claims in git's common directory, each gated commit delivered to the target, one at a time:
+  by merge unless the `delivery:` settings choose a proposal branch, a squash, a rebase or a pull or merge
+  request (phase 5); read-only nodes on pinned worktrees, and checkpoints of writing nodes that didn't finish.
 - **Pipeline files** ("Pipeline files"): `.discipline/pipelines/build.yaml` and `review.yaml`, a full copy
   of what runs, with fixed rules no copy can drop.
 - **What runs** ("The executor", "The build pipeline", "The review pipeline"): the workflows' control flow
@@ -1351,6 +1385,43 @@ sandbox). In one view, each part described below:
   In a repository set up earlier, `/discipline:upgrade` runs `discipline init` (or `discipline pipelines
   init` and adds the two lines); the gate cache's move needs nothing.
 
+#### Delivery, in one view (phase 5; docs/proposals/node-worktrees-and-delivery.md, task 08)
+
+How a run's gated work reaches the target branch, in plain words; each part is specified in "Run worktrees,
+claims and delivery" below, where the rules are.
+- **The settings:** `delivery: {target, unit, via, integrate, queue, autoMerge, forge}` in the project settings.
+  With no `delivery:` block a run does exactly what phase 2 did: each gated commit is merged into the branch the
+  runs were started from (a fast-forward, or a merge commit gated on its own tree). Nothing changes for a project
+  until it writes the block (§Q-a 1): `/discipline:upgrade` asks and writes it, bootstrap does for a new one.
+- **The modes:**
+
+  | Setting | What happens | For |
+  |---|---|---|
+  | `unit: run`, `via: merge` (no block) | each gated batch merged into the target as it is made | projects that release on tags, or by hand |
+  | `integrate: rebase` | the run's commits rebased onto the target, each gated again on its new tree before the target moves, the old-to-new map recorded | a linear history with every commit gated |
+  | `unit: proposal` | batches land on `discipline/proposal/<name>`; the target gets the proposal only once its last task is done | projects where unfinished work must not reach the target |
+  | `unit: proposal`, `integrate: squash` | that landing as one gated commit with every task's trailers, each task's tree pinned | one commit per feature in the history |
+  | `via: pr` | the branch pushed and a pull request (GitHub, `gh`) or merge request (GitLab, `glab`) opened or updated, its body written from the records; the run never moves the target | projects where every commit on the target ships |
+  | `autoMerge: true` | the request set to merge itself once its required checks pass | teams that let CI decide |
+  | `queue: merge-queue` | with `autoMerge`, the request enters GitHub's merge queue or GitLab's merge train | targets protected by a queue |
+
+  A person merges a pull or merge request unless `autoMerge` is on (§Q-a 2). Combinations that can't work are
+  `discipline check` problems, one line each.
+- **Pushing follows `commits.push`** (§Q-a 3, 8): a run pushes only when the project lets agents push
+  (`commits.push: agent`), never forced, and the default branch only when `commits.pushDefault` allows it. `via:
+  pr` pushes a branch, so it needs `commits.push: agent`, and pushes only the runner's own `discipline/` branches,
+  never the target or the remote's default branch. Who pushes is a project's setting, never a rule of the method.
+- **Node worktrees and checkpoints:** every read-only node (reviewer, skeptic, second verifier, delta reviewer)
+  works in a worktree of its own pinned at what it reviews, so an edit it makes never reaches the run; a writing
+  node that doesn't finish leaves its files as a tree under `refs/discipline/checkpoints/`, never a commit, and
+  its repair or a resume starts from it.
+- **Detect, then ask:** `discipline delivery detect` reads the project's CI and says whether it deploys on every
+  push to the target, releases on tags, or can't tell; bootstrap and `/discipline:upgrade` show that and ask
+  "Does every commit on <target> reach users?" only when it can't tell. Every commit ships: `unit: proposal`,
+  `via: pr`; tags ship: `unit: run`, `via: merge`; no answer: the safe side, `unit: proposal`, `via: pr`.
+- **This repository** keeps phase 2's delivery, no `delivery:` block (`unit: run`, `via: merge`: it releases on
+  tags; §Q-a 8), with `commits.push: user` as its setting.
+
 #### Run worktrees, claims and delivery (task dag-runner/06, `worktrees.py`)
 
 What lets several runs go at once (the proposal's §3.6; decision
@@ -1427,8 +1498,7 @@ docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner
   `granularity: proposal`), naming both: `delivery.unit` decides, and when `queue: merge-queue` with `via: pr` has
   `autoMerge` off ("Merge queues" below). Nothing is checked without a `delivery:`
   block, nor the granularity when it gives no `unit`. The build pipeline's `deliver` stage is filled from these settings
-  ("Pipeline files"). The deliveries other than phase 2's and the proposal branches below arrive with the
-  later tasks of that proposal.
+  ("Pipeline files").
 - **Proposal branches and their landing** (`unit: proposal`; node-worktrees-and-delivery §3.2, task 02,
   `worktrees.start_on_proposal`, `land_proposal`; the build pipeline reads `unit` and `integrate` from its
   `deliver` stage):
@@ -1607,6 +1677,43 @@ docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner
     must use the `merge_group` event); GitLab's merge trains documentation (Merge or Set to auto-merge adds a merge
     request to the train) and `glab mr merge`'s generated documentation (its flags). Not yet run against a real
     queue or train **(verify, step 9's live run)**.
+- **Detect, then ask** (node-worktrees-and-delivery §3.6, §Q-a 1, task 07; `delivery.py`): `discipline delivery detect
+  [--target BRANCH] [--json]` reads the CI files it knows, GitHub Actions (`.github/workflows/*.yml`, `*.yaml`) first,
+  then GitLab CI (`.gitlab-ci.yml`), and says one of "deploys on every push to <target>", "releases on tags" or
+  "can't tell", each finding with its file and line, and the `delivery:` block that follows: every commit ships,
+  `unit: proposal`, `via: pr`; tags ship, `unit: run`, `via: merge`; can't tell, none, and the question "Does every
+  commit on <target> reach users?". It writes nothing and exits 0 whatever it finds (2 on a bad argument).
+  - **The target:** `--target`, else `delivery.target`, else the branch checked out in the primary worktree, else
+    the default branch.
+  - **Deploys:** a workflow or job counts when it has an `environment:`, uses an action or runs a command known to
+    deploy or publish (`npm publish`, `gh release create`, `kubectl apply`, a command with the word deploy, ...), or
+    its job, workflow or file name says deploy, release, publish or ship; in GitLab also a `deploy`-like stage or
+    the `pages` job. One that runs on pushes but deploys nothing it recognises is listed as `ci` and not counted
+    (assumed 2027-01-02, not confirmed; docs/assumptions/node-worktrees-and-delivery.md#a32).
+  - **GitHub triggers:** `push` with no filter, or a `branches` filter matching the target (the last matching
+    pattern decides, `!` negating) or a `branches-ignore` that doesn't, is a push to the target; `push` with only
+    `tags` filters, and `release`, are tags; `workflow_run` with `branches` matching the target is a push. Other
+    events (`workflow_dispatch`, `schedule`, `pull_request`) are neither.
+  - **GitLab jobs** (hidden `.` jobs and the reserved keys skipped; `when: manual` jobs and rules not counted):
+    `rules` with an `if` comparing `$CI_COMMIT_BRANCH` or `$CI_COMMIT_REF_NAME` to the target (`==` a string,
+    `=~` a regex, or `$CI_DEFAULT_BRANCH` when the target is the default branch), or a rule with no `if`, is a
+    push; `$CI_COMMIT_TAG` is tags; `only` (or `only: refs`) naming the target, `branches` or `tags` likewise,
+    `except` taking them away; a job with neither `rules` nor `only` runs on every pipeline, pushes and tags.
+  - **The verdict:** a push finding makes it "deploys on every push"; else a tags finding "releases on tags",
+    unless a CI file it doesn't read is there (CircleCI, Jenkins, Travis, Azure Pipelines, Bitbucket, Drone,
+    Buildkite, Woodpecker, Cloud Build): then "can't tell", naming it, as that one may deploy on push (assumed 2027-01-02, not confirmed; docs/assumptions/node-worktrees-and-delivery.md#a33); else
+    "can't tell" with why (no CI file it knows, or nothing it read deploys).
+  - **The file format:** CI files are read as a tolerant outline (mappings, lists, scalars and their lines by
+    indentation; block scalars and flow lists kept; what it doesn't understand skipped, never an error), not by
+    the strict config reader, which refuses their YAML on purpose.
+  - **JSON:** `{target, verdict (push | tags | unknown), says, reason, findings: [{kind (push | tags | ci), file, line,
+    what}], read, unread, delivery ({unit, via} or null), question ("" unless it can't tell)}`.
+  - **Bootstrap and `/discipline:upgrade`** run it and show what it found; they ask the question only when it
+    can't tell, else show the block it gives to be confirmed or corrected, and write `delivery:` only with the
+    person's answer; no answer writes `unit: proposal`, `via: pr` with a YAML comment saying why. Where `via: pr`
+    can't work (no `commits.push: agent`, or no git remote) they say so and offer agents pushing or `unit:
+    proposal`, `via: merge` (assumed 2027-01-02, not confirmed; docs/assumptions/node-worktrees-and-delivery.md#a34). An existing project with no `delivery:` keeps phase 2's behaviour until upgrade
+    asks (§Q-a 1), and upgrade never changes a block that is there unasked.
 - **Checked** (git 2.39, 2027-01-01, against real repositories in the tests): `git rebase` in a detached worktree
   leaves every branch where it was (with `-c rebase.updateRefs=false`); a conflict stops it with a non-zero exit,
   the unmerged files listed and `REBASE_HEAD` naming the commit; the rebased commits keep their author, author

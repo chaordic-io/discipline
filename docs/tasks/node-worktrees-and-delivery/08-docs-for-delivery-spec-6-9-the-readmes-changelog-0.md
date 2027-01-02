@@ -1,13 +1,19 @@
 ---
 title: 'Docs for delivery: SPEC §6.9, the READMEs, CHANGELOG 0.9.0 (what users should run), /discipline:working'
 proposal: docs/proposals/node-worktrees-and-delivery.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [README.md, plugins/discipline/README.md, CHANGELOG.md, plugins/discipline/skills/working/] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [node-worktrees-and-delivery/06, node-worktrees-and-delivery/07] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [§6.9]                 # the docs/SPEC.md section(s)
 acceptance: []               # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2027-01-02T00:44:38.682Z'
+base: 1faa2fa19bd1b6c128ceb7ca3fa1e706241ed299
+built: '2027-01-02T00:51:18.154Z'
+built-tree: 34758d7ec05bf2619b8a591277bead34b9b2d4a6
+units: [cli, feedback, gate, method, records, review-loop]
+blocked-by:
 ---
 
 ## Brief

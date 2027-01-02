@@ -204,12 +204,26 @@ its id `<proposal>/<NN>`. One file each, so branches and sessions never conflict
 - **The loops outside Claude Code, or several at once:** `discipline run build` and `discipline run
   review` run the same loops as a graph in the CLI, each run in a worktree and branch of its own
   (`.discipline/worktrees/<run>/`), claiming its tasks and units and delivering each gated commit to the
-  target by merge; detached unless `--foreground`, with an optional `--budget
+  target as the project's `delivery:` settings say (by merge when there are none); detached unless
+  `--foreground`, with an optional `--budget
   steps=N,minutes=M,usd=X`. Follow them with `discipline run status` (`--watch`; a run id for its
   nodes), and use `discipline run stop`, `discipline run resume` and `discipline run deliver` as it says.
   What a run does is in `.discipline/pipelines/` (`discipline pipelines show`). Its agents get their
   harness's full permissions, so start one only where that is acceptable. In a Claude Code session,
   `/discipline:build-loop` and `/discipline:review-loop` stay the way to run them.
+- **How a run's work is delivered** (`delivery:` in `.claude/review/project.yaml`; choose it with
+  `/discipline:upgrade`, which runs `discipline delivery detect` and asks only when the CI files don't
+  say): merged into the target batch by batch (`unit: run`, `via: merge`, also what no block means), or
+  rebased with every commit gated again (`integrate: rebase`); or, where unfinished work must not reach
+  the target, collected on a proposal branch (`unit: proposal`, `discipline/proposal/<name>`) that lands
+  once the proposal's last task is done, squashed into one gated commit with `integrate: squash`; or, where
+  every commit on the target reaches users, pushed as a pull request (GitHub) or merge request (GitLab)
+  with `via: pr`, which a person merges (or adds to the merge queue) unless `autoMerge` is on, through the merge queue
+  when `queue: merge-queue`. A run never
+  moves the target under `via: pr`, and pushes only when `commits.push` is `agent`: who pushes is the
+  project's setting, so read it rather than assume either way. A run ended "delivered as pull request #N"
+  is done; the request's review and CI are the people's and the forge's, and `discipline run status`
+  shows its state.
 - **Commits name what they cover,** whoever commits: `Task: <id>` and `Proposal: <name>` trailers at the
   end of the message (`discipline build commit` writes them), per task or per proposal as
   `.agents/WORKING.md` says.
@@ -332,7 +346,10 @@ checkout (separate terminals or panes, e.g. a terminal multiplexer for agents).
   pull request, put `discipline review evidence --since <the branch's start date>` in the pull
   request's description, and let CI run the gate on every pull request. The review ledger is keyed by content,
   so what was reviewed on a branch stays reviewed after a clean merge; only units whose merged content
-  differs from both sides are due again.
+  differs from both sides are due again. A run with `delivery.via: pr` does this itself: its branch (a
+  proposal branch with `unit: proposal`) is reviewed and gated before it is pushed, and its pull or merge
+  request's description is written from the records (tasks, review outcome, assumptions, the gate, cost);
+  review that request as you would a colleague's.
 - **Merges can break what git doesn't see.** Two branches that each pass the gate can fail together
   (one changes a shared helper's signature, the other adds callers of the old one). Before merging
   the second of two parallel branches, merge the default branch into it and run the gate there, or

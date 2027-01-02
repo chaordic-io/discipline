@@ -77,6 +77,10 @@
     discipline run doctor [--runner R]
                                       probe each mapped runner headless in a throwaway worktree: a
                                       write, a read-only read, a shell command, a schema answer
+    discipline delivery detect [--target BRANCH] [--json]
+                                      what the CI files say about the target: deploys on every
+                                      push to it, releases on tags, or can't tell, with file and
+                                      line and the `delivery:` block that follows; writes nothing
     discipline config migrate [--dry-run]
                                       the older JSON configs (profile, project, units) as YAML, the
                                       same value checked before the JSON file is deleted
@@ -114,6 +118,7 @@ COMMANDS = {
     "config": ("config", "main"),
     "pipelines": ("pipelines", "main"),
     "run": ("run", "main"),
+    "delivery": ("delivery", "main"),
 }
 
 
