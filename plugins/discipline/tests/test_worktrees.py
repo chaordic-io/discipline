@@ -17,9 +17,9 @@ from unittest import mock
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from discipline import frontmatter, runs, worktrees  # noqa: E402
+from discipline import frontmatter, run as run_mod, runs, worktrees  # noqa: E402
 from test_tasks import TaskRepo  # noqa: E402
-from test_team import clean_env  # noqa: E402
+from test_team import clean_env, write_config  # noqa: E402
 
 
 class Base(unittest.TestCase):
@@ -117,6 +117,22 @@ class RunWorktreeTest(Base):
         self.assertFalse((r.root / ".discipline" / "worktrees" / "r1").exists(), "nothing was built there")
         self.assertEqual(r.try_git("rev-parse", "--verify", "-q", "discipline/run/r1").returncode, 1)
         self.assertEqual(self.worktree_count(), 1)
+
+    def test_the_setup_runner_s_result_and_environment(self):
+        # One runner for a run's worktree and a read-only node's (`pin_nodes`), so both are set up alike.
+        r = self.repo
+        self.set_project(worktreeSetup="")
+        self.assertEqual(worktrees.run_setup(r.root), ("", 0, ""))
+        self.set_project(worktreeSetup="for i in $(seq 1 50); do echo line$i; done; echo ${GIT_DIR:-nogitdir}; "
+                                       "read x || echo nostdin; exit 4")
+        with mock.patch.dict(os.environ, {"GIT_DIR": "/elsewhere"}):
+            command, code, output = worktrees.run_setup(r.root)
+        self.assertEqual(code, 4)
+        self.assertTrue(command.startswith("for i in"))
+        lines = output.splitlines()
+        self.assertEqual(len(lines), 40, "the last 40 lines")
+        self.assertEqual(lines[-2:], ["nogitdir", "nostdin"], "no GIT_* leak, no standard input")
+        self.assertEqual(lines[0], "line13", "52 lines: the first 12 dropped")
 
     def test_removed_after_delivery_and_kept_when_undelivered(self):
         r = self.repo
@@ -1175,6 +1191,163 @@ class ProposalLandingTest(Base):
                              check=True, env=clean_env()).stdout.splitlines()
         self.assertEqual(out, ["Task: invoicing/01", "Task: invoicing/02", "Proposal: invoicing", "Fixes: abc123",
                                "Approved-by: A Person", "Verified: gate (cached)"])
+
+
+class NodeWorktreeTest(Base):
+    """node-worktrees-and-delivery §3.5: read-only nodes in detached worktrees of their own."""
+
+    def test_a_read_only_node_s_worktree_has_the_run_s_files_as_they_are_and_its_edit_never_reaches_the_run(self):
+        r = self.repo
+        self.set_project(worktreeSetup="touch .setup-ran && echo made > setup-made.txt")
+        run = Path(worktrees.create(r.root, "r1")["path"])
+        (run / "setup-made.txt").unlink()                             # the run's own setup made it too
+        (run / "src/a.py").write_text("changed = 1\n")              # uncommitted in the run's worktree
+        (run / "src/new.py").write_text("new = 1\n")                # a new file
+        tracked = next(p for p in r.git("ls-files", "src").split() if p != "src/a.py")
+        (run / tracked).unlink()                                      # a deleted one
+        (run / ".claude/review").mkdir(parents=True, exist_ok=True)
+        (run / ".claude/review/run.json").write_text('{"tree": "x"}')  # the plan, ignored
+        before = worktrees.tree_of(run)
+        head = self.rev("discipline/run/r1")
+        pinned = worktrees.pin_nodes(run, "r1", ["review:billing", "verify:billing"])
+        self.assertEqual((pinned["tree"], pinned["failed"]), (before, {}))
+        path = Path(pinned["nodes"]["review:billing"])
+        self.assertEqual(path, worktrees.node_worktree(r.root, "r1", "review:billing"))
+        self.assertTrue(path.is_relative_to(r.root / ".discipline" / "worktrees"))
+        self.assertEqual(((path / "src/a.py").read_text(), (path / "src/new.py").read_text()), ("changed = 1\n", "new = 1\n"))
+        self.assertFalse((path / tracked).exists())
+        self.assertTrue((path / "setup-made.txt").is_file(), "worktreeSetup runs in a node's worktree")
+        self.assertEqual((path / ".claude/review/run.json").read_text(), '{"tree": "x"}')
+        detached = subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=path, capture_output=True, env=clean_env())
+        self.assertEqual(detached.returncode, 1, "detached: no branch is checked out there")
+        self.assertIn("src/a.py", worktrees.uncommitted(path), "git diff there shows the run's uncommitted change")
+        self.assertEqual(r.git("status", "--porcelain"), "", "the person's checkout doesn't see them")
+        # A reader edits; the check names the file, removes the worktree, and the run's worktree and branch are untouched.
+        # What the setup made is not the node's: its tree is the one after the setup.
+        self.assertNotEqual(pinned["trees"]["review:billing"], before)
+        (path / "src/a.py").write_text("a reader's edit\n")
+        checked = worktrees.unpin_nodes(r.root, "r1", pinned["trees"])
+        self.assertEqual(checked["changed"], {"review:billing": ["src/a.py"]})
+        self.assertEqual((run / "src/a.py").read_text(), "changed = 1\n")
+        self.assertEqual(self.rev("discipline/run/r1"), head)
+        self.assertFalse(path.exists())
+        self.assertFalse((r.root / ".discipline/worktrees" / worktrees.NODES / "r1").exists())
+        self.assertEqual(self.worktree_count(), 2, "the primary and the run's")
+
+    def test_a_failing_setup_leaves_that_node_without_a_worktree(self):
+        r = self.repo
+        run = Path(worktrees.create(r.root, "r1")["path"])
+        (run / ".claude/review").mkdir(parents=True, exist_ok=True)
+        project = r.read_config("project")
+        project["worktreeSetup"] = "echo broken && false"
+        write_config(run, "project", project)  # the settings as the run's worktree has them
+        got = worktrees.pin_nodes(run, "r1", ["review:core"])
+        self.assertEqual(got["nodes"], {})
+        self.assertIn("broken", got["failed"]["review:core"])
+        self.assertFalse(worktrees.node_worktree(r.root, "r1", "review:core").exists())
+        self.assertFalse(worktrees.node_worktree(r.root, "r1", "review:core").parent.exists(),
+                         "no node got a worktree, so no unpin follows: the run's empty folder goes with them")
+
+    def test_a_run_s_removal_removes_what_its_nodes_left(self):
+        r = self.repo
+        run = Path(worktrees.create(r.root, "r1")["path"])
+        left = Path(worktrees.pin_nodes(run, "r1", ["review:core"])["nodes"]["review:core"])  # a crash before the check
+        done = worktrees.finish(r.root, "r1", "main")
+        self.assertTrue(done["removed"], done)
+        self.assertFalse(left.exists())
+        self.assertEqual(self.worktree_count(), 1)
+
+    def test_node_keys_are_one_ref_component_and_never_shared(self):
+        self.assertEqual(worktrees.node_key("fix"), "fix")
+        keys = {worktrees.node_key(n) for n in ("build:a/01", "build:a-01", "build-a-01", "review:x#2", "..", "a.lock", "")}
+        self.assertEqual(len(keys), 7)
+        for k in keys:
+            ok = subprocess.run(["git", "check-ref-format", f"refs/discipline/checkpoints/r1/{k}"], env=clean_env())
+            self.assertEqual(ok.returncode, 0, k)
+
+
+class CheckpointTest(Base):
+    """node-worktrees-and-delivery §3.5: a writing node's tree kept when it ends other than ok, and pruned."""
+
+    def test_a_checkpoint_is_a_tree_under_its_ref_and_a_repair_restores_it(self):
+        r = self.repo
+        run = Path(worktrees.create(r.root, "r1")["path"])
+        head = self.rev("discipline/run/r1")
+        (run / "src/half.py").write_text("half = 1\n")
+        (run / "src/a.py").write_text("edited = 1\n")
+        row = worktrees.checkpoint(run, "r1", "build:invoicing/01", "ended by its idle limit")
+        self.assertEqual(row["ref"], worktrees.checkpoint_ref("r1", "build:invoicing/01"))
+        self.assertTrue(row["ref"].startswith("refs/discipline/checkpoints/r1/"))
+        self.assertEqual(r.git("cat-file", "-t", row["ref"]).strip(), "tree", "never a commit")
+        self.assertEqual(self.rev("discipline/run/r1"), head, "no branch moves")
+        self.assertEqual(sorted(worktrees.uncommitted(run)), ["src/a.py", "src/half.py"], "the worktree's index is left alone")
+        # The worktree reset (as a resume resets a node's directory), then the checkpoint restored.
+        subprocess.run(["git", "checkout", "-q", "--", "."], cwd=run, check=True, env=clean_env())
+        (run / "src/half.py").unlink()
+        (run / "src/stray.py").write_text("stray = 1\n")
+        self.assertEqual(worktrees.restore_checkpoint(r.root, "r1", "build:invoicing/01", run), row["tree"])
+        self.assertEqual(((run / "src/half.py").read_text(), (run / "src/a.py").read_text()), ("half = 1\n", "edited = 1\n"))
+        self.assertFalse((run / "src/stray.py").exists(), "what it didn't have is removed")
+        self.assertEqual(worktrees.restore_checkpoint(r.root, "r1", "no-such-node", run), "")
+        # Never into a person's checkout.
+        self.assertEqual(worktrees.restore_checkpoint(r.root, "r1", "build:invoicing/01", r.root), "")
+        self.assertFalse((r.root / "src/half.py").exists())
+        self.assertEqual([(c["node"], c["reason"]) for c in worktrees.checkpoints(r.root)],
+                         [("build:invoicing/01", "ended by its idle limit")])
+
+    def test_a_node_s_snapshot_and_a_checkpoint_treat_a_worktree_the_same(self):
+        # `run.snapshot` and `run.restore` are `tree_of` and `reset_files` behind their own guard and errors, so a
+        # resume's reset of a node's directory and a checkpoint's restore can't drift apart.
+        r = self.repo
+        run = Path(worktrees.create(r.root, "r1")["path"])
+        (run / "src/half.py").write_text("half = 1\n")
+        (run / "ignored.log").write_text("kept\n")
+        (run / ".gitignore").write_text("*.log\n")
+        shot = run_mod.snapshot(run)
+        self.assertEqual(shot, worktrees.tree_of(run))
+        self.assertEqual(shot, worktrees.checkpoint(run, "r1", "build:x")["tree"])
+        (run / "src/half.py").write_text("changed\n")
+        (run / "src/stray.py").write_text("stray = 1\n")
+        run_mod.restore(run, shot, run)
+        self.assertEqual((run / "src/half.py").read_text(), "half = 1\n")
+        self.assertFalse((run / "src/stray.py").exists(), "what the snapshot didn't have is removed")
+        self.assertEqual((run / "ignored.log").read_text(), "kept\n", "ignored files aside")
+        self.assertEqual(run_mod.snapshot(run), shot)
+        # Outside the run's worktree nothing is reset; a git failure is the run's error, not the worktrees'.
+        (r.root / "src/mine.py").write_text("mine = 1\n")
+        run_mod.restore(r.root, shot, run)
+        self.assertTrue((r.root / "src/mine.py").exists(), "a person's checkout is never reset")
+        with self.assertRaises(run_mod.RunFailed):
+            run_mod.restore(run, "0" * 40, run)
+        with self.assertRaises(worktrees.WorktreeError):
+            worktrees.reset_files(run, "0" * 40)
+        self.assertEqual(run_mod.snapshot(self.scratch), "", "outside a git worktree")
+
+    def test_pruning_removes_the_checkpoints_older_than_14_days_only(self):
+        r = self.repo
+        run = Path(worktrees.create(r.root, "r1")["path"])
+        now = time.time()
+        old = worktrees.checkpoint(run, "r1", "build:old", now=now - 15 * 86400)
+        new = worktrees.checkpoint(run, "r1", "fix", now=now - 13 * 86400)
+        unknown = worktrees.checkpoint(run, "r1", "slice:x", now=now - 30 * 86400)
+        (worktrees.state_dir(r.root) / "checkpoints" / "r1" / f"{worktrees.node_key('slice:x')}.json").unlink()
+        self.assertEqual(worktrees.prune_checkpoints(r.root, now=now), [old["ref"]])
+        refs = r.git("for-each-ref", "--format=%(refname)", "refs/discipline/checkpoints").split()
+        self.assertEqual(sorted(refs), sorted([new["ref"], unknown["ref"]]), "a newer one, and one of unknown age, stay")
+        self.assertEqual(worktrees.prune_checkpoints(r.root, now=now + 2 * 86400), [new["ref"]])
+        self.assertEqual(worktrees.prune_checkpoints(r.root, now=now + 2 * 86400), [])
+
+    def test_build_cleanup_and_a_run_s_removal_prune_old_checkpoints(self):
+        r = self.repo
+        run = Path(worktrees.create(r.root, "r1")["path"])
+        old = worktrees.checkpoint(run, "r1", "build:old", now=time.time() - 20 * 86400)
+        kept = worktrees.checkpoint(run, "r1", "build:new")
+        out = r.ok("build", "cleanup")
+        self.assertIn(f"pruned 1 checkpoints older than 14 days: {old['ref']}", out)
+        worktrees.checkpoint(run, "r1", "build:old", now=time.time() - 20 * 86400)
+        done = worktrees.finish(r.root, "r1", "main")
+        self.assertEqual(done["prunedCheckpoints"], [old["ref"]])
+        self.assertEqual(r.git("for-each-ref", "--format=%(refname)", "refs/discipline/checkpoints").split(), [kept["ref"]])
 
 
 class ProcessTest(unittest.TestCase):

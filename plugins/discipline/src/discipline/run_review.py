@@ -10,7 +10,11 @@ no verdict on, the second verifier for refuted critical or high findings in the 
 (asked once more too), `review touched` (a change during the read-only phases means nothing is fixed or
 marked), the fixer and up to `maxDelta` delta reviews of its diff, then `review record` and `review mark`.
 The roles' `--input` files are written by the executor right before the agent that reads them, with the
-plan's `run` in them (§6.6), instead of by an extra agent.
+plan's `run` in them (§6.6), instead of by an extra agent. The read-only agents run each in a detached worktree of
+its own at the run's worktree's tree (`pin-nodes` before them, `unpin-nodes` after: an edit there is discarded and
+fails the review as `review touched` does); a writing agent that ends other than ok leaves its tree as a checkpoint
+(`checkpoint`), and a resume checkpoints the writing nodes the run left running first (node-worktrees-and-delivery
+§3.5).
 
     Review(options, stages)     the program: standalone (`start`), or inside the build pipeline (`Review.run`)
     start(cwd, options)         a new review run: its worktree and branch, the program run to its end
@@ -241,6 +245,51 @@ class Review:
     def call(self, name: str, fn: str, final: bool = False, **args) -> Step:
         return Step(self.label(name), "command", {"call": fn, **args}, parent=self.root, final=final)
 
+    def pinned(self, steps: list[Step]):
+        """Read-only agent steps run each in a detached worktree of its own at the run's worktree's tree
+        (node-worktrees-and-delivery §3.5): made before them (`pin-nodes`), checked and removed after them
+        (`unpin-nodes`, even when a budget is spent), so an edit never reaches the run's worktree; the nodes that
+        edited go in `self.edited` with their files. A step that got no worktree doesn't run (its answer None).
+        Their answers, in order."""
+        if not steps:
+            return []
+        pin = yield self.call("pin", "pin-nodes", nodes=[s.id for s in steps])
+        made = pin.get("nodes") if isinstance(pin, dict) and isinstance(pin.get("nodes"), dict) else {}
+        tree = str(pin.get("tree") or "") if isinstance(pin, dict) else ""
+        trees = pin.get("trees") if isinstance(pin, dict) and isinstance(pin.get("trees"), dict) else {}
+        failed = pin.get("failed") if isinstance(pin, dict) and isinstance(pin.get("failed"), dict) else {}
+        for s in steps:
+            if s.id in made:
+                s.inputs["where"] = str(made[s.id])
+            else:
+                why = failed.get(s.id) or (str(pin.get("output") or "") if isinstance(pin, dict) else "") or "the pin step failed"
+                self.log(f"{s.id} got no worktree of its own, so it did not run: {str(why)[:300]}")
+        runnable = [s for s in steps if s.id in made]
+        unpin = {s.id: str(trees.get(s.id) or tree) for s in runnable}
+        try:
+            got = (yield runnable) if runnable else []
+        except Stopped:
+            if unpin:
+                yield self.call("unpin", "unpin-nodes", final=True, nodes=unpin)
+            raise
+        if unpin:
+            checked = yield self.call("unpin", "unpin-nodes", final=True, nodes=unpin)
+            changed = checked.get("changed") if isinstance(checked, dict) and isinstance(checked.get("changed"), dict) else {}
+            for nid, files in changed.items():
+                self.edited[nid] = [str(f) for f in files or []]
+                self.log(f"{nid} edited files in its read-only worktree ({', '.join(self.edited[nid])}): the edit was "
+                         "discarded and the node failed")
+        answers = dict(zip([s.id for s in runnable], got))
+        return [answers.get(s.id) for s in steps]
+
+    def checkpoint(self, step: Step):
+        """A writing step that ended other than ok: its worktree's tree kept as its checkpoint (`checkpoint`)."""
+        got = yield self.call(f"checkpoint:{step.id}", "checkpoint", node=step.id)
+        if isinstance(got, dict) and got.get("state") == "written":
+            self.log(f"{step.id} ended before finishing ({got.get('reason')}): its work is kept as {got.get('ref')}")
+            return got
+        return None
+
     def input_file(self, label: str) -> str:
         """Where the input of the step `label` goes (review-loop.js `inputFile`): no two steps of a review share
         one, even where their labels do or differ only in characters a file name can't hold."""
@@ -266,6 +315,7 @@ class Review:
         self.logs = []
         self.inputs: set[str] = set()
         self.agent_ids: list[str] = []
+        self.edited: dict[str, list[str]] = {}
         self.planned, self.claimed = [], []
         argv = ["review", "plan", "--max-units", str(self.max_units)]
         for u in self.opts.get("units") or []:
@@ -326,7 +376,7 @@ class Review:
         reviewers = [self.agent(f"review:{s['unit']}", "reviewer", [s["unit"], *(["--run", self.run_id] if self.run_id is not None else [])],
                                 review, {"unit": s["unit"], "lenses": s.get("lenses") or [], **({"since": s["since"]} if s.get("since") else {})})
                      for s in selected]
-        answers = (yield reviewers) if reviewers else []
+        answers = yield from self.pinned(reviewers)
         results = []
         for sel, rev in zip(selected, answers):
             if not isinstance(rev, dict) or no_prompt(rev):
@@ -377,6 +427,10 @@ class Review:
         if touched_units:
             t = yield self.cmd("touched", ["review", "touched", *[a for u in touched_units for a in ("--unit", u)]])
             stray = last_list(t.get("output")) if isinstance(t, dict) and t.get("ok") else None
+        edits = sorted({f for files in self.edited.values() for f in files})
+        if edits and (isinstance(stray, list) or not touched_units):
+            # `review touched` sees the run's worktree; a read-only node's edit in its own worktree counts the same.
+            stray = sorted({*(stray or []), *edits})
         read_only_held = isinstance(stray, list) and not stray
         if not read_only_held:
             self.log("could not check that the reviewers wrote nothing — not fixing or marking anything this run" if stray is None
@@ -433,9 +487,12 @@ class Review:
             fix_input = self.input_file(fix_label)
             data = self.with_run({"findings": [for_prompt(f) for f in to_fix], "assume": [for_prompt(f) for f in to_assume],
                                   "waiting": [{"title": q.get("title"), "file": q.get("file"), "scenario": q.get("scenario")} for q in waiting]})
-            fix = yield self.agent(fix_label, "fixer", ["--input", fix_input], FIXED,
-                                   {"findings": [f["id"] for f in to_fix], "assume": [f["id"] for f in to_assume], "input": fix_input},
-                                   files={fix_input: data}, read_only=False)
+            fix_step = self.agent(fix_label, "fixer", ["--input", fix_input], FIXED,
+                                  {"findings": [f["id"] for f in to_fix], "assume": [f["id"] for f in to_assume], "input": fix_input},
+                                  files={fix_input: data}, read_only=False)
+            fix = yield fix_step
+            if fix is None:
+                yield from self.checkpoint(fix_step)
             if not isinstance(fix, dict):
                 for f in to_fix:
                     record(f, "open", "fixer failed")
@@ -501,9 +558,14 @@ class Review:
             delta_input = self.input_file(delta_label)
             data = self.with_run({"units": delta_units, "lenses": [self.delta_lens(x, selected, fixed_units) for x in delta_lenses],
                                   "fixedUnits": fixed_units, "built": built, "raised": list(delta_history)})
-            delta = yield self.agent(delta_label, "delta-reviewer", ["--input", delta_input], review,
-                                     {"units": delta_units, "lenses": delta_lenses, "input": delta_input},
-                                     files={delta_input: data}, grow="delta")
+            delta_step = self.agent(delta_label, "delta-reviewer", ["--input", delta_input], review,
+                                    {"units": delta_units, "lenses": delta_lenses, "input": delta_input},
+                                    files={delta_input: data}, grow="delta")
+            delta = (yield from self.pinned([delta_step]))[0]
+            if delta_step.id in self.edited:
+                self.log("the delta reviewer edited files — fixer changes are not re-reviewed; units stay unmarked for safety")
+                failed_units += [s["unit"] for s in selected]
+                break
             if not isinstance(delta, dict) or no_prompt(delta):
                 self.log("delta review failed — fixer changes are not re-reviewed; units stay unmarked for safety")
                 failed_units += [s["unit"] for s in selected]
@@ -597,7 +659,7 @@ class Review:
             steps.append(self.agent(label, role, ["--input", file], VERDICTS,
                                     {"scope": scope, "findings": [f["id"] for f in findings], "input": file},
                                     files={file: self.with_run({"scope": scope, "findings": [for_prompt(f) for f in findings]})}))
-        answers = yield steps
+        answers = yield from self.pinned(steps)
         out = []
         for v in answers:
             items = v.get("verdicts") if isinstance(v, dict) else None
@@ -726,7 +788,87 @@ def call_release_units(x: Executor, node) -> tuple[str, dict]:
     return "done", {"released": n}
 
 
-CALLS = {"claim-units": call_claim_units, "release-units": call_release_units}
+def call_pin_nodes(x: Executor, node) -> tuple[str, dict]:
+    """A worktree of its own for each read-only node named (`worktrees.pin_nodes`), at the run's worktree's tree."""
+    try:
+        return "done", worktrees.pin_nodes(x.worktree, x.run.id, [str(n) for n in node.inputs.get("nodes") or []])
+    except worktrees.WorktreeError as e:
+        return "failed", {"ok": False, "output": str(e), "tree": "", "nodes": {}, "failed": {}}
+
+
+def call_unpin_nodes(x: Executor, node) -> tuple[str, dict]:
+    """The read-only nodes' worktrees checked and removed (`worktrees.unpin_nodes`): failed when one of them
+    edited a file, naming each node and its files."""
+    nodes = node.inputs.get("nodes") if isinstance(node.inputs.get("nodes"), dict) else {}
+    out = worktrees.unpin_nodes(x.worktree, x.run.id, {str(k): str(v or "") for k, v in nodes.items()})
+    return ("failed" if out["changed"] else "done"), out
+
+
+def call_checkpoint(x: Executor, node) -> tuple[str, dict]:
+    """The tree a writing node left, when it ended other than ok, kept as its checkpoint (`worktrees.checkpoint`),
+    and named in the run's run.json (`checkpoints`: {node: ref}); {state: none} for a node that ended ok."""
+    target = str(node.inputs.get("node") or "")
+    n = x.graph.nodes.get(target)
+    if n is None or n.state != "failed":
+        return "done", {"state": "none", "node": target}
+    where = x.cwd_of(n)
+    if not where.is_dir():
+        return "done", {"state": "none", "node": target, "reason": f"its worktree {where} is gone"}
+    try:
+        row = worktrees.checkpoint(where, x.run.id, target, n.reason or "it ended other than ok")
+    except worktrees.WorktreeError as e:
+        return "failed", {"state": "failed", "node": target, "ok": False, "output": str(e)}
+    note_checkpoints(x.run, [row])
+    return "done", {"state": "written", **row}
+
+
+def call_restore_checkpoint(x: Executor, node) -> tuple[str, dict]:
+    """A node's checkpoint restored into the run's worktree (`worktrees.restore_checkpoint`): a repair starts there."""
+    target = str(node.inputs.get("node") or "")
+    tree = worktrees.restore_checkpoint(x.worktree, x.run.id, target, x.worktree)
+    return "done", {"state": "restored" if tree else "none", "node": target, "tree": tree}
+
+
+def note_checkpoints(run: runs.Run, rows: list[dict]) -> None:
+    if rows:
+        kept = run.info().get("checkpoints")
+        run.update(checkpoints={**(kept if isinstance(kept, dict) else {}), **{r["node"]: r["ref"] for r in rows}})
+
+
+READ_ONLY_ROLES = ("reviewer", "skeptic", "second-verifier", "delta-reviewer")
+
+
+def checkpoint_interrupted(run: runs.Run, worktree: Path) -> list[dict]:
+    """Before a resume: the writing agent nodes the run left running (a crash, `run stop`) get their checkpoint
+    from the files they left, as the resume resets their directory to where they started."""
+    events = run.events()
+    last: dict[str, str] = {}
+    for e in events:
+        if e.get("event") in ("started", "finished", "node-stopped") and isinstance(e.get("node"), str):
+            last[e["node"]] = e["event"]
+    left = [n for n, ev in last.items() if ev != "finished"]
+    if not left:
+        return []
+    graph = runs.replay(events)
+    rows = []
+    for nid in left:
+        n = graph.nodes.get(nid)
+        if n is None or n.kind != "agent" or not isinstance(n.inputs, dict) or n.inputs.get("role") in READ_ONLY_ROLES:
+            continue
+        where = str(n.inputs.get("where") or "")
+        path = Path(where) if where and Path(where).is_absolute() else worktree / where
+        if not path.is_dir():
+            continue
+        try:
+            rows.append(worktrees.checkpoint(path, run.id, nid, "the run ended while it ran (a crash or `run stop`)"))
+        except worktrees.WorktreeError:
+            continue
+    note_checkpoints(run, rows)
+    return rows
+
+
+CALLS = {"claim-units": call_claim_units, "release-units": call_release_units, "pin-nodes": call_pin_nodes,
+         "unpin-nodes": call_unpin_nodes, "checkpoint": call_checkpoint, "restore-checkpoint": call_restore_checkpoint}
 
 
 # ---- starting and resuming a review run ---------------------------------------------------------------
@@ -802,5 +944,18 @@ def start(cwd: Path | str, options: dict | None = None, make_runner: Callable[[s
 
 def resume(cwd: Path | str, run_id: str, make_runner: Callable[[str], runners.Runner] | None = None,
            clock: Callable[[], float] = time.time) -> dict:
-    """Continue the review run `run_id` from its events, in its worktree, with its process now this one."""
-    return resume_pipeline(PIPELINE, cwd, run_id, _executor(make_runner, clock))
+    """Continue the review run `run_id` from its events, in its worktree, with its process now this one; a writing
+    node it left running gets its checkpoint first (`checkpoint_interrupted`)."""
+    return resume_pipeline(PIPELINE, cwd, run_id, resumer(_executor(make_runner, clock)))
+
+
+def resumer(execute: Callable) -> Callable:
+    """`execute` after the checkpoints of the writing nodes the run left running; the result names them
+    (`checkpoints`)."""
+    def go(run: runs.Run, worktree: Path, *rest) -> dict:
+        rows = checkpoint_interrupted(run, worktree)
+        out = execute(run, worktree, *rest)
+        if rows and isinstance(out, dict):
+            out = {**out, "checkpoints": [{k: r[k] for k in ("node", "ref", "tree")} for r in rows]}
+        return out
+    return go

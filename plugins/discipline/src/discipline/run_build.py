@@ -16,6 +16,16 @@ the one batch repair (`build repair`, agent `batch-repairer`), the delivery of t
 its last task is done (`worktrees.land_proposal`, by squash, merge or rebase), then is pushed when agents push.
 With `delivery.integrate: rebase` (and `unit: run`) each delivery rebases the run's commits onto a target that
 moved, gating each (`worktrees.deliver`); the time those gates took is in the run's log and result.
+With `delivery.via: pr` (which needs `commits.push: agent`; the run refuses after its first plan otherwise) the
+target is never moved here: after each batch commit (and the record) a `request` node pushes the run's branch
+(with `unit: proposal`, the proposal's branch its batches went to) and creates or edits its pull request (`gh`)
+or merge request (`glab`), its body written from the records (`forge.deliver_request`); a proposal's is a draft
+until its last task is done, and with `delivery.autoMerge` a ready one merges itself. The run ends "delivered as
+pull request #N" without waiting for CI.
+
+A writing agent (builder, repairer, batch repairer, slicer, answers) that ends other than ok leaves its worktree's
+tree as `refs/discipline/checkpoints/<run>/<node>`; a builder's then goes to the one repair, which starts from it
+(node-worktrees-and-delivery §3.5).
 
 The review stage is the review pipeline (`run_review.Review`, `pipelines/review.yaml`) over the units the
 batch changed: a `review` node the review's steps grow from, as the build loop runs the review loop. A review
@@ -34,7 +44,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import config, pipelines, run_review, runners, runs, worktrees
+from . import config, forge, pipelines, run_review, runners, runs, worktrees
 from .graph import WHOLE_TREE
 from .run import (PROMPT_HASH, PROMPTS, RUNS_LOG, UNSAFE, Context, Executor, Step, Stopped, agent_steps, clean_env,
                   execute_pipeline, load_pipeline, resume_pipeline, run_lines, stages_of, start_pipeline)
@@ -237,6 +247,20 @@ class Build:
     def log(self, line: str) -> None:
         self.logs.append(line)
 
+    def checkpoint(self, step: Step | None, task: str = ""):
+        """A writing step that ended other than ok (a stall, a ceiling, a failure): the tree of its worktree
+        kept as `refs/discipline/checkpoints/<run>/<node>` (`run_review.call_checkpoint`). The call's answer when
+        one was written, else None."""
+        if step is None:
+            return None
+        got = yield self.call(f"checkpoint:{step.id}", "checkpoint", node=step.id)
+        if isinstance(got, dict) and got.get("state") == "written":
+            self.log(f"{step.id} ended before finishing ({got.get('reason')}): its work is kept as {got.get('ref')}")
+            self.results.setdefault("checkpoints", []).append({"node": step.id, "ref": got.get("ref"), "tree": got.get("tree"),
+                                                               **({"task": task} if task else {})})
+            return got
+        return None
+
     @property
     def agents_commit(self) -> bool:
         return (self.settings.get("commits") or {}).get("by") == "agent"
@@ -255,9 +279,14 @@ class Build:
     @property
     def delivery(self) -> dict:
         """The delivery the pipeline's `deliver` stage names (filled from the `delivery:` settings), each key
-        absent meaning phase 2's: `unit: run`, `integrate: merge`."""
+        absent meaning phase 2's: `unit: run`, `via: merge`, `integrate: merge`, `autoMerge: false`."""
         stage = self.stages.get("deliver") or {}
-        return {k: stage.get(k, config.DELIVERY_DEFAULTS[k]) for k in ("unit", "integrate")}
+        return {k: stage.get(k, config.DELIVERY_DEFAULTS[k]) for k in ("unit", "via", "integrate", "autoMerge")}
+
+    @property
+    def via_pr(self) -> bool:
+        """`delivery.via: pr`: the run's work goes to its target through a pull or merge request (`request`)."""
+        return self.delivery["via"] == "pr"
 
     # ---- the program ----------------------------------------------------------------------------------
 
@@ -286,6 +315,7 @@ class Build:
         self.awaiting: list[str] = []
         self.approval_tried: set[str] = set()
         self.recheck_pending: list[str] = []
+        self.resume_from: dict[str, str] = {}  # task: the node whose checkpoint its repair starts from
         self.held_this_round: list[dict] = []
         self.build_node: dict[str, str] = {}
         self.reviews: list[dict] = []
@@ -348,6 +378,9 @@ class Build:
                 return
             r["rounds"] = rnd
             self.settings = plan.get("settings") or {}
+            if self.via_pr and not self.agents_push and not self.refused:
+                self.refused = ("`delivery.via` is pr, which pushes the run's branch: it needs `commits.push: agent`; "
+                                "nothing was built")
             if self.refused:
                 self.stopped = self.refused
                 return
@@ -360,7 +393,10 @@ class Build:
             answered = (plan.get("assumptions") or {}).get("answered") or 0
             if answered and answered != self.answers_tried and "answers" in self.stages:
                 self.answers_tried = answered
-                done = yield self.agent(f"answers:{rnd}", "answers", [], STEP, {"answered": answered})
+                answers_step = self.agent(f"answers:{rnd}", "answers", [], STEP, {"answered": answered})
+                done = yield answers_step
+                if done is None:
+                    yield from self.checkpoint(answers_step)
                 if isinstance(done, dict) and done.get("ok"):
                     self.log(f"processed {answered} answered assumption(s)")
                     continue
@@ -493,6 +529,8 @@ class Build:
             t = e["task"]
             tid = t["id"]
             b = by_step.get(e["step"].id) if "step" in e else None
+            if b is None and "step" in e:
+                b = yield from self.stalled(t, e["step"], parallel)
             if e.get("failed") or b is None:
                 r["failures"].append({"id": tid, "why": e.get("failed") or "the builder failed"})
                 halt = halt or (f"{tid} could not be built (its worktree is kept; `discipline build cleanup` removes it)"
@@ -536,6 +574,22 @@ class Build:
         if halt and not self.stopped:
             self.stopped = halt
 
+    def stalled(self, t: dict, step: Step, parallel: bool):
+        """A builder that ended other than ok (a stall, its ceiling, a failure): its work kept as a checkpoint, and
+        when the pipeline allows a repair, the builder's answer taken as "not finished", so the task is
+        integrated and verified and its repair starts from that checkpoint (node-worktrees-and-delivery §3.5).
+        None (the task fails, as before) when no checkpoint was written or no repair is allowed."""
+        cp = yield from self.checkpoint(step, t["id"])
+        if not cp or self.ctx.bound("repair") < 1:
+            return None
+        if not parallel:
+            # Built in place: the repair's directory is the run's worktree, which the checkpoint is restored into.
+            # (A task worktree's work comes in with `build integrate`, as a finished builder's does.)
+            self.resume_from[t["id"]] = step.id
+        return {"finished": False, "summary": "",
+                "problems": [f"the builder ended before it finished ({cp.get('reason') or 'not ok'}); what it had done is "
+                             f"in the tree (checkpoint {cp.get('ref')}): finish the task from there"]}
+
     def list_assumptions(self, label: str, items: list[dict], tid: str):
         file = ".claude/build/assumptions.json"
         listed = yield self.cmd(label, ["assumptions", "add", "--json", file], files={file: items}, cleanup=[file])
@@ -560,8 +614,15 @@ class Build:
         if not resumed.get("ok"):
             return {"confined": False, "output": _out(resumed)}
         self.repairs += 1
-        result = yield self.agent(f"{s['agent']}:{tid}", "repairer", [tid, "--input", inp], BUILT,
-                                  {"task": tid, "input": inp}, task=tid)
+        from_checkpoint = self.resume_from.pop(tid, None) if kind == "repair" else None
+        if from_checkpoint:
+            got = yield self.call(f"restore:{tid}", "restore-checkpoint", node=from_checkpoint)
+            if isinstance(got, dict) and got.get("state") == "restored":
+                self.log(f"the repair of {tid} starts from the checkpoint of {from_checkpoint}")
+        step = self.agent(f"{s['agent']}:{tid}", "repairer", [tid, "--input", inp], BUILT, {"task": tid, "input": inp}, task=tid)
+        result = yield step
+        if result is None:
+            yield from self.checkpoint(step, tid)
         return {"confined": True, "result": result}
 
     def verify_task(self, t: dict, first: dict, scope: list[str]):
@@ -641,7 +702,10 @@ class Build:
             why = f"could not confine the slicing: {_out(confined)[-400:]}"
             r["failures"].append({"id": name, "why": why})
             return f"the tasks of {name} are not written: {why}"
-        got = yield self.agent(f"slice:{name}", "slicer", [name], SLICED, {"proposal": name})
+        slicer = self.agent(f"slice:{name}", "slicer", [name], SLICED, {"proposal": name})
+        got = yield slicer
+        if got is None:
+            yield from self.checkpoint(slicer)
         if got is None or got.get("finished") is False:
             end = yield self.cmd(f"sliced:{name}", ["build", "integrate", "--slice", name, "--failed"])
             why = (f"the slicing agent did not finish: {'; '.join(got.get('problems') or []) or got.get('summary') or 'nothing said'}"
@@ -719,8 +783,11 @@ class Build:
         if not confined.get("ok"):
             return {"ok": False, "output": f"could not confine the repair to the batch: {_out(confined)}"}
         self.repairs += 1
-        fix = yield self.agent(f"batch-repair:{rnd}", "batch-repairer", [*_ids(batch), "--input", inp], BATCH_BUILT,
-                               {"tasks": _ids(batch), "input": inp})
+        fixer = self.agent(f"batch-repair:{rnd}", "batch-repairer", [*_ids(batch), "--input", inp], BATCH_BUILT,
+                           {"tasks": _ids(batch), "input": inp})
+        fix = yield fixer
+        if fix is None:
+            yield from self.checkpoint(fixer)
         ended = yield self.cmd(f"unconfine:{rnd}", ["build", "repair", "--end"])
         if fix is None or fix.get("finished") is False:
             return {"ok": False, "output": f"the repair did not finish: {'; '.join(fix.get('problems') or []) if fix else 'the step failed'}"}
@@ -809,11 +876,23 @@ class Build:
             if left:
                 self.log(left.strip())
                 r.setdefault("leftOut", []).append(left.strip())
+            if self.via_pr and not self.proposal:
+                why = yield from self.request(f"commit:{rnd}")
+                if why:
+                    self.stopped = self.stopped or why
+                return
             why = yield from self.deliver(f"commit:{rnd}")
             if why:
                 self.stopped = self.stopped or why
                 return
-            if self.agents_push and self.proposal:
+            if self.via_pr:
+                if r["delivered"] and r["delivered"][-1]["state"] == "delivered":
+                    why = yield from self.request(f"commit:{rnd}")
+                    if why:
+                        self.stopped = self.stopped or why
+                else:
+                    self.log(f"not pushed: the delivery of {_names(batch)} to the branch of {self.proposal} waits")
+            elif self.agents_push and self.proposal:
                 self.log(f"not pushed: {_names(batch)} went to the branch of {self.proposal}, which lands on the target "
                          "when its last task is done")
             elif self.agents_push:
@@ -876,12 +955,61 @@ class Build:
         yield self.call("record", "record", final=True, info=info)
         if self.agents_commit:
             got = yield self.call("record-commit", "record-commit", final=True)
-            if isinstance(got, dict) and got.get("committed"):
+            committed = isinstance(got, dict) and bool(got.get("committed"))
+            if self.via_pr and not self.refused:
+                yield from self.close_request(committed)
+                return
+            if committed:
                 d = yield self.call("deliver:record", "deliver", kind="deliver", final=True, integrate=self.integrate)
                 if isinstance(d, dict):
                     r["delivered"].append(delivered_row("record", d))
             if self.proposal:
                 yield from self.land()
+
+    # ---- delivery as a pull or merge request (`delivery.via: pr`) -------------------------------------------
+
+    def request(self, what: str, final: bool = False):
+        """The `request` node (`forge.deliver_request`): the run's (or its proposal's) branch pushed and its
+        request created or edited from the records; "" when it went, else why the run stops (a failure)."""
+        d = yield self.call(f"request:{what}", "request", kind="deliver", final=final, proposal=self.proposal,
+                            agentsPush=self.agents_push, autoMerge=self.delivery["autoMerge"] is True,
+                            integrate=self.delivery["integrate"], reviews=self.review_counts())
+        d = d if isinstance(d, dict) else {"state": "stopped", "reason": "the request step failed"}
+        row = {k: d.get(k) for k in ("state", "how", "forge", "number", "url", "branch", "target", "created",
+                                     "ready", "autoMerge", "reason") if k in d}
+        if isinstance(d.get("request"), dict):
+            row["request"] = d["request"]
+        self.results["request"] = row
+        if d.get("state") == "delivered":
+            self.log(f"{'opened' if d.get('created') else 'updated'} {forge.state_text(d.get('request') or d)}")
+            return ""
+        if d.get("state") == "nothing":
+            return ""
+        self.results["failures"].append({"id": what, "why": f"no request: {d.get('reason')}"})
+        return f"the request stopped: {d.get('reason')}"
+
+    def close_request(self, committed: bool):
+        """At the run's end with `via: pr`: the record delivered (with `unit: proposal`, to the proposal's branch by
+        merge), then the request updated with the whole run, and read; the run ends "delivered as <request>"."""
+        r = self.results
+        if committed and self.proposal:
+            d = yield self.call("deliver:record", "deliver", kind="deliver", final=True, integrate="merge")
+            if isinstance(d, dict):
+                r["delivered"].append(delivered_row("record", d))
+        # A run's own request carries its tasks: a run that committed none (only its record) opens none.
+        if not (r["committed"] or r.get("request") or (self.proposal and committed)):
+            return
+        why = yield from self.request("record", final=True)
+        if why:
+            self.stop_at_end(why)
+            return
+        req = r.get("request") or {}
+        if req.get("state") == "delivered" and isinstance(req.get("request"), dict):
+            self.stop_at_end(f"delivered as {forge.state_text(req['request'])}")
+
+    def review_counts(self) -> list[dict]:
+        """This run's review outcomes in brief (`counts` of each review), for the request's body."""
+        return [{"counts": rv.get("counts")} for rv in self.reviews if isinstance(rv, dict) and isinstance(rv.get("counts"), dict)]
 
     def land(self):
         """The run's proposal landed on the target once its last task is done (`worktrees.land_proposal`): by
@@ -1024,8 +1152,39 @@ def call_record_commit(x: Executor, node) -> tuple[str, dict]:
     return "done", {"committed": head}
 
 
+def call_request(x: Executor, node) -> tuple[str, dict]:
+    """The request node (`forge.deliver_request`): the branch the run's work is on pushed and its pull or merge
+    request created or edited from the records; noted in run.json as `request`, where `discipline run status`
+    reads it. `state: nothing` when the branch holds nothing the target doesn't (no request to make)."""
+    info, inputs = x.run.info(), node.inputs
+    target = str(info.get("target") or "")
+    proposal = str(inputs.get("proposal") or "")
+    branch = str(info.get("proposalBranch") or "") if proposal else str(info.get("branch") or worktrees.branch_of(x.run.id))
+    waiting: list = []
+    if proposal:
+        waiting = list(worktrees.proposal_state(x.worktree, proposal, target).get("waiting") or [])
+    if not forge.commits(x.worktree, f"refs/heads/{target}", f"refs/heads/{branch}"):
+        return "done", {"state": "nothing", "branch": branch, "target": target, "reason": f"{branch} has nothing {target} doesn't"}
+    try:
+        project = config.load("project", x.worktree, default={}, validate=False)
+    except (config.ConfigError, OSError):
+        project = {}
+    override = config.delivery_forge(project) or None
+    record = forge.gather(x.worktree, branch, target, run=x.run.id, proposal=proposal, reviews=inputs.get("reviews") or [],
+                          cost=round(x.cost(), 4), seconds=round(x.clock() - x.started, 1), waiting=waiting)
+    ready = not waiting
+    result = forge.deliver_request(x.worktree, branch, target, record, agents_push=bool(inputs.get("agentsPush")),
+                                   override=override, ready=ready, auto=bool(inputs.get("autoMerge")),
+                                   integrate=str(inputs.get("integrate") or "merge"))
+    result["ready"] = ready
+    x.run.update(request={k: result.get(k) for k in ("state", "how", "forge", "number", "url", "branch", "target",
+                                                      "ready", "autoMerge", "reason", "request") if k in result}
+                 | {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(x.clock()))})
+    return ("done" if result.get("state") == "delivered" else "failed"), result
+
+
 CALLS = {"review-units": call_review_units, "deliver": call_deliver, "record": call_record, "record-commit": call_record_commit,
-         "proposal-branch": call_proposal_branch, "land": call_land, **run_review.CALLS}
+         "proposal-branch": call_proposal_branch, "land": call_land, "request": call_request, **run_review.CALLS}
 
 
 # ---- starting and resuming a run --------------------------------------------------------------------
@@ -1066,6 +1225,11 @@ NEXT = (
                    "the proposal again: its end lands it"),
     ("`delivery.unit` is proposal", "start the run with `--proposal <name>`"),
     ("push failed", "decide whether to push the delivered commit by hand: never with --force"),
+    ("delivered as", "a person reviews and merges the request (it merges itself with `delivery.autoMerge: true`); "
+                     "`discipline run status <run>` shows its state"),
+    ("the request stopped", "resolve what it names (the remote, the forge's login, `delivery.forge`), then start the run "
+                            "again: its end pushes the branch and opens the request"),
+    ("`delivery.via` is pr", "set `commits.push: agent` in the project settings, or deliver by merge (`delivery.via: merge`)"),
 )
 
 
@@ -1117,5 +1281,6 @@ def start(cwd: Path | str, options: dict | None = None, make_runner: Callable[[s
 
 def resume(cwd: Path | str, run_id: str, make_runner: Callable[[str], runners.Runner] | None = None,
            clock: Callable[[], float] = time.time) -> dict:
-    """Continue the run `run_id` from its events, in its worktree, with its process now this one."""
-    return resume_pipeline(PIPELINE, cwd, run_id, _executor(make_runner, clock))
+    """Continue the run `run_id` from its events, in its worktree, with its process now this one; a writing node it
+    left running (a crash, `run stop`) gets its checkpoint first (`run_review.checkpoint_interrupted`)."""
+    return resume_pipeline(PIPELINE, cwd, run_id, run_review.resumer(_executor(make_runner, clock)))

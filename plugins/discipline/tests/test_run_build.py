@@ -22,7 +22,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_tasks import TaskRepo  # noqa: E402
 from test_team import DISCIPLINE, clean_env  # noqa: E402
-from discipline import frontmatter, pipelines, runners, runs, run_build, worktrees  # noqa: E402
+from test_forge import FakeForge, heads, with_remote  # noqa: E402
+from discipline import frontmatter, pipelines, run as runmod, runners, runs, run_build, worktrees  # noqa: E402
 from discipline.prompt import prompt_hash  # noqa: E402
 
 BUILT = {"finished": True, "assumptions": [], "summary": "built it, with tests", "problems": []}
@@ -411,14 +412,45 @@ class RunBuildTest(unittest.TestCase):
         self.assertEqual(r.status("invoicing/01"), "ready")
 
     def test_a_silent_builder_is_ended_at_its_idle_limit_and_the_run_stops(self):
+        """A builder ended at its idle limit: its work is kept as a checkpoint and the one repair starts from it
+        (node-worktrees-and-delivery §3.5, task 06; before it the run stopped at once, "could not be built");
+        with the repairer failing too, the task fails verification and the run stops."""
         r = self.repo()
         out = self.run_build(r, {"builder": [{"silent": True}]}, review=False)
-        self.assertEqual(out["stopped"], "invoicing/01 could not be built and stays building")
-        self.assertEqual(out["failures"], [{"id": "invoicing/01", "why": "the builder failed"}])
+        self.assertEqual(out["stopped"], "invoicing/01 failed verification and stays building")
+        self.assertEqual([f["id"] for f in out["failures"]], ["invoicing/01"])
+        self.assertIn("The builder stopped before finishing", out["failures"][0]["why"])
         finished = [e for e in self.events(r.root, out["runId"]) if e["event"] == "finished" and e["node"] == "build:invoicing/01"]
         self.assertEqual((finished[0]["state"], finished[0]["result"]["ending"]), ("failed", "idle"))
         step = next(x for x in self.runs_log(Path(out["worktree"]["path"])) if x.get("kind") == "step")
         self.assertEqual(step["result"], "failed")
+        self.assertEqual([c["node"] for c in out["checkpoints"]], ["build:invoicing/01", "repair:invoicing/01"])
+
+    def test_a_stalled_builder_s_work_is_checkpointed_and_the_repair_starts_from_it(self):
+        """node-worktrees-and-delivery §3.5: the builder writes its code, then stalls. Its worktree's tree is kept
+        as refs/discipline/checkpoints/<run>/<node> (a tree, not a commit: no branch moved), the repair's
+        directory is restored to it, and the repairer, adding only the test, finishes the task."""
+        r = self.repo()
+        script = {"builder": [{"edit": {"src/billing/numbers.py": "numbers = 1\n"}}, {"silent": True}, *builds("invoicing/02")],
+                  "repairer": [{"edit": {"tests/billing/test_numbers.py": "def test(): pass\n"}}, {"answer": BUILT}]}
+        out = self.run_build(r, script, review=False)
+        self.assertEqual((out["built"], out["committed"]), (["invoicing/01", "invoicing/02"],) * 2, out)
+        self.assertEqual(len(out["checkpoints"]), 1, "only the stalled node's")
+        cp = out["checkpoints"][0]
+        self.assertEqual((cp["node"], cp["task"]), ("build:invoicing/01", "invoicing/01"))
+        ref = worktrees.checkpoint_ref(out["runId"], "build:invoicing/01")
+        self.assertEqual(cp["ref"], ref)
+        self.assertEqual(r.git("cat-file", "-t", ref).strip(), "tree")
+        self.assertEqual(r.git("show", f"{ref}:src/billing/numbers.py"), "numbers = 1\n")
+        self.assertIn("the repair of invoicing/01 starts from the checkpoint of build:invoicing/01", out["logs"])
+        restored = [e for e in self.events(r.root, out["runId"]) if e["event"] == "finished" and e["node"] == "restore:invoicing/01"]
+        self.assertEqual(restored[0]["result"]["state"], "restored")
+        repairer = next(c for c in self.fake.calls if c["role"] == "repairer")
+        self.assertIn("The builder stopped before finishing", repairer["prompt"])
+        self.assertEqual((r.root / "src/billing/numbers.py").read_text(), "numbers = 1\n")
+        self.assertIn("Numbers", r.log("-3"))
+        self.assertEqual(json.loads((runs.Run.open(r.root, out["runId"]).folder / "run.json").read_text())["checkpoints"],
+                         {"build:invoicing/01": ref})
 
     # ---- commits, batches, delivery and push ----------------------------------------------------------
 
@@ -667,6 +699,112 @@ class RunBuildTest(unittest.TestCase):
         self.assertFalse([n for n in nodes if n.startswith(("land", "proposal-branch"))], nodes)
         self.assertEqual(r.git("branch", "--list", "discipline/proposal/*").strip(), "")
 
+    # ---- delivery as a pull or merge request (docs/proposals/node-worktrees-and-delivery.md §3.4) --------
+
+    def forge(self) -> FakeForge:
+        fake = FakeForge().start()
+        self.addCleanup(fake.close)
+        return fake
+
+    def test_via_pr_pushes_the_run_s_branch_and_opens_one_pull_request_main_untouched(self):
+        r = self.repo(push="agent", delivery={"via": "pr", "autoMerge": True})
+        bare = with_remote(self, r.root)
+        fake = self.forge()
+        before = r.git("rev-parse", "main").strip()
+        out = self.run_build(r, {"builder": [*builds("invoicing/01"), *builds("invoicing/02")]}, review=False)
+        run_id = out["runId"]
+        branch = f"discipline/run/{run_id}"
+        self.assertEqual(out["committed"], ["invoicing/01", "invoicing/02"])
+        self.assertEqual(r.git("rev-parse", "main").strip(), before, "the target never moves here: a person merges")
+        self.assertEqual(out["delivered"], [], "no local delivery")
+        self.assertEqual(heads(bare), [f"refs/heads/{branch}", "refs/heads/main"], "only the run's branch is pushed")
+        self.assertIn(f"Record run {run_id}", subprocess.run(["git", "log", "--format=%s", branch], cwd=bare, capture_output=True,
+                                                             text=True, env=clean_env()).stdout)
+        # Created after the first batch, edited after the second and after the record; set to merge itself each time.
+        self.assertEqual([v for v in fake.verbs() if v not in ("gh pr list", "gh pr view")],
+                         ["gh pr create", "gh pr merge", "gh pr edit", "gh pr merge", "gh pr edit", "gh pr merge"])
+        merges = [c["args"] for c in fake.calls() if c["args"][:2] == ["pr", "merge"]]
+        self.assertEqual(merges[0], ["pr", "merge", "1", "--auto", "--merge"])
+        [pr] = fake.requests()
+        self.assertEqual((pr["head"], pr["base"], pr["title"]), (branch, "main", f"Run {run_id}: invoicing/01, invoicing/02"))
+        for line in ("- **invoicing/01** Numbers", "- **invoicing/02** Pages", "Verified: gate", f"(run `{run_id}`)"):
+            self.assertIn(line, pr["body"])
+        self.assertEqual(out["stopped"], "delivered as pull request #1 (open, checks none, merges itself) https://github.com/o/r/pull/1")
+        self.assertIn("a person reviews and merges the request", out["next"])
+        self.assertTrue(runmod.nothing_left("build", out), "it doesn't wait for CI: nothing is left")
+        self.assertEqual((out["request"]["state"], out["request"]["number"]), ("delivered", 1))
+        noted = runs.Run.open(r.root, run_id).info()["request"]
+        self.assertEqual((noted["forge"], noted["number"], noted["branch"], noted["request"]["state"]), ("github", 1, branch, "open"))
+        self.assertFalse(out["worktree"]["removed"], "its branch isn't in main until the pull request merges")
+
+    def test_via_pr_without_agents_pushing_is_refused_and_builds_nothing(self):
+        r = self.repo(delivery={"via": "pr"})
+        with_remote(self, r.root)
+        fake = self.forge()
+        out = self.run_build(r, {"builder": builds("invoicing/01")}, review=False)
+        self.assertIn("`delivery.via` is pr, which pushes the run's branch: it needs `commits.push: agent`", out["stopped"])
+        self.assertEqual((out["built"], self.fake.calls, fake.calls()), ([], [], []))
+        self.assertIn("commits.push: agent", out["next"])
+        self.assertNotIn("request", out)
+
+    def test_a_request_that_fails_stops_the_run_with_the_commit_on_its_branch(self):
+        r = self.repo(push="agent", delivery={"via": "pr"})
+        with_remote(self, r.root)
+        fake = self.forge()
+        fake.set(failOn=["pr create"])
+        out = self.run_build(r, {"builder": [*builds("invoicing/01"), *builds("invoicing/02")]}, review=False)
+        self.assertEqual(out["committed"], ["invoicing/01"])
+        self.assertIn("the request stopped: `gh pr create` failed: HTTP 401", out["stopped"])
+        self.assertIn("no request", out["failures"][0]["why"])
+        self.assertFalse(runmod.nothing_left("build", out))
+        self.assertIn("then start the run again", out["next"])
+
+    def test_a_remote_on_a_host_of_one_s_own_takes_its_forge_from_delivery_forge(self):
+        """`delivery.forge` (docs/SPEC.md §6.9): a GitLab of one's own is reached through glab when the settings say
+        so; without it the request stops, saying which setting to write, and nothing is created."""
+        r = self.repo(push="agent", delivery={"via": "pr", "forge": "gitlab"})
+        with_remote(self, r.root, "https://git.example.com/o/r.git")
+        fake = self.forge()
+        out = self.run_build(r, {"builder": builds("invoicing/01")}, review=False)
+        self.assertEqual(out["committed"], ["invoicing/01"])
+        self.assertIn("glab mr create", fake.verbs())
+        self.assertFalse([v for v in fake.verbs() if v.startswith("gh ")], fake.verbs())
+        self.assertIn("delivered as merge request !1", out["stopped"])
+
+        r = self.repo(push="agent", delivery={"via": "pr"})
+        with_remote(self, r.root, "https://git.example.com/o/r.git")
+        fake = self.forge()
+        out = self.run_build(r, {"builder": builds("invoicing/01")}, review=False)
+        self.assertIn("is neither github.com nor gitlab.com: set `delivery.forge` to github or gitlab", out["stopped"])
+        self.assertEqual(fake.requests(), [])
+
+    def test_a_proposal_s_merge_request_is_a_draft_until_its_last_task_then_merges_itself_by_squash(self):
+        r = self.repo(push="agent", delivery={"unit": "proposal", "via": "pr", "integrate": "squash", "autoMerge": True})
+        bare = with_remote(self, r.root, "git@gitlab.com:o/r.git")
+        fake = self.forge()
+        before = r.git("rev-parse", "main").strip()
+        first = self.run_build(r, {"builder": builds("invoicing/01")}, review=False, proposals=["invoicing"], maxTasks=1)
+        self.assertEqual(first["committed"], ["invoicing/01"])
+        [mr] = fake.requests()
+        self.assertEqual((mr["head"], mr["draft"], mr["auto"], mr["title"]), (self.PB, True, None, "Invoicing"))
+        self.assertIn("**Not ready yet:**", mr["body"])
+        self.assertIn("refs/heads/" + self.PB, heads(bare))
+        self.assertIn("task limit reached (1); delivered as merge request !1 (open, draft, checks none)", first["stopped"])
+        second = self.run_build(r, {"builder": builds("invoicing/02")}, review=False, proposals=["invoicing"])
+        self.assertEqual(second["built"], ["invoicing/02"])
+        [mr] = fake.requests()
+        self.assertEqual((mr["draft"], mr["auto"]), (False, ["--squash"]))
+        self.assertNotIn("Not ready yet", mr["body"])
+        for tid in ("invoicing/01", "invoicing/02"):
+            self.assertIn(f"**{tid}**", mr["body"])
+        self.assertNotIn("landed", second, "the forge lands it, not the run")
+        self.assertEqual(r.git("rev-parse", "main").strip(), before)
+        self.assertEqual(r.git("rev-parse", self.PB).strip(),
+                         subprocess.run(["git", "rev-parse", self.PB], cwd=bare, capture_output=True, text=True,
+                                        env=clean_env()).stdout.strip(), "the proposal branch pushed with its record")
+        self.assertIn("glab mr update", fake.verbs())
+        self.assertNotIn("glab mr create", fake.verbs()[fake.verbs().index("glab mr update"):], "found, not created again")
+
     # ---- delivery by rebase (docs/proposals/node-worktrees-and-delivery.md §3.3) ---------------------------
 
     def moving_main(self, r, call: str):
@@ -863,6 +1001,9 @@ class RunBuildTest(unittest.TestCase):
         self.assertEqual([c["role"] for c in fake.calls], ["builder"])
         self.assertNotIn("src/pages/half.py", r.git("ls-files", "src/pages"))  # reset to the node's start
         self.assertFalse((r.root / "src/pages/half.py").exists())
+        # What the crashed builder left is its checkpoint, written before the resume reset it (§3.5).
+        self.assertEqual([c["node"] for c in out["checkpoints"]], ["build:invoicing/02"])
+        self.assertEqual(r.git("show", f"{out['checkpoints'][0]['ref']}:src/pages/half.py"), "half = 1\n")
 
 
 if __name__ == "__main__":

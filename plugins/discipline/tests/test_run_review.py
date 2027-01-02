@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -22,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_checks_from_base import EDITS, OVERLAY  # noqa: E402
 from test_review_context import ContextRepo  # noqa: E402
 from test_tasks import TaskRepo  # noqa: E402
+from test_team import clean_env  # noqa: E402
 from discipline import runners, runs, run_review, worktrees  # noqa: E402
 from discipline.prompt import prompt_hash  # noqa: E402
 
@@ -82,6 +84,10 @@ def fake_runners(repo) -> None:
     settings["runners"] = {"default": {"runner": "fake"}}
     repo.write_config("project", settings)
     repo.commit("every role on the fake runner")
+
+
+def subprocess_out(argv: list[str], cwd: Path) -> str:
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=True, env=clean_env()).stdout.strip()
 
 
 def jsonl(path: Path) -> list[dict]:
@@ -353,6 +359,101 @@ class RunReviewTest(unittest.TestCase):
         self.assertEqual(self.state("ledger"), [])
         self.assertTrue(any(line.startswith("files changed during the read-only phases: src/billing/invoice.py") for line in out["logs"]))
         self.assertIn("review incomplete: billing unmarked", runs.Run.open(r.root, out["runId"]).events()[-1]["reason"])
+        # node-worktrees-and-delivery §3.5: the reviewer ran in a detached worktree of its own, so its edit never
+        # reached the run's worktree or branch; the node that removed that worktree failed, naming the edit.
+        reviewer = next(c for c in self.fake.calls if c["role"] == "reviewer")
+        self.assertEqual(reviewer["cwd"], str(worktrees.node_worktree(r.root, out["runId"], "review:billing")))
+        self.assertEqual((self.wt / "src/billing/invoice.py").read_text(), (r.root / "src/billing/invoice.py").read_text())
+        self.assertNotIn("reviewer's edit", self.wt.joinpath("src/billing/invoice.py").read_text())
+        self.assertNotIn("src/billing/invoice.py", worktrees.uncommitted(self.wt))
+        self.assertFalse(Path(reviewer["cwd"]).exists())
+        unpin = [e for e in runs.Run.open(r.root, out["runId"]).events() if e["event"] == "finished" and e["node"] == "unpin"]
+        self.assertEqual((unpin[0]["state"], unpin[0]["result"]["changed"]), ("failed", {"review:billing": ["src/billing/invoice.py"]}))
+        self.assertTrue(any(line.startswith("review:billing edited files in its read-only worktree") for line in out["logs"]))
+
+    def test_read_only_nodes_see_the_run_s_tree_as_it_is_in_worktrees_of_their_own_made_with_the_setup(self):
+        """node-worktrees-and-delivery §3.5: each reader gets a detached worktree at the run's worktree's files as
+        they are (the delta reviewer sees the fixer's uncommitted change), with the review plan in it and
+        `worktreeSetup` run there; every such worktree is removed after its node."""
+        r = self.repo()
+        project = r.read_config("project")
+        project["worktreeSetup"] = "echo set-up > .setup-ran"
+        r.write_config("project", project)
+        r.commit("a worktree setup")
+        seen: dict[str, dict] = {}
+
+        class Looking(KeyedRunner):
+            def attempt(self, role, prompt, schema, cwd, model, limits, session):
+                where = Path(cwd)
+                seen[role] = {"cwd": str(where), "invoice": (where / "src/billing/invoice.py").read_text(),
+                              "setup": (where / ".setup-ran").is_file(), "plan": (where / ".claude/review/run.json").is_file(),
+                              "head": subprocess_out(["git", "rev-parse", "HEAD"], where)}
+                return super().attempt(role, prompt, schema, cwd, model, limits, session)
+        self.fake = Looking({"reviewer": found(DEFECT), "skeptic": verdicts(True),
+                             "fixer": fixed(["billing#1"], edit={"src/billing/invoice.py": "total = 1\n"}), "delta-reviewer": found()})
+        out = run_review.start(r.root, {"units": ["billing"]}, make_runner=lambda name: self.fake)
+        self.out, self.wt = out, Path(out["worktree"]["path"])
+        self.assertEqual(self.by_title()["D1"]["status"], "fixed")
+        for role in ("reviewer", "skeptic", "delta-reviewer"):
+            self.assertNotEqual(seen[role]["cwd"], str(self.wt), role)
+            self.assertTrue(seen[role]["setup"] and seen[role]["plan"], role)
+            self.assertFalse(Path(seen[role]["cwd"]).exists(), role)
+            self.assertEqual(seen[role]["head"], subprocess_out(["git", "rev-parse", "HEAD"], self.wt), role)
+        self.assertEqual(seen["fixer"]["cwd"], str(self.wt))
+        self.assertEqual(seen["delta-reviewer"]["invoice"], "total = 1\n")
+        self.assertNotEqual(seen["reviewer"]["invoice"], "total = 1\n")
+        self.assertFalse((self.wt.parent / worktrees.NODES / out["runId"]).exists())
+
+    def test_a_delta_reviewer_that_edits_its_pinned_worktree_leaves_the_fix_unmarked(self):
+        """node-worktrees-and-delivery §3.5, assumption a30: the delta reviewer's edit is discarded with its
+        worktree, the run's worktree keeps the fixer's version, and the units it re-reviewed count as failed and
+        stay unmarked (the fix was not re-reviewed by a reader that held to read-only)."""
+        r = self.repo()
+        script = {"reviewer": found(DEFECT), "skeptic": verdicts(True),
+                  "fixer": fixed(["billing#1"], edit={"src/billing/invoice.py": "total = 1\n"}),
+                  "delta-reviewer": [{"edit": {"src/billing/invoice.py": "total = 9  # the delta reviewer's edit\n"}},
+                                     *found()]}
+        out = self.review(r, script)
+        self.assertEqual((self.wt / "src/billing/invoice.py").read_text(), "total = 1\n", "the fixer's version stays")
+        self.assertIn("billing", out["failedUnits"])
+        self.assertEqual([x for x in self.state("ledger") if x.get("unit") == "billing"], [])
+        self.assertIn("the delta reviewer edited files — fixer changes are not re-reviewed; units stay unmarked for safety",
+                      out["logs"])
+        self.assertTrue(any(line.startswith("delta:1 edited files in its read-only worktree (src/billing/invoice.py)")
+                            for line in out["logs"]), out["logs"])
+        self.assertFalse((self.wt.parent / worktrees.NODES / out["runId"]).exists())
+
+    def test_a_read_only_node_whose_worktree_could_not_be_made_does_not_run(self):
+        """node-worktrees-and-delivery §3.5, assumption a29: when `worktreeSetup` fails in a reader's worktree the
+        reader never runs (not in the run's worktree either), its unit counts as failed and stays unmarked, and
+        no node folder is left behind."""
+        r = self.repo()
+        project = r.read_config("project")
+        project["worktreeSetup"] = 'case "$PWD" in */.nodes/*) echo no network >&2; exit 3;; esac'  # the run's own passes
+        r.write_config("project", project)
+        r.commit("a setup that fails in node worktrees")
+        out = self.review(r, {"reviewer": found(DEFECT), "skeptic": verdicts(True)})
+        self.assertEqual([c["role"] for c in self.fake.calls if c["role"] == "reviewer"], [])
+        self.assertEqual(out["failedUnits"], ["billing"])
+        self.assertEqual((out["marked"], self.state("ledger")), (0, []))
+        self.assertTrue(any(line.startswith("review:billing got no worktree of its own, so it did not run: `worktreeSetup`")
+                            and "exit 3" in line for line in out["logs"]), out["logs"])
+        self.assertFalse((self.wt.parent / worktrees.NODES / out["runId"]).exists())
+
+    def test_a_fixer_that_stalls_leaves_its_work_as_a_checkpoint(self):
+        """node-worktrees-and-delivery §3.5: a writing node that ends other than ok (here its idle limit) has its
+        worktree's tree kept under refs/discipline/checkpoints/<run>/<node>, a tree; the findings stay open."""
+        r = self.repo()
+        script = {"reviewer": found(DEFECT), "skeptic": verdicts(True),
+                  "fixer": [{"edit": {"src/billing/invoice.py": "total = 3  # half done\n"}}, {"silent": True}]}
+        out = self.review(r, script)
+        self.assertEqual(self.by_title()["D1"]["status"], "open")
+        ref = worktrees.checkpoint_ref(out["runId"], "fix")
+        self.assertEqual(r.git("cat-file", "-t", ref).strip(), "tree")
+        self.assertEqual(r.git("show", f"{ref}:src/billing/invoice.py"), "total = 3  # half done\n")
+        self.assertTrue(any(line.startswith("fix ended before finishing") and ref in line for line in out["logs"]), out["logs"])
+        self.assertEqual(r.git("rev-parse", f"discipline/run/{out['runId']}").strip(), r.git("rev-parse", "main").strip(),
+                         "a checkpoint moves no branch")
 
     def test_a_reviewer_that_fails_leaves_its_unit_unmarked_and_the_others_are_marked(self):
         """test_review `test_a_reviewer_or_delta_reviewer_that_got_no_prompt_reviewed_nothing`: a reviewer with
@@ -489,10 +590,12 @@ class RunReviewTest(unittest.TestCase):
 
     def test_a_budget_spent_mid_review_records_and_marks_nothing_and_releases_the_claims(self):
         """Assumption a63: a budget spent between the reviewers and the record stops the review: nothing in the
-        history or the ledger, every planned unit failed, the claims released by a final step."""
+        history or the ledger, every planned unit failed, the claims released by a final step. (Four steps since
+        node-worktrees-and-delivery task 06: the reviewer's worktree is made by a step of its own, `pin`, before it,
+        docs/SPEC.md §6.9 "Node worktrees and checkpoints"; it was three.)"""
         r = self.repo()
-        out = self.review(r, {"reviewer": found(DEFECT), "skeptic": verdicts(True)}, budget={"steps": 3})
-        self.assertEqual((out["failedUnits"], out["budget"]), (["billing"], "the step budget (3) is spent"))
+        out = self.review(r, {"reviewer": found(DEFECT), "skeptic": verdicts(True)}, budget={"steps": 4})
+        self.assertEqual((out["failedUnits"], out["budget"]), (["billing"], "the step budget (4) is spent"))
         self.assertIn("nothing is recorded or marked", out["stopped"])
         self.assertEqual([c["role"] for c in self.fake.calls], ["reviewer"])
         self.assertEqual((self.state("history"), self.state("ledger")), ([], []))
@@ -503,10 +606,13 @@ class RunReviewTest(unittest.TestCase):
 
     def test_a_budget_spent_by_the_record_step_leaves_the_review_recorded(self):
         """Review finding records#2: the budget runs out at the record step; the release after it is final, so
-        the review stays the complete one it recorded (marked, not every unit failed) and the claims are released."""
+        the review stays the complete one it recorded (marked, not every unit failed) and the claims are released.
+        (Seven steps since node-worktrees-and-delivery task 06: the reviewer's worktree is made and removed by steps
+        of their own, `pin` and `unpin`, docs/SPEC.md §6.9 "Node worktrees and checkpoints"; it was five.)"""
         r = self.repo()
-        out = self.review(r, {"reviewer": found()}, budget={"steps": 5})
-        self.assertEqual(list(self.started()), ["plan", "claim-units", "review:billing", "touched", "record", "release-units"])
+        out = self.review(r, {"reviewer": found()}, budget={"steps": 7})
+        self.assertEqual(list(self.started()), ["plan", "claim-units", "pin", "review:billing", "unpin", "touched", "record",
+                                                "release-units"])
         self.assertNotIn("budget", out)
         self.assertEqual(out["failedUnits"], [])
         self.assertGreater(out["marked"], 0)
@@ -600,6 +706,9 @@ class RunReviewTest(unittest.TestCase):
         self.assertEqual((counts["plan"], counts["review:billing"], counts["verify:billing"], counts["fix"]), (1, 1, 1, 2))
         self.assertEqual(self.by_title()["D1"]["status"], "fixed")
         self.assertFalse((self.wt / "src/billing/half.py").exists())  # reset to the fixer's start
+        # ... after what it left was kept as its checkpoint (node-worktrees-and-delivery §3.5).
+        self.assertEqual([c["node"] for c in out["checkpoints"]], ["fix"])
+        self.assertEqual(r.git("show", f"{out['checkpoints'][0]['ref']}:src/billing/half.py"), "half = 1\n")
 
 
 if __name__ == "__main__":

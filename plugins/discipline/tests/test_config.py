@@ -1044,7 +1044,27 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(issue.level, config.PROBLEM, "a misspelt key would deliver by merge without a word")
         self.assertIn("`delivery` in .claude/review/project.yaml:2 has unknown fields vai", issue.message)
         [issue] = self.issues("delivery: pr\n")
-        self.assertIn("must be a mapping {target?, unit?, via?, integrate?, queue?, autoMerge?}", issue.message)
+        self.assertIn("must be a mapping {target?, unit?, via?, integrate?, queue?, autoMerge?, forge?}", issue.message)
+
+    def test_the_forge_override(self):
+        """`delivery.forge` (docs/SPEC.md §6.9, pull and merge requests): github or gitlab, for a remote on a host
+        that is neither github.com nor gitlab.com; absent or malformed reads as "", and the schema refuses any
+        other value. It isn't one of phase 2's defaults, so `delivery_settings` leaves it out."""
+        for v in ("github", "gitlab"):
+            text = f"delivery:\n  forge: {v}\n"
+            self.assertEqual(self.issues(text), [], text)
+            self.assertEqual(config.delivery_forge(yamlconf.loads(text)), v)
+            self.assertNotIn("forge", config.delivery_settings(yamlconf.loads(text)))
+            self.assertEqual(self.report(text), [], text)
+        for bad in ("bitbucket", "GitHub", "3", "true"):
+            text = f"delivery:\n  forge: {bad}\n"
+            [issue] = self.issues(text)
+            self.assertEqual((issue.level, issue.section, issue.line), (config.PROBLEM, "delivery", 2), text)
+            self.assertIn(f"`delivery.forge` in {PROJECT_YAML}:2 must be \"github\" or \"gitlab\"", issue.message)
+            self.assertEqual(config.delivery_forge(yamlconf.loads(text)), "", text)
+        for settings in ({}, {"delivery": None}, {"delivery": {}}, {"delivery": "pr"}, None, [],
+                         {"delivery": {"forge": None}}, {"delivery": {"forge": ["github"]}}):
+            self.assertEqual(config.delivery_forge(settings), "", settings)
 
     def test_a_merge_queue_without_a_pull_request_is_refused(self):
         self.f.git("remote", "add", "origin", "https://example.invalid/x.git")
@@ -1053,7 +1073,9 @@ class DeliveryTest(unittest.TestCase):
             self.assertEqual((issue.level, issue.section, issue.line), (config.PROBLEM, "delivery", 2))
             self.assertEqual(issue.message, f"`delivery.queue` in {PROJECT_YAML}:2 is merge-queue but `delivery.via` is "
                                             "merge: a merge queue takes pull requests, so it needs `via: pr`")
-        self.assertEqual(self.report("delivery:\n  via: pr\n  queue: merge-queue\n"), [])
+        # Not refused; with `autoMerge` off only warned of (docs/SPEC.md §6.9, "Merge queues"), none with it on.
+        self.assertEqual([i.level for i in self.report("delivery:\n  via: pr\n  queue: merge-queue\n")], [config.WARNING])
+        self.assertEqual(self.report("delivery:\n  via: pr\n  queue: merge-queue\n  autoMerge: true\n"), [])
         # A `via` the schema refuses is its line only, not a second one about the queue.
         [issue] = self.report("delivery:\n  via: pull\n  queue: merge-queue\n")
         self.assertIn("`delivery.via`", issue.message)
@@ -1086,8 +1108,9 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(self.report("delivery:\n  via: pr\n"), [])
         # Both combinations broken: one line each.
         self.f.git("remote", "remove", "upstream")
-        self.assertEqual(len(self.report("delivery:\n  via: pr\n  queue: merge-queue\n")), 1)
-        self.assertEqual(len(self.report("delivery:\n  queue: merge-queue\n  via: pr\n")), 1)
+        # The problems only: a merge queue with `autoMerge` off also warns (docs/SPEC.md §6.9, "Merge queues").
+        for text in ("delivery:\n  via: pr\n  queue: merge-queue\n", "delivery:\n  queue: merge-queue\n  via: pr\n"):
+            self.assertEqual(len([i for i in self.report(text) if i.level == config.PROBLEM]), 1, text)
         plain = Folder()  # not a repository at all: no remote either
         try:
             plain.write(PROJECT_YAML, "delivery:\n  via: pr\n")
@@ -1108,6 +1131,31 @@ class DeliveryTest(unittest.TestCase):
         # No unit given, or no granularity: nothing to disagree.
         self.assertEqual(self.report("commits:\n  granularity: proposal\ndelivery:\n  via: merge\n"), [])
         self.assertEqual(self.report("delivery:\n  unit: proposal\n"), [])
+
+    def test_a_merge_queue_without_auto_merge_is_a_warning(self):
+        self.f.git("remote", "add", "origin", "https://example.invalid/x.git")
+        for text in ("delivery:\n  via: pr\n  queue: merge-queue\n",
+                     "delivery:\n  via: pr\n  queue: merge-queue\n  autoMerge: false\n"):
+            [issue] = self.report(text)
+            self.assertEqual((issue.level, issue.section, issue.line, issue.key),
+                             (config.WARNING, "delivery", 3, "delivery.queue"), text)
+            self.assertEqual(issue.message, f"`delivery.queue` in {PROJECT_YAML} is merge-queue but `delivery.autoMerge` "
+                                            "is off: a run's pull or merge request then waits for a person to add it to "
+                                            "the merge queue (GitLab: the merge train); set `delivery.autoMerge: true` "
+                                            "to let it enter once its checks pass")
+        for text in ("delivery:\n  via: pr\n  queue: merge-queue\n  autoMerge: true\n",
+                     "delivery:\n  via: pr\n  queue: local\n", "delivery:\n  via: pr\n"):
+            self.assertEqual(self.report(text), [], text)
+        # A malformed autoMerge is the schema's line, a refused via the refusal's: no warning besides.
+        for text in ("delivery:\n  via: pr\n  queue: merge-queue\n  autoMerge: yes please\n",
+                     "delivery:\n  via: merge\n  queue: merge-queue\n", "delivery:\n  via: fax\n  queue: merge-queue\n"):
+            self.assertEqual([i for i in self.report(text) if "autoMerge` is off" in i.message], [], text)
+        # From the value alone, as `delivery_issues` reads it.
+        self.assertEqual(config.delivery_issues({}, PROJECT_YAML, root=self.f.root), [])
+        self.assertEqual(config.delivery_issues(None, PROJECT_YAML, root=self.f.root), [])
+        self.assertEqual(config.delivery_issues({"delivery": "pr"}, PROJECT_YAML, root=self.f.root), [])
+        self.assertEqual(len(config.delivery_issues({"delivery": {"via": "pr", "queue": "merge-queue"}}, PROJECT_YAML,
+                                                    root=self.f.root)), 1)
 
     def test_discipline_check_fails_and_warns(self):
         self.f.write(PROJECT_YAML, "commits:\n  granularity: task\ndelivery:\n  unit: proposal\n  queue: merge-queue\n"

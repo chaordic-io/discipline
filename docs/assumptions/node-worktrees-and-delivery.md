@@ -121,4 +121,88 @@ Reference: /discipline:working, "Deciding, assuming, asking". -->
   - [ ] Other:
   <!-- review: {"file": "plugins/discipline/src/discipline/run_build.py", "lens": "behaviour", "title": "`integrate: squash` with `unit: run` silently delivers by merge", "unit": "records"} -->
 
+- [ ] **A18. With unit: run and via: pr, is the request ready (and set to auto-merge) from the first batch, or a draft until the run ends?** — built (task node-worktrees-and-delivery/04 · plugins/discipline/src/discipline/run_build.py Build.close_batch / Build.request)
+  §3.4 settles the draft only for proposal branches; each run batch is gated, finished work.
+  - [x] Ready from the first batch; auto-merge set after each batch (a merged request gets a new one for later work) _(recommended, built)_
+  - [ ] A draft until the run's end, then ready and auto-merged once
+  - [ ] Other:
+
+- [ ] **A19. Which branches may a request push?** — built (task node-worktrees-and-delivery/04 · plugins/discipline/src/discipline/forge.py push_refusal)
+  §Q-a 3 refuses the default branch; the runner only ever makes discipline/run/* and discipline/proposal/*.
+  - [x] Only discipline/ branches, never the target or the remote's default branch (refs/remotes/<remote>/HEAD) _(recommended, built)_
+  - [ ] Any branch except the target and the default branch
+  - [ ] Other:
+
+- [ ] **A20. Which remote is pushed to and read for the forge host?** — built (task node-worktrees-and-delivery/04 · plugins/discipline/src/discipline/forge.py remote_of, deliver_request)
+  Matches how the landing deletes a proposal branch on the target's remote.
+  - [x] branch.<target>.remote, else origin, else the only remote; the host from remote.<name>.url as configured (not rewritten by insteadOf) _(recommended, built)_
+  - [ ] Always origin
+  - [ ] Other:
+
+- [ ] **A21. Which review outcome goes in the body of a proposal's request that several runs added to?** — built (task node-worktrees-and-delivery/04 · plugins/discipline/src/discipline/forge.py gather/body (Review section))
+  The records the run has at hand; each later run rewrites the body with its own.
+  - [x] This run's reviews only (the counts of its review stages) _(recommended, built)_
+  - [ ] Every review of the proposal's tasks, read from .claude/review/history.jsonl
+  - [ ] Other:
+
+- [ ] **A22. Does `run status` call the forge for every run in the list?** — built (task node-worktrees-and-delivery/04 · plugins/discipline/src/discipline/runstatus.py view(live=...), cmd_status)
+  A network call per run would slow the list; the brief asks for the state in run status.
+  - [x] Only for one run (`run status RUN`, and its --watch); the list and `discipline report` show the state saved when the request node ended _(recommended, built)_
+  - [ ] For every listed run
+  - [ ] Other:
+
+- [ ] **A23. Does a run that committed no task (only its record) open a request?** — built (task node-worktrees-and-delivery/04 · plugins/discipline/src/discipline/run_build.py Build.close_request)
+  A request holding only a 'Record run' commit says nothing to a reviewer.
+  - [x] No: a run's own request needs a committed task or an existing request; a proposal's request is updated whenever its branch has commits _(recommended, built)_
+  - [ ] Yes, whenever the branch has commits the target doesn't
+  - [ ] Other:
+
+- [ ] **A24. Task node-worktrees-and-delivery/04 could not be finished inside its paths: the build loop widened them by plugins/discipline/src/discipline/config.py, plugins/discipline/tests/test_config.py. Does the widening stand?** — built (task node-worktrees-and-delivery/04 · plugins/discipline/src/discipline/config.py, plugins/discipline/tests/test_config.py)
+  Why: plugins/discipline/src/discipline/config.py: The `delivery:` schema (PROJECT['delivery'], unknown=PROBLEM) has to accept `forge: github | gitlab`, the override the brief asks for when the host is neither github.com nor gitlab.com. forge.py and run_build.call_request already read it, but `discipline check` refuses the key. The SPEC's '`delivery:` settings' bullet should name it in the same change.; plugins/discipline/tests/test_config.py: It likely pins the delivery schema's 'a mapping {target?, unit?, via?, integrate?, queue?, autoMerge?}' message and keys, so it needs the new key's cases (accepted values, an unknown value refused).
+  - [x] Confirmed: the task needed these paths, and the widening stands _(recommended, built)_
+  - [ ] It should have been a task of its own
+  - [ ] Other:
+
+- [ ] **A25. Does `delivery.integrate` apply when a GitHub pull request enters a merge queue?** — built (task node-worktrees-and-delivery/05 · plugins/discipline/src/discipline/forge.py auto_merge; docs/SPEC.md §6.9 "Merge queues")
+  gh 2.108: 'When targeting a branch that requires a merge queue, no merge strategy is required'; GitHub's queue rules set the method.
+  - [x] No: `gh pr merge --auto` without a method flag; the queue's own settings choose the method _(recommended, built)_
+  - [ ] Yes: keep passing --merge/--squash/--rebase (gh's help doesn't say the flag is accepted on a queued branch)
+  - [ ] Other:
+
+- [ ] **A26. Where does the request node get `delivery.queue`?** — built (task node-worktrees-and-delivery/05 · plugins/discipline/src/discipline/forge.py deliver_request / project_queue)
+  run_build.py and pipelines.py belong to other tasks; a pipeline input can be added later without breaking this.
+  - [x] forge.deliver_request reads it from the project settings at its worktree when not given one (project_queue) _(recommended, built)_
+  - [ ] A new `queue` input on the build pipeline's deliver stage, passed in by run_build.py
+  - [ ] Other:
+
+- [ ] **A27. When a builder stalls or hits its ceiling, should the run repair it from its checkpoint or stop at once as before?** — built (task node-worktrees-and-delivery/06 · plugins/discipline/src/discipline/run_build.py Build.stalled, build_again; docs/SPEC.md §6.9 'Node worktrees and checkpoints' (#a27))
+  The brief says the repair can start from the checkpoint, and its done criterion is a checkpoint written on a stall and restored by the repair. This changes the existing silent-builder outcome.
+  - [x] It is treated as not finished: integrated, verified, and repaired once starting from its checkpoint (restored into the run's worktree for an in-place build) _(recommended, built)_
+  - [ ] The run stops with the task still building, as before; the checkpoint is only kept
+  - [ ] Other:
+
+- [ ] **A28. When is the checkpoint written for a node that a crash or `run stop` left running, and does a resumed node start from it?** — built (task node-worktrees-and-delivery/06 · plugins/discipline/src/discipline/run_review.py checkpoint_interrupted, resumer (#a28))
+  `run stop`, crash handling and the resume reset are in run.py, which this task doesn't own. A run that is never resumed keeps its worktree and that work anyway.
+  - [x] Written when the run is resumed, from the files the node left, before the executor resets its folder; the resumed node still starts from its start snapshot _(recommended, built)_
+  - [ ] Written by `run stop` itself, and the resumed node starts from the checkpoint
+  - [ ] Other:
+
+- [ ] **A29. What happens to a read-only node whose worktree can't be made (for example, its `worktreeSetup` fails)?** — built (task node-worktrees-and-delivery/06 · plugins/discipline/src/discipline/run_review.py Review.pinned (#a29))
+  Falling back would run a reader without its own worktree exactly when something is wrong.
+  - [x] It doesn't run and counts as a reader that failed (its units stay unmarked) _(recommended, built)_
+  - [ ] It runs in the run's worktree, as before
+  - [ ] Other:
+
+- [ ] **A30. A delta reviewer that edits files: what happens?** — built (task node-worktrees-and-delivery/06 · plugins/discipline/src/discipline/run_review.py Review.run, the delta loop (#a30))
+  `review touched` only ran before the fix, so nothing checked a delta reviewer's writes until now.
+  - [x] Its edit is discarded and the delta review counts as failed (units unmarked, as for a failed delta review) _(recommended, built)_
+  - [ ] Its edit is discarded and its findings are still used
+  - [ ] Other:
+
+- [ ] **A31. Where does a checkpoint's age come from, and what happens to one whose age is unknown?** — built (task node-worktrees-and-delivery/06 · plugins/discipline/src/discipline/worktrees.py checkpoint, prune_checkpoints (#a31))
+  A ref to a tree has no date, and keeping is the safe side for pruning.
+  - [x] From a record beside it (<git common dir>/discipline/checkpoints/<run>/<node>.json); one whose record is gone is never pruned _(recommended, built)_
+  - [ ] From the ref's reflog or the run id's timestamp; one of unknown age is pruned
+  - [ ] Other:
+
 ## Settled

@@ -29,6 +29,11 @@
   deliveries go there; `land_proposal` lands the branch once the proposal's last task is done: by squash
   (each task's committed tree pinned under `refs/discipline/tasks/<proposal>/<NN>`, one gated commit with
   every task's trailers) or by merge, the target moved as a delivery moves it; then the branch is deleted.
+- **Node worktrees and checkpoints** (node-worktrees-and-delivery §3.5): a read-only node gets a detached worktree
+  at the tree it reviews (`pin_nodes`), checked and removed after it (`unpin_nodes`: the files it changed); a
+  writing node that ended other than ok has its tree kept as `refs/discipline/checkpoints/<run>/<node>`
+  (`checkpoint`, a tree, never a commit), which a repair starts from (`restore_checkpoint`); checkpoints older
+  than 14 days are pruned (`prune_checkpoints`) by `discipline build cleanup` and a run's removal (`finish`).
 
 Standard library only; POSIX (claims are guarded by `fcntl.flock`, as the runner's process groups need
 POSIX already).
@@ -46,6 +51,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Iterator
 from functools import lru_cache
@@ -483,18 +489,27 @@ def create(cwd: Path | str, run: str, target: str = "") -> dict:
         raise WorktreeError(f"the branch {branch} exists already")
     _ignore_worktrees(primary)
     _git(primary, "worktree", "add", "-q", "-b", branch, str(path), base)
-    command, output = setup_command(path), ""
-    if command:
-        r = subprocess.run(command, shell=True, cwd=path, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                           env=_env())
-        output = "\n".join((r.stdout + r.stderr).strip().splitlines()[-40:])
-        if r.returncode != 0:
-            _remove_worktree(primary, path)
-            _git(primary, "update-ref", "-d", f"refs/heads/{branch}", base, check=False)
-            raise SetupFailed(f"`worktreeSetup` (`{command}`) failed in the run's worktree (exit {r.returncode}); "
-                              f"the run stops:\n{output}", output)
+    command, code, output = run_setup(path)
+    if code != 0:
+        _remove_worktree(primary, path)
+        _git(primary, "update-ref", "-d", f"refs/heads/{branch}", base, check=False)
+        raise SetupFailed(f"`worktreeSetup` (`{command}`) failed in the run's worktree (exit {code}); "
+                          f"the run stops:\n{output}", output)
     return {"run": run, "branch": branch, "path": str(path), "target": target, "base": base, "setup": command,
             "output": output}
+
+
+def run_setup(path: Path | str) -> tuple[str, int, str]:
+    """The project's `worktreeSetup` (`setup_command`, read at `path`) run in the new worktree at `path`, as a run's
+    worktree and a read-only node's both get it: through the shell, no standard input, the environment without the
+    GIT_* variables a hook exports. Returns (the command, its exit code, the last 40 lines of its output); ("", 0,
+    "") when none is set. The caller removes the worktree when the code isn't 0."""
+    command = setup_command(path)
+    if not command:
+        return "", 0, ""
+    r = subprocess.run(command, shell=True, cwd=path, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                       env=_env())
+    return command, r.returncode, "\n".join((r.stdout + r.stderr).strip().splitlines()[-40:])
 
 
 def _cli(cwd: Path | str, *args: str, extra: dict | None = None) -> subprocess.CompletedProcess:
@@ -576,9 +591,13 @@ def finish(cwd: Path | str, run: str, target: str, reason: str = "") -> dict:
         return out
     if path.exists():
         _remove_worktree(primary, path)
+    _remove_node_worktrees(primary, run)
     if tip:
         _git(primary, "update-ref", "-d", f"refs/heads/{branch}", tip, check=False)
     out["removed"] = True
+    pruned = prune_checkpoints(primary)
+    if pruned:
+        out["prunedCheckpoints"] = pruned
     return out
 
 
@@ -590,6 +609,233 @@ def _on_proposal(primary: Path, run: str, tip: str) -> bool:
     held = [_rev(primary, f"refs/heads/{pb}") if isinstance(pb, str) and pb.startswith(PROPOSAL_BRANCH) else "",
             str(info.get("squashed") or "")]
     return any(c and _is_ancestor(primary, tip, c) for c in held)
+
+
+# --- node worktrees and checkpoints (node-worktrees-and-delivery §3.5) -------------------------------
+
+NODES = ".nodes"                               # .discipline/worktrees/.nodes/<run>/<node>: read-only nodes' worktrees
+CHECKPOINTS = "refs/discipline/checkpoints/"   # a writing node's tree when it ended other than ok
+CHECKPOINT_DAYS = 14                           # checkpoints older than this are pruned
+REVIEW_STATE = (".claude/review/run.json",)    # the review plan (ignored), which a reader's commands read
+_REF_UNSAFE = re.compile(r"[^A-Za-z0-9_-]+")
+
+
+def node_key(node: str) -> str:
+    """A node id as one ref or folder name component: letters, digits, `_` and `-`, the rest as `-`; an id that
+    needed changing gets the start of its hash after it, so two ids never share a name."""
+    safe = _REF_UNSAFE.sub("-", node or "").strip("-") or "node"
+    return safe if safe == node else f"{safe}-{hashlib.sha256((node or '').encode()).hexdigest()[:8]}"
+
+
+def tree_of(path: Path | str) -> str:
+    """The tree of the files in the worktree at `path` as they are (tracked and untracked, ignored ones aside),
+    written through a temporary index, so the worktree's own index is left alone; "" when git can't."""
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**_env(), "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        for args in (("read-tree", "HEAD"), ("add", "-A")):
+            if subprocess.run(["git", *args], cwd=path, capture_output=True, text=True, env=env).returncode != 0:
+                return ""
+        r = subprocess.run(["git", "write-tree"], cwd=path, capture_output=True, text=True, env=env)
+        return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def reset_files(path: Path | str, tree: str) -> None:
+    """The files of the worktree at `path` set to `tree`: its files written, the others (ignored ones aside)
+    removed; the worktree's index is left alone, so `git status` and `git diff` there show what differs from
+    its HEAD. WorktreeError when git fails. One implementation for a checkpoint's restore, a pinned node's files
+    and `run.restore` (a node's snapshot)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**_env(), "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+
+        def git(*args: str) -> str:
+            r = subprocess.run(["git", *args], cwd=path, capture_output=True, text=True, env=env)
+            if r.returncode != 0:
+                raise WorktreeError(f"git {args[0]} failed in {path}: {(r.stderr or r.stdout).strip()[:300]}")
+            return r.stdout
+        git("read-tree", tree)
+        git("checkout-index", "-a", "-f")
+        for rel in filter(None, git("ls-files", "-z", "--others", "--exclude-standard").split("\0")):
+            (Path(path) / rel).unlink(missing_ok=True)
+
+
+def node_worktree(cwd: Path | str, run: str, node: str) -> Path:
+    """Where a read-only node of run `run` gets its worktree: `.discipline/worktrees/.nodes/<run>/<node>`
+    (`.nodes` can't be a run id, which starts with a letter or a digit)."""
+    _check_run(run)
+    return primary_worktree(cwd) / WORKTREES / NODES / run / node_key(node)
+
+
+def pin_nodes(run_path: Path | str, run: str, nodes: list[str]) -> dict:
+    """A detached worktree for each read-only node in `nodes`, at the tree they review: made from the run's
+    worktree (`run_path`) at its HEAD, its files then set to the run's worktree's as they are (uncommitted
+    changes and new files too; its index left at HEAD, so `git diff` there shows them as in the run's), the
+    review plan copied in, and `worktreeSetup` run there. Returns {tree, nodes: {node: path}, trees: {node: its
+    tree once set up, which `unpin_nodes` compares with, so what the setup made is not the node's}, failed:
+    {node: why}} (a failed setup removes that worktree); WorktreeError when the run's worktree has no tree."""
+    run_path = Path(run_path)
+    primary = primary_worktree(run_path)
+    tree, head = tree_of(run_path), _rev(run_path, "HEAD")
+    if not tree or not head:
+        raise WorktreeError(f"the run's worktree {run_path} has no tree to pin")
+    _ignore_worktrees(primary)
+    made: dict[str, str] = {}
+    trees: dict[str, str] = {}
+    failed: dict[str, str] = {}
+    for node in nodes:
+        path = node_worktree(primary, run, node)
+        if path.exists():
+            _remove_worktree(primary, path)  # left by a crash: made again at the tree as it is now
+        path.parent.mkdir(parents=True, exist_ok=True)
+        r = _git(run_path, "worktree", "add", "-q", "--detach", str(path), head, check=False)
+        if r.returncode != 0:
+            failed[node] = f"git worktree add failed: {(r.stderr or r.stdout).strip()[:300]}"
+            continue
+        try:
+            reset_files(path, tree)
+            for rel in REVIEW_STATE:
+                if (run_path / rel).is_file():
+                    (path / rel).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(run_path / rel, path / rel)
+        except (OSError, WorktreeError) as e:
+            _remove_worktree(primary, path)
+            failed[node] = str(e)[:300]
+            continue
+        command, code, output = run_setup(path)
+        if code != 0:
+            _remove_worktree(primary, path)
+            failed[node] = f"`worktreeSetup` (`{command}`) failed in the node's worktree (exit {code}):\n{output}"
+            continue
+        made[node] = str(path)
+        trees[node] = tree_of(path) if command else tree
+    if not made:  # no unpin follows: the run's folder of node worktrees, empty, goes now
+        with contextlib.suppress(OSError):
+            (primary / WORKTREES / NODES / run).rmdir()
+    return {"tree": tree, "nodes": made, "trees": trees, "failed": failed}
+
+
+def unpin_nodes(cwd: Path | str, run: str, nodes: dict[str, str]) -> dict:
+    """The worktrees of the read-only nodes `nodes` ({node: its tree once pinned and set up}) checked, then removed:
+    the files each changed against that tree (ignored ones aside) are in `changed` ({node: [paths]}, only the
+    nodes that changed any). Its edits never reach the run's worktree or branch."""
+    primary = primary_worktree(cwd)
+    changed: dict[str, list[str]] = {}
+    for node, tree in nodes.items():
+        path = node_worktree(primary, run, node)
+        if not path.exists():
+            continue
+        now = tree_of(path)
+        if not now:
+            changed[node] = ["(its worktree could not be read)"]
+        elif tree and now != tree:
+            out = _git(path, "diff", "--name-only", "-z", "--no-renames", tree, now, check=False).stdout
+            files = sorted(p for p in out.split("\0") if p)
+            if files:
+                changed[node] = files
+        _remove_worktree(primary, path)
+    with contextlib.suppress(OSError):
+        (primary / WORKTREES / NODES / run).rmdir()
+    return {"changed": changed}
+
+
+def _remove_node_worktrees(primary: Path, run: str) -> None:
+    """What a run's read-only nodes left of their worktrees (a crash between a node and its removal)."""
+    folder = primary / WORKTREES / NODES / run
+    if folder.is_dir():
+        for path in sorted(folder.iterdir()):
+            _remove_worktree(primary, path)
+        with contextlib.suppress(OSError):
+            folder.rmdir()
+
+
+def checkpoint_ref(run: str, node: str) -> str:
+    """The ref a writing node's checkpoint is kept under: `refs/discipline/checkpoints/<run>/<node>`."""
+    _check_run(run)
+    return f"{CHECKPOINTS}{run}/{node_key(node)}"
+
+
+def _checkpoint_meta(primary: Path, run: str, key: str) -> Path:
+    return state_dir(primary) / "checkpoints" / run / f"{key}.json"
+
+
+def checkpoint(path: Path | str, run: str, node: str, reason: str = "", now: float | None = None) -> dict:
+    """The tree of the files in the worktree at `path` (a writing node's, which ended other than ok) stored as
+    `refs/discipline/checkpoints/<run>/<node>`: a tree object written by `git write-tree` on a temporary index,
+    never a commit, so no branch moves and the worktree's index is left alone. When it was written, and why,
+    go beside it in `<git common dir>/discipline/checkpoints/<run>/<node>.json`, which pruning reads. Returns
+    {ref, tree, node, run, at, reason, path}; WorktreeError when no tree can be written."""
+    ref = checkpoint_ref(run, node)
+    tree = tree_of(path)
+    if not tree:
+        raise WorktreeError(f"no tree to checkpoint in {path}")
+    _git(path, "update-ref", ref, tree)
+    row = {"ref": ref, "tree": tree, "node": node, "run": run, "at": round(time.time() if now is None else now, 3),
+           "reason": str(reason or "")[:300], "path": str(path)}
+    meta = _checkpoint_meta(primary_worktree(path), run, node_key(node))
+    meta.parent.mkdir(parents=True, exist_ok=True)
+    meta.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    return row
+
+
+def checkpoint_tree(cwd: Path | str, run: str, node: str) -> str:
+    """The tree of a node's checkpoint, "" when it has none."""
+    r = _git(cwd, "rev-parse", "--verify", "--quiet", f"{checkpoint_ref(run, node)}^{{tree}}", check=False)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def restore_checkpoint(cwd: Path | str, run: str, node: str, into: Path | str) -> str:
+    """The files of the worktree `into` set to a node's checkpoint (its files written, the files it didn't have
+    removed, ignored ones aside; the index left alone), so a repair or a resume starts from the work the node
+    left. Only inside `.discipline/worktrees/` or `.claude/build/worktrees/` (a run's, a node's or a task's
+    worktree), never a person's checkout. Returns the tree, "" when nothing was restored."""
+    tree = checkpoint_tree(cwd, run, node)
+    into = Path(into)
+    if not tree or not into.is_dir():
+        return ""
+    primary = primary_worktree(into)
+    allowed = [(primary / WORKTREES).resolve(), (primary / ".claude" / "build" / "worktrees").resolve()]
+    where = into.resolve()
+    if not any(where != a and where.is_relative_to(a) for a in allowed):
+        return ""
+    reset_files(into, tree)
+    return tree
+
+
+def checkpoints(cwd: Path | str) -> list[dict]:
+    """Every checkpoint ({ref, tree, run, node, at, reason}; `at` None when its record is gone), by ref."""
+    primary = primary_worktree(cwd)
+    out = _git(primary, "for-each-ref", "--format=%(refname) %(objectname)", CHECKPOINTS.rstrip("/"), check=False).stdout
+    rows = []
+    for line in out.splitlines():
+        ref, _, tree = line.partition(" ")
+        run, _, key = ref[len(CHECKPOINTS):].partition("/")
+        try:
+            meta = json.loads(_checkpoint_meta(primary, run, key).read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            meta = {}
+        meta = meta if isinstance(meta, dict) else {}
+        at = meta.get("at")
+        at = at if isinstance(at, (int, float)) and not isinstance(at, bool) else None
+        rows.append({"ref": ref, "tree": tree, "run": run, "key": key, "node": str(meta.get("node") or key), "at": at,
+                     "reason": str(meta.get("reason") or "")})
+    return rows
+
+
+def prune_checkpoints(cwd: Path | str, now: float | None = None, days: float = CHECKPOINT_DAYS) -> list[str]:
+    """Delete the checkpoints written more than `days` ago (their refs and records); a newer one, and one whose
+    record is gone (its age unknown), are kept. Returns the refs deleted."""
+    primary = primary_worktree(cwd)
+    cutoff = (time.time() if now is None else now) - days * 86400
+    gone = []
+    for row in checkpoints(primary):
+        if row["at"] is None or row["at"] > cutoff:
+            continue
+        if _git(primary, "update-ref", "-d", row["ref"], row["tree"], check=False).returncode == 0:
+            gone.append(row["ref"])
+            meta = _checkpoint_meta(primary, row["run"], row["key"])
+            meta.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                meta.parent.rmdir()
+    return gone
 
 
 # --- delivery ----------------------------------------------------------------------------------------

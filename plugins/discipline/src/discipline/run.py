@@ -144,31 +144,21 @@ def _git(cwd: Path, *args: str, env: dict | None = None, check: bool = True) -> 
 
 def snapshot(cwd: Path) -> str:
     """The tree of `cwd`'s files as they are (tracked and untracked, ignored ones aside), written through a
-    temporary index so the worktree's own index is left alone; "" outside a git worktree."""
-    with tempfile.TemporaryDirectory() as tmp:
-        env = {**clean_env(), "GIT_INDEX_FILE": str(Path(tmp) / "index")}
-        if _git(cwd, "read-tree", "HEAD", env=env, check=False).returncode != 0:
-            return ""
-        if _git(cwd, "add", "-A", env=env, check=False).returncode != 0:
-            return ""
-        r = _git(cwd, "write-tree", env=env, check=False)
-        return r.stdout.strip() if r.returncode == 0 else ""
+    temporary index so the worktree's own index is left alone; "" outside a git worktree (`worktrees.tree_of`)."""
+    return worktrees.tree_of(cwd)
 
 
 def restore(cwd: Path, tree: str, inside: Path) -> None:
     """Reset `cwd`'s files to the snapshot `tree`: its files written, the files it didn't have (ignored ones
-    aside) removed; the worktree's index is left alone. Only below `inside` (the run's worktree): a
-    person's checkout is never reset."""
+    aside) removed; the worktree's index is left alone (`worktrees.reset_files`, as a checkpoint is restored).
+    Only below `inside` (the run's worktree): a person's checkout is never reset. RunFailed when git fails."""
     where, root = Path(cwd).resolve(), Path(inside).resolve()
     if not tree or not (where == root or where.is_relative_to(root)):
         return
-    with tempfile.TemporaryDirectory() as tmp:
-        env = {**clean_env(), "GIT_INDEX_FILE": str(Path(tmp) / "index")}
-        _git(where, "read-tree", tree, env=env)
-        _git(where, "checkout-index", "-a", "-f", env=env)
-        extra = _git(where, "ls-files", "-z", "--others", "--exclude-standard", env=env).stdout
-        for rel in filter(None, extra.split("\0")):
-            (where / rel).unlink(missing_ok=True)
+    try:
+        worktrees.reset_files(where, tree)
+    except worktrees.WorktreeError as e:
+        raise RunFailed(str(e)) from e
 
 
 # ---- the executor --------------------------------------------------------------------------------------

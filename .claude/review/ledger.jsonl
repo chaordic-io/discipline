@@ -1510,3 +1510,17 @@
 {"at": 1798845285690, "hash": "be916c3a497fa3c0", "lens": "duplication", "unit": "method"}
 {"at": 1798845285690, "hash": "be916c3a497fa3c0", "lens": "simplicity", "unit": "method"}
 {"at": 1798845285690, "hash": "be916c3a497fa3c0", "lens": "security", "unit": "method"}
+{"at": 1798849607247, "hash": "088e35ba510f9b78", "lens": "security", "unit": "gate"}
+{"at": 1798849607247, "hash": "088e35ba510f9b78", "lens": "behaviour", "unit": "gate"}
+{"at": 1798849607247, "hash": "088e35ba510f9b78", "lens": "tests", "unit": "gate"}
+{"at": 1798849607247, "hash": "088e35ba510f9b78", "lens": "architecture", "unit": "gate"}
+{"at": 1798849607247, "hash": "088e35ba510f9b78", "lens": "duplication", "unit": "gate"}
+{"at": 1798849607247, "hash": "088e35ba510f9b78", "lens": "simplicity", "unit": "gate"}
+{"at": 1798849607247, "hash": "df5c9df1da763626", "lens": "contracts", "unit": "gate"}
+{"at": 1798849607247, "hash": "1d8a9bf299997733", "lens": "security", "unit": "records"}
+{"at": 1798849607247, "hash": "1d8a9bf299997733", "lens": "behaviour", "unit": "records"}
+{"at": 1798849607247, "hash": "1d8a9bf299997733", "lens": "tests", "unit": "records"}
+{"at": 1798849607247, "hash": "1d8a9bf299997733", "lens": "architecture", "unit": "records"}
+{"at": 1798849607247, "hash": "1d8a9bf299997733", "lens": "duplication", "unit": "records"}
+{"at": 1798849607247, "hash": "1d8a9bf299997733", "lens": "simplicity", "unit": "records"}
+{"at": 1798849607247, "hash": "df947173a64b5a5d", "lens": "contracts", "unit": "records"}

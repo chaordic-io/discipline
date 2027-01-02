@@ -28,6 +28,9 @@ don't. Each check reads only the project's own files:
 - runners (the DAG runner's `runners:` and `run:` in the project settings): their types (the schema), a
   runner or role the mapping names that doesn't exist, and a role its runner can't meet (no schema
   enforcement, no read-only tools for a read-only role, or a runner refused here) are problems;
+- delivery (the project settings' `delivery:`): the combinations that can't work are the schema's problems
+  (`config.delivery_issues`: `queue: merge-queue` without `via: pr`, ...); a merge queue with `autoMerge` off
+  is a warning there too (a run's request then waits for a person to enqueue it);
 - pipelines (`.discipline/pipelines/build.yaml` and `review.yaml`, when they exist): the fixed rules of
   `discipline.pipelines` (a known version and stage kinds, every required stage once and in order, `commit`
   after `verify` and `review`, no writing role read-only and no read-only role given write, only accepted
@@ -175,7 +178,8 @@ def checks(root: Path, res: Result) -> None:
     res.section("decisions", errs, warns)
     # The project settings' types (`affectedGate`, `smoke`, `commits.*`, `runners`, ...) are the schema's: `run`
     # reports them. What the role mapping names, and whether each runner meets its roles, is checked here.
-    res.section("runners", runners.problems(config.load("project", root, default={}, validate=False)))
+    project = config.load("project", root, default={}, validate=False)
+    res.section("runners", runners.problems(project))
     res.section("pipelines", *pipelines.problems(root))
     res.section("tasks", *tasks.problems())
     found = proposals.all_proposals(root / "docs" / "proposals", root / "docs" / "tasks")

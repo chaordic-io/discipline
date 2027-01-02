@@ -543,6 +543,10 @@ DELIVERY_VALUES: dict[str, tuple] = {
 }
 DELIVERY_DEFAULTS: dict[str, object] = {"target": None, **{k: v[0] for k, v in DELIVERY_VALUES.items()},
                                         "autoMerge": False}
+# `delivery.forge`: which forge a remote on a host that is neither github.com nor gitlab.com is (GitHub
+# Enterprise, a GitLab of one's own; forge.forge_for). No default: without it such a remote's request is refused.
+# Kept out of DELIVERY_DEFAULTS, which are phase 2's behaviour (and the deliver stage's keys); read by `delivery_forge`.
+DELIVERY_FORGES = ("github", "gitlab")
 # `delivery.unit` against `commits.granularity`: the granularity each unit delivers at (`delivery.unit` decides).
 UNIT_GRANULARITY = {"run": "task", "proposal": "proposal"}
 
@@ -571,10 +575,11 @@ PROJECT = Field(("map",), section="project settings", keys={
     # How a run's work reaches its target (docs/SPEC.md §6.9; node-worktrees-and-delivery §3.1): every key
     # optional, absent meaning phase 2's behaviour; the combinations that can't work are `delivery_issues`'.
     "delivery": Field(("map",), level=PROBLEM, section="delivery", unknown=PROBLEM,
-                      expect="a mapping {target?, unit?, via?, integrate?, queue?, autoMerge?}", keys={
+                      expect="a mapping {target?, unit?, via?, integrate?, queue?, autoMerge?, forge?}", keys={
                           "target": Field(("any",), check=_branch),
                           **{k: _s(allowed=v) for k, v in DELIVERY_VALUES.items()},
-                          "autoMerge": Field(("bool",))}),
+                          "autoMerge": Field(("bool",)),
+                          "forge": _s(allowed=DELIVERY_FORGES)}),
     # The DAG runner's roles to runners (docs/proposals/dag-runner.md §3.3 "Mapping"): the types here; which
     # runners and roles exist, and whether a runner meets its roles, are `runners.problems`'.
     "runners": Field(("map",), level=PROBLEM, section="runners", expect="a mapping {default, roles, <runner>}", keys={
@@ -787,6 +792,14 @@ def delivery_settings(settings) -> dict:
     return out
 
 
+def delivery_forge(settings) -> str:
+    """`delivery.forge` from the project settings: `github` or `gitlab`, else "" (absent or malformed; `discipline
+    check` fails on a malformed one), the forge of a remote whose host is neither github.com nor gitlab.com."""
+    d = settings.get("delivery") if isinstance(settings, dict) else None
+    value = d.get("forge") if isinstance(d, dict) else None
+    return value if isinstance(value, str) and value in DELIVERY_FORGES else ""
+
+
 def _remotes(root: Path) -> list[str]:
     """The git remotes of the repository at `root`; [] when there are none, or it isn't one."""
     try:
@@ -801,7 +814,8 @@ def delivery_issues(value, source: str, lines: dict | None = None, root: Path | 
     each, for a combination that can't work (`queue: merge-queue` without `via: pr`; `integrate: squash`
     without `unit: proposal`, assumed 2027-01-01, docs/assumptions/node-worktrees-and-delivery.md; `via: pr`
     with no git remote), and a WARNING when `delivery.unit` and `commits.granularity` disagree, naming both
-    (`delivery.unit` decides). Nothing without a `delivery:` block; a value the schema refuses is left to it."""
+    (`delivery.unit` decides), and when `queue: merge-queue` with `via: pr` has `autoMerge` off (docs/SPEC.md §6.9
+    "Merge queues": the request enters the queue only through auto-merge, so a person enqueues it). Nothing without a `delivery:` block; a value the schema refuses is left to it."""
     d = value.get("delivery") if isinstance(value, dict) else None
     if not isinstance(d, dict):
         return []
@@ -818,6 +832,13 @@ def delivery_issues(value, source: str, lines: dict | None = None, root: Path | 
               f"`delivery.integrate` in {w.where(('delivery', 'integrate'))} is squash but `delivery.unit` is "
               f"{eff['unit']}: squash lands a proposal's branch, so it needs `unit: proposal` (or use `integrate: "
               "merge` or `rebase`)")
+    auto_refused = "autoMerge" in d and d["autoMerge"] != eff["autoMerge"]  # likewise
+    if d.get("queue") == "merge-queue" and eff["via"] == "pr" and not eff["autoMerge"] and not auto_refused:
+        # Named by the file alone, as docs/SPEC.md §6.9 "Merge queues" words the warning.
+        w.add(WARNING, "delivery", ("delivery", "queue"),
+              f"`delivery.queue` in {w.source} is merge-queue but `delivery.autoMerge` is off: a run's pull or merge "
+              "request then waits for a person to add it to the merge queue (GitLab: the merge train); set "
+              "`delivery.autoMerge: true` to let it enter once its checks pass")
     if d.get("via") == "pr" and not _remotes(_root(root)):
         w.add(PROBLEM, "delivery", ("delivery", "via"),
               f"`delivery.via` in {w.where(('delivery', 'via'))} is pr but the repository has no git remote: a pull "

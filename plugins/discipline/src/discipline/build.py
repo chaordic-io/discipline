@@ -101,7 +101,8 @@
                           is true, on a detached HEAD, and without an upstream (saying how to set
                           one); the build loop runs it after each commit when `commits.push` is `agent`
     discipline build cleanup
-                          remove leftover worktrees and task files of builds that died
+                          remove leftover worktrees and task files of builds that died, and prune
+                          the runs' checkpoints (refs/discipline/checkpoints/) older than 14 days
     discipline build record FILE.json
                           log the run in .claude/review/runs.jsonl (once): FILE holds {started (the first
                           plan's `now`), agents, tasks, repairs, flakes, steps (one per agent step: role,
@@ -1295,6 +1296,16 @@ def cleanup() -> list[str]:
     return removed
 
 
+def prune_checkpoints() -> list[str]:
+    """The runs' checkpoints older than 14 days deleted (`worktrees.prune_checkpoints`, docs/SPEC.md §6.9 "Node
+    worktrees and checkpoints"): the refs deleted; none outside a git repository."""
+    from . import worktrees  # noqa: PLC0415  (only cleanup needs it)
+    try:
+        return worktrees.prune_checkpoints(review.ROOT)
+    except worktrees.WorktreeError:
+        return []
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="discipline build", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1408,6 +1419,9 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "cleanup":
             removed = cleanup()
             print(f"removed {len(removed)} worktrees" + (f": {', '.join(removed)}" if removed else ""))
+            pruned = prune_checkpoints()
+            if pruned:
+                print(f"pruned {len(pruned)} checkpoints older than 14 days: {', '.join(pruned)}")
         elif a.cmd == "record":
             try:
                 data = json.loads(Path(a.file).read_text(encoding="utf-8"))

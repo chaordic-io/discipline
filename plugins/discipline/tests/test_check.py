@@ -338,6 +338,49 @@ class CheckTest(unittest.TestCase):
         self.assertEqual((out["rc"], out["problems"]), (0, []), out)
 
 
+class MergeQueueTest(unittest.TestCase):
+    """`delivery.queue: merge-queue` as `discipline check` sees it (docs/SPEC.md §6.9 "Merge queues";
+    docs/proposals/node-worktrees-and-delivery.md §3.1, §3.4, §Q-a 6): refused with `via: merge` (stated or the
+    default), one line; with `via: pr` and `autoMerge` off a warning (a person enqueues), none with it on. The
+    command run against a real repository with a remote (E5)."""
+
+    def setUp(self):
+        self.repo = Repo()
+        self.addCleanup(self.repo.close)
+        CheckTest.configured(self)  # the profile and units of a repository that passes
+        subprocess.run(["git", "remote", "add", "origin", "https://github.com/o/r.git"], cwd=self.repo.root, check=True,
+                       env=clean_env())
+
+    def delivery(self, text: str) -> dict:
+        self.repo.write(PROJECT, "delivery:\n" + text)
+        return self.repo.check()
+
+    def queue_warnings(self, out: dict) -> list[str]:
+        return [w for w in out["warnings"] if w.startswith("delivery: ") and "merge-queue" in w]
+
+    def test_a_merge_queue_with_via_merge_is_refused(self):
+        for text in ("  queue: merge-queue\n", "  queue: merge-queue\n  via: merge\n",
+                     "  queue: merge-queue\n  via: merge\n  autoMerge: true\n"):
+            out = self.delivery(text)
+            self.assertEqual(out["rc"], 1, text)
+            self.assertEqual(out["problems"], [f"delivery: `delivery.queue` in {PROJECT}:2 is merge-queue but `delivery.via` "
+                                               "is merge: a merge queue takes pull requests, so it needs `via: pr`"], text)
+            self.assertEqual(self.queue_warnings(out), [], "the refusal says it; no warning besides")
+
+    def test_a_merge_queue_without_auto_merge_is_a_warning(self):
+        for text in ("  via: pr\n  queue: merge-queue\n", "  via: pr\n  queue: merge-queue\n  autoMerge: false\n"):
+            out = self.delivery(text)
+            self.assertEqual((out["rc"], out["problems"]), (0, []), text)
+            self.assertEqual(self.queue_warnings(out), [
+                f"delivery: `delivery.queue` in {PROJECT} is merge-queue but `delivery.autoMerge` is off: a run's pull or "
+                "merge request then waits for a person to add it to the merge queue (GitLab: the merge train); set "
+                "`delivery.autoMerge: true` to let it enter once its checks pass"], text)
+        out = self.delivery("  via: pr\n  queue: merge-queue\n  autoMerge: true\n")
+        self.assertEqual((out["rc"], out["problems"], self.queue_warnings(out)), (0, [], []))
+        out = self.delivery("  via: pr\n  queue: local\n")
+        self.assertEqual((out["rc"], self.queue_warnings(out)), (0, []))
+
+
 class CliTest(unittest.TestCase):
     def test_version_matches_the_package_and_the_wrapper_runs_from_anywhere(self):
         r = subprocess.run([str(PLUGIN / "bin" / "discipline"), "--version"], cwd=tempfile.gettempdir(),

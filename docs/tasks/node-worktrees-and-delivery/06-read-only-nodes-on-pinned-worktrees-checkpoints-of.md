@@ -1,13 +1,19 @@
 ---
 title: Read-only nodes on pinned worktrees; checkpoints of writing nodes and their pruning
 proposal: docs/proposals/node-worktrees-and-delivery.md
-status: ready                # draft | ready | building | built | blocked | dropped
+status: built                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/src/discipline/worktrees.py, plugins/discipline/src/discipline/run_build.py, plugins/discipline/src/discipline/run_review.py, plugins/discipline/src/discipline/build.py, plugins/discipline/tests/test_worktrees.py, plugins/discipline/tests/test_run_build.py, plugins/discipline/tests/test_run_review.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [node-worktrees-and-delivery/05] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [§6.9]                 # the docs/SPEC.md section(s)
 acceptance: []               # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2027-01-01T23:43:55.296Z'
+base: 794e9dfd19b5a682c89e5af362f7e737fbae68e3
+built: '2027-01-02T00:09:11.266Z'
+built-tree: a5b3cc9d0f47cf63d5a885c50334edf55bff845f
+units: [records]
+blocked-by:
 ---
 
 ## Brief
@@ -38,3 +44,15 @@ with the reason (`--no-tests "<reason>"`). -->
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- `worktrees.py`: `pin_nodes`, `unpin_nodes` (read-only nodes' detached worktrees in
+  `.discipline/worktrees/.nodes/<run>/<node>`, `worktreeSetup` run there), `checkpoint`, `restore_checkpoint`,
+  `checkpoints`, `prune_checkpoints` (14 days); `finish` removes a run's leftover node worktrees and prunes.
+- `run_review.py`: readers between `pin`/`unpin` steps; an edit fails `unpin` and counts as `review touched`'s;
+  `checkpoint` after a fixer that ends other than ok; `resumer` checkpoints interrupted writing nodes.
+- `run_build.py`: `checkpoint` after every writing agent with no answer; a stalled builder goes to its repair,
+  which starts from the checkpoint (`restore` step). `build.py`: `discipline build cleanup` prunes.
+- Decision: docs/decisions/2027-01-02-read-only-nodes-are-pinned-by-steps-of-the-pipeline-program-.md.
+- Assumptions (spec markers a27–a31, in this order): a stalled builder gets the repair; crash/stop checkpoints at
+  resume; a reader without a worktree doesn't run; a delta reviewer's edit fails the delta review; a checkpoint
+  without its record is never pruned.

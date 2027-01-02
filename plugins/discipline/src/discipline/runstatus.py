@@ -1,8 +1,8 @@
 """What a person sees of runs: `discipline run status [RUN] [--watch] [--json]` (docs/proposals/dag-runner.md
 §3.1, §3.8; docs/SPEC.md §6.9 "Run status and the ETA"), and the rows `discipline report` shows.
 
-Read-only: it reads the runs' folders (`runs.py`), the runs log and, for a stall, the process table; it
-never writes or signals anything.
+Read-only: it reads the runs' folders (`runs.py`), the runs log, for a stall the process table and, for one
+run's pull or merge request, the forge (`forge.view`); it never writes or signals anything.
 
 - **Every run** (no RUN): the running and stopped ones and those that finished in the last day, each with
   its scope, progress (nodes done of those known), ETA (`eta.py`), cost so far, and why it stopped.
@@ -12,7 +12,9 @@ never writes or signals anything.
   with `discipline run deliver <run>`" (unless the target has the run's branch since); a stopped run's
   reason and what a person does next; the gates of each delivery by rebase (`gates`: each commit's seconds,
   `gateSeconds` their sum), from the deliver nodes' results and run.json's `delivery` (a `run deliver` by
-  hand).
+  hand); the pull or merge request of a run delivering by `delivery.via: pr` (run.json's `request`), its state
+  read from the forge (`gh pr view`, `glab mr view`: `forge.view`) when one run is shown, as recorded when every
+  run is listed.
 - **A run's state:** `finished` (its last event `run-stopped` with `done`), `stopped` (a `run-stopped`
   that is resumable, or a process gone without one: a crash), `running` (its process alive).
 - **`--watch`** redraws when an events file changes (polled: standard library only); one run's watch ends
@@ -30,7 +32,7 @@ import time
 from pathlib import Path
 from typing import Callable, Iterable, TextIO
 
-from . import eta, run as runmod, runners, runs, worktrees
+from . import eta, forge, run as runmod, runners, runs, worktrees
 from .graph import Graph
 
 SHAPE = 1                # the version of the --json shape; a change that drops or renames a key raises it
@@ -232,6 +234,40 @@ def gates_line(d: dict) -> str:
             + f": {n} commit{'s' if n != 1 else ''} gated in {d['gateSeconds']:g} s")
 
 
+def request(info: dict, primary: Path, live: bool = False) -> dict | None:
+    """The run's pull or merge request (`delivery.via: pr`; run.json's `request`, noted by its request node):
+    {forge, number, url, branch, target, state, draft, checks, autoMerge, live, reason}, None when it has none.
+    `state` is the request's (open, merged, closed), or `stopped` when the request node failed (`reason`). With
+    `live`, the state is read from the forge now (`forge.view`); when that fails, the recorded state stays and
+    `reason` says why."""
+    noted = info.get("request")
+    if not isinstance(noted, dict):
+        return None
+    seen = noted.get("request") if isinstance(noted.get("request"), dict) else {}
+    out = {"forge": str(noted.get("forge") or ""), "number": noted.get("number"), "url": str(noted.get("url") or ""),
+           "branch": str(noted.get("branch") or ""), "target": str(noted.get("target") or ""),
+           "state": str(seen.get("state") or "") if noted.get("state") == "delivered" else "stopped",
+           "draft": bool(seen.get("draft")), "checks": str(seen.get("checks") or ""), "autoMerge": bool(seen.get("autoMerge")),
+           "live": False, "reason": str(noted.get("reason") or "")}
+    number = noted.get("number")
+    if live and out["forge"] in forge.FORGES and isinstance(number, int) and not isinstance(number, bool):
+        try:
+            now = forge.view(primary, out["forge"], number)
+        except (forge.ForgeError, OSError, subprocess.SubprocessError) as e:
+            out["reason"] = f"its state now could not be read: {e}"
+        else:
+            out.update({k: now[k] for k in ("state", "draft", "checks", "autoMerge") if k in now}, live=True, reason="")
+            out["url"] = str(now.get("url") or out["url"])
+    return out
+
+
+def request_line(req: dict) -> str:
+    """A run's request in a line: "pull request #12 (open, checks passing) https://..." (as recorded unless live)."""
+    if req["state"] == "stopped" or req["number"] is None:
+        return f"request stopped: {req['reason']}"
+    return forge.state_text(req) + ("" if req["live"] else " (as recorded" + (f"; {req['reason']})" if req["reason"] else ")"))
+
+
 def iso_seconds(value: object) -> float | None:
     """Seconds since the epoch of an ISO 8601 UTC time such as `2026-12-31T10:00:00Z`; None when it isn't one."""
     if not isinstance(value, str) or not value:
@@ -281,8 +317,8 @@ def early(scope: dict, graph: Graph) -> bool:
 
 def view(run: runs.Run, now: float | None = None, alive: bool | None = None,
          sampler: Callable[[int], dict[int, float]] = default_sampler, sleep: Callable[[float], None] = time.sleep,
-         with_eta: bool = True) -> dict:
-    """One run as `run status RUN --json` prints it (`SHAPE`)."""
+         with_eta: bool = True, live: bool = False) -> dict:
+    """One run as `run status RUN --json` prints it (`SHAPE`); `live` reads its request's state from the forge."""
     now = time.time() if now is None else now
     info = run.info()
     events = run.events()
@@ -328,11 +364,12 @@ def view(run: runs.Run, now: float | None = None, alive: bool | None = None,
             "cost": round(sum(costs), 6) if costs else None, "tokens": sum(tokens) if tokens else None,
             "eta": estimate, "nodes": nodes,
             "stalls": stalls(nodes, info.get("pid"), now, sampler, sleep) if alive else [],
-            "delivery": delivery(run, graph, events, primary), "gates": gated(graph, events, info), "stopped": stop}
+            "delivery": delivery(run, graph, events, primary), "gates": gated(graph, events, info),
+            "request": request(info, primary, live), "stopped": stop}
 
 
 SUMMARY_KEYS = ("shape", "id", "pipeline", "scope", "state", "target", "created", "elapsed", "progress", "cost",
-                "tokens", "eta", "stalls", "delivery", "gates", "stopped")
+                "tokens", "eta", "stalls", "delivery", "gates", "request", "stopped")
 
 
 def summary(v: dict) -> dict:
@@ -401,6 +438,8 @@ def list_text(views: list[dict]) -> str:
             lines.append(f"    delivery {v['delivery']['state']}: {v['delivery']['next']}")
         if v.get("gates"):
             lines.append(f"    last gated delivery: {gates_line(v['gates'][-1])}")
+        if v.get("request"):
+            lines.append(f"    {request_line(v['request'])}")
         if v["state"] != "running":
             lines.append(f"    {'ended' if v['state'] == 'finished' else 'stopped'}: {why_stopped(v)}")
     return "\n".join(lines) + "\n"
@@ -444,6 +483,8 @@ def run_text(v: dict, now: float | None = None) -> str:
             secs = _number(c["seconds"])
             out.append(f"  {str(c['commit'] or '')[:12]}  {'?' if secs is None else f'{secs:g}'} s  "
                        f"{c['verified'] or ''}  {c['subject'] or ''}".rstrip())
+    if v.get("request"):
+        out.append(request_line(v["request"]))
     if v["delivery"]:
         d = v["delivery"]
         out.append(f"delivery {d['state']}" + (f": {d['reason']}" if d["reason"] else ""))
@@ -519,7 +560,7 @@ def cmd_status(a: argparse.Namespace, primary: Path, out: TextIO | None = None, 
             return runmod.refuse(e)
 
         def draw_one() -> tuple[str, bool]:
-            v = view(run)
+            v = view(run, live=True)
             text = json.dumps(v, sort_keys=True) + "\n" if a.json else run_text(v)
             return text, v["state"] == "running"
         if not a.watch:
@@ -569,6 +610,10 @@ def report_rows(cwd: Path | str, now: float | None = None, since: float | None =
             outcome += f": {stop['reason']}"
         if v["delivery"]:
             outcome += f"; delivery {v['delivery']['state']}"
+        if v["request"]:
+            req = v["request"]
+            outcome += (f"; request stopped" if req["state"] == "stopped" else
+                        f"; {forge.NOUNS.get(req['forge'], 'request')} {forge.SIGILS.get(req['forge'], '#')}{req['number']} {req['state']}")
         out.append({"id": v["id"], "scope": scope_text(v["scope"]), "target": v["target"], "created": v["created"],
                     "seconds": v["elapsed"], "cost": v["cost"], "state": v["state"], "outcome": outcome})
     return out

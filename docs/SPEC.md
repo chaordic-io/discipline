@@ -1408,13 +1408,15 @@ docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner
   - a merge that conflicts (the files named), or whose gate fails (its output's end), stops delivery for
     that run; the target is never touched and the run's branch keeps the work.
   Each outcome (`delivered`, `waiting`, `stopped`, with how, the commit and the reason) goes into the
-  run's `run.json` as `delivery`, for a retry. Nothing is pushed or forced. Squash and rebase are below;
-  pull requests are phase 5.
+  run's `run.json` as `delivery`, for a retry. Nothing is pushed or forced. Squash, rebase and pull or merge
+  requests are below.
 - **The `delivery:` settings** (phase 5, docs/proposals/node-worktrees-and-delivery.md §3.1, task 01): `delivery:
-  {target, unit, via, integrate, queue, autoMerge}` in the project settings, each key optional, absent meaning
+  {target, unit, via, integrate, queue, autoMerge, forge}` in the project settings, each key optional, absent meaning
   phase 2's behaviour above: `target` the branch the primary worktree has checked out, `unit: run` (or
   `proposal`), `via: merge` (or `pr`), `integrate: merge` (or `rebase`, `squash`), `queue: local` (or
-  `merge-queue`), `autoMerge: false` (or `true`); `target` a branch name, a string that isn't empty. The
+  `merge-queue`), `autoMerge: false` (or `true`), and `forge` (`github` or `gitlab`, no default: the forge of a
+  remote whose host is neither github.com nor gitlab.com, read only by pull and merge requests below, task 04);
+  `target` a branch name, a string that isn't empty. The
   schema refuses any other value, and a key it doesn't know, as a `discipline check` problem (section
   `delivery`; the readers fall back on phase 2's value). `discipline check` also refuses, one line each, the
   combinations that can't work: `queue: merge-queue` without `via: pr`, `integrate: squash` without `unit:
@@ -1422,7 +1424,8 @@ docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner
   docs/assumptions/node-worktrees-and-delivery.md#a17), and `via: pr` in a repository with no
   git remote (`git remote` lists none; outside a repository too). It warns when `delivery.unit` and
   `commits.granularity` disagree (`unit: proposal` with `granularity: task`, or `unit: run` with
-  `granularity: proposal`), naming both: `delivery.unit` decides. Nothing is checked without a `delivery:`
+  `granularity: proposal`), naming both: `delivery.unit` decides, and when `queue: merge-queue` with `via: pr` has
+  `autoMerge` off ("Merge queues" below). Nothing is checked without a `delivery:`
   block, nor the granularity when it gives no `unit`. The build pipeline's `deliver` stage is filled from these settings
   ("Pipeline files"). The deliveries other than phase 2's and the proposal branches below arrive with the
   later tasks of that proposal.
@@ -1497,6 +1500,113 @@ docs/decisions/2026-12-31-runs-get-their-own-worktrees-in-phase-2-and-the-runner
     rebase doesn't rewrite. The rebased commits keep their messages, `Verified:` included: each was gated again
     on its new tree. The gate time per commit is in the run's log and result, and `discipline run status` shows
     it (`gates`, "Run status and the ETA" below).
+- **Delivery as a pull or merge request** (`via: pr`; node-worktrees-and-delivery §3.4, §Q-a 2, 3, 7, 8, task 04,
+  `forge.py`; the build pipeline reads `via` and `autoMerge` from its `deliver` stage): the target is never moved
+  by the run; a person, or the forge, merges.
+  - **Pushing follows `commits.push`:** `via: pr` pushes a branch, so it needs `commits.push: agent` (and the
+    pipeline's `push` stage); without it the run stops after its first plan, building nothing, saying "`delivery.via`
+    is pr, which pushes the run's branch: it needs `commits.push: agent`". Only the runner's own `discipline/`
+    branches are pushed, never the target nor the remote's default branch (`refs/remotes/<remote>/HEAD`), as
+    `refs/heads/<b>:refs/heads/<b>`, never forced (a remote branch that moved elsewhere stops the request). The
+    remote is the target's (`branch.<target>.remote`), else `origin`, else the only one.
+  - **The forge** is chosen from the host of that remote's configured URL (`remote.<name>.url`, as written: an
+    `insteadOf` rewrite doesn't change it): `github.com` is GitHub, through `gh`; `gitlab.com` GitLab, through
+    `glab`; any other host reads `delivery.forge` (`github` or `gitlab`) from the project settings, and without it
+    the request stops: "the remote ... is neither github.com nor gitlab.com: set `delivery.forge` to github or
+    gitlab". The tools run with the person's login (`gh auth login`, `GH_TOKEN`; `glab auth login`), never a prompt.
+  - **`unit: run`:** after each batch commit, and at the run's end after its record commit, a `request` node (a
+    `deliver` node) pushes the run's branch, then finds the open request from it into the target (`gh pr list
+    --head --base --state open`, `glab mr list --source-branch --target-branch`), edits it (`gh pr edit --title
+    --body-file`, `glab mr update --title --description`) or creates it (`gh pr create --base --head --title
+    --body-file`, `glab mr create ... --yes`). No local delivery happens; a run that committed no task opens none.
+    The run's branch isn't in the target until the request merges, so its worktree is kept ("not delivered").
+  - **`unit: proposal`:** each batch is delivered to the proposal's branch as above, then that branch is pushed and
+    its request created or edited; the request is a draft (`--draft`) until the proposal's last task is done (the
+    landing's readiness, "Proposal branches and their landing"), then marked ready (`gh pr ready`, `glab mr update
+    --ready`). At the run's end the record goes to the proposal's branch and the request is updated again; there is
+    no local landing: the forge merges with `integrate`'s method.
+  - **The title and body** are written from the records by a template (`forge.title`, `forge.body`), no agent
+    writing any of it: the title is the proposal's title, a run's one task as "<id>: <title>", else "Run <run>:
+    <ids>"; the body names the run or proposal and its branches, what a draft still waits for, then the tasks (the
+    `Task:` trailers of the branch's commits past the target, each with its task file's title and its brief's
+    first line), this run's review outcome (findings found, fixed, rejected and open, questions, assumptions),
+    the assumptions built for those tasks (their `docs/assumptions/` items naming the task), the gate that ran
+    (each commit's `Verified:`), and the run's cost and time.
+  - **Who merges** (§Q-a 2): a person, unless `delivery.autoMerge: true`: then a ready request is set to merge
+    itself once its required checks pass (`gh pr merge --auto --merge|--squash|--rebase`, `glab mr merge
+    --auto-merge --yes [--squash|--rebase]`, by `integrate`). A draft never is.
+  - **Its state** is read when the request node ends (`gh pr view --json
+    number,url,state,isDraft,mergeStateStatus,statusCheckRollup,autoMergeRequest`, `glab mr view --output json`):
+    open, merged or closed, draft or not, checks passing, failing, pending or none, and whether it merges itself;
+    it goes into `run.json` as `request` and the run's result as `request`. The run doesn't wait for CI: it ends
+    "delivered as pull request #N (open, checks pending) <url>" (a merge request `!N`), exit 0 when nothing else is
+    left. A request that can't be made (no remote, the forge unknown, the push refused, the tool missing or
+    failing) stops the run with "the request stopped: <why>", the commit staying on its branch.
+  - **Checked** (`gh` 2.108, 2027-01-01): the flags of `gh pr create`, `list`, `edit`, `ready`, `merge` and `view`,
+    and the JSON fields above. `glab`'s flags are from its documentation, not yet run **(verify, step 9's live
+    run)**. The tests use fake `gh` and `glab` executables that record their arguments.
+- **Merge queues** (`queue: merge-queue`; node-worktrees-and-delivery §3.4, §Q-a 6, 7, task 05, `forge.auto_merge`):
+  a request enters the target's merge queue through auto-merge, discipline queueing nothing itself. `delivery.queue`
+  is read from the project settings by the request node.
+  - **GitHub:** with `autoMerge: true`, `gh pr merge <N> --auto` without a method flag: when the target's protection
+    requires the merge queue, GitHub adds the pull request to the queue once its required checks pass (at once when
+    they have), and the queue's own settings choose the merge method, so `integrate` doesn't apply.
+  - **GitLab:** the project's merge trains are its merge queue: the same `glab mr merge <N> --auto-merge --yes
+    [--squash|--rebase]` as without a queue; with merge trains on, auto-merge (or a merge) adds the merge request to
+    the train. `glab` has no flag of its own for a train.
+  - **Without `autoMerge`** nothing enqueues the request: a person adds it to the queue (or train), and `discipline
+    check` warns, naming the file: "`delivery.queue` in <file> is merge-queue but `delivery.autoMerge` is off: a
+    run's pull or merge request then waits for a person to add it to the merge queue (GitLab: the merge train)". A
+    merge queue with `via: merge` (stated or by default) is refused, one line (above).
+  - The request's body says which: it enters the queue once its checks pass, or a person adds it.
+  - **The project's CI** must run for the queue too, or the queue waits on checks that never come: on GitHub a
+    workflow that gives the required checks also runs `on: merge_group` (a CI other than GitHub Actions runs on
+    pushes to the `gh-readonly-queue/<target>/` branches the queue makes); on GitLab the jobs run in merge train
+    pipelines (merged results pipelines, `$CI_MERGE_REQUEST_EVENT_TYPE` `merge_train`). discipline doesn't check a
+    project's CI files for it.
+- **Node worktrees and checkpoints** (node-worktrees-and-delivery §3.5, §Q-a 5, task 06; `worktrees.pin_nodes`,
+  `unpin_nodes`, `checkpoint`, `restore_checkpoint`, `prune_checkpoints`):
+  - **Read-only nodes** (reviewer, skeptic, second verifier, delta reviewer), for every runner: before them a
+    `pin` step makes each a detached worktree of its own in `.discipline/worktrees/.nodes/<run>/<node>`, from
+    the run's worktree at its HEAD, its files then set to the run's worktree's as they are (uncommitted changes,
+    new and deleted files; its index left at HEAD, so `git diff` there shows what the run's shows), the review
+    plan (`.claude/review/run.json`) copied in, and `worktreeSetup` run there. The agent runs in it (its prompt is
+    still rendered in the run's worktree). After them an `unpin` step (which runs even past a spent budget)
+    compares each worktree with its tree once set up (so what the setup made isn't the node's), then removes it:
+    an edit never reaches the run's worktree or branch. A node that edited fails that step, naming it and its
+    files; its files count as `review touched`'s do (nothing fixed or marked, the units failed); a delta reviewer
+    that edited fails the delta review, the units staying unmarked (assumed 2027-01-02, not confirmed;
+    docs/assumptions/node-worktrees-and-delivery.md#a30). A node whose worktree can't be made (its setup failing)
+    doesn't run, and counts as a reader that failed (assumed 2027-01-02, not confirmed;
+    docs/assumptions/node-worktrees-and-delivery.md#a29). A run's removal (`finish`) removes what its nodes left.
+  - **Writing nodes** (builder, repairer, batch repairer, fixer, slicer, answers) stay in the run's worktree, or a
+    task worktree when `build.concurrency` > 1.
+  - **Checkpoints:** a writing node that ends other than ok (a stall, its ceiling, a failure) gets a `checkpoint`
+    step: the tree of its worktree's files (ignored ones aside), written by `git write-tree` on a temporary index
+    (never a commit; no branch moves, the worktree's index is left alone), stored as
+    `refs/discipline/checkpoints/<run>/<node>` (the node id as one ref component: letters, digits, `_` and `-`,
+    with the start of its hash after it when it had other characters), named in the run's `run.json`
+    (`checkpoints`: {node: ref}) and its result (`checkpoints`). A node a crash or `run stop` left running gets its
+    checkpoint when the run is resumed, from the files it left, before the resume resets its directory to where
+    it started, which it still does (assumed 2027-01-02, not confirmed;
+    docs/assumptions/node-worktrees-and-delivery.md#a28).
+  - **The repair starts from it:** a builder that ended other than ok, when the pipeline allows a repair, is
+    taken as a builder that didn't finish (its problems say it stopped and its work is in the tree): the task is
+    integrated and verified, and its one repair starts from the checkpoint (restored into the run's worktree for
+    a task built in place; a task worktree's work comes in with `build integrate`), where before the run stopped
+    at once (assumed 2027-01-02, not confirmed; docs/assumptions/node-worktrees-and-delivery.md#a27).
+    `restore_checkpoint` writes only inside `.discipline/worktrees/` or `.claude/build/worktrees/`, never a
+    person's checkout.
+  - **Pruning:** `discipline build cleanup` and a run's removal delete the checkpoints written more than 14 days
+    ago, read from a record beside each (`<git common dir>/discipline/checkpoints/<run>/<node>.json`: when and
+    why); one whose record is gone is kept (assumed 2027-01-02, not confirmed;
+    docs/assumptions/node-worktrees-and-delivery.md#a31).
+  - **Checked** (2027-01-01): `gh pr merge --help` (gh 2.108: "When targeting a branch that requires a merge queue,
+    no merge strategy is required. If required checks have not yet passed, auto-merge will be enabled. If required
+    checks have passed, the pull request will be added to the merge queue"); GitHub's "Managing a merge queue" (CI
+    must use the `merge_group` event); GitLab's merge trains documentation (Merge or Set to auto-merge adds a merge
+    request to the train) and `glab mr merge`'s generated documentation (its flags). Not yet run against a real
+    queue or train **(verify, step 9's live run)**.
 - **Checked** (git 2.39, 2027-01-01, against real repositories in the tests): `git rebase` in a detached worktree
   leaves every branch where it was (with `-c rebase.updateRefs=false`); a conflict stops it with a non-zero exit,
   the unmerged files listed and `REBASE_HEAD` naming the commit; the rebased commits keep their author, author
@@ -1623,9 +1733,11 @@ the `discipline run review` command is task 09's).
   review share a file. The outcomes file `review record` reads (`.claude/review/outcomes.tmp.json`) is
   written the same way and removed after.
 - **Read-only agents** (reviewer, skeptic, second verifier, delta reviewer) hold no path lock, so they run at
-  once up to the agent concurrency; the fixer holds the whole tree. A read-only agent that writes a file in
-  a reviewed unit is found by `review touched`: nothing is fixed or marked, the findings stay open, and the
-  review counts as incomplete (§6.1).
+  once up to the agent concurrency; the fixer holds the whole tree. Each runs in a detached worktree of its
+  own, made by a `pin` step before it and checked and removed by an `unpin` step after it ("Node worktrees and
+  checkpoints" above). A read-only agent that writes a file is found by that check (and, in the run's worktree,
+  by `review touched`): nothing is fixed or marked, the findings stay open, and the review counts as incomplete
+  (§6.1). A fixer that ends other than ok leaves its work as a checkpoint.
 - **The graph's bounds:** every step grows from the review's plan node; each delta review is a `delta`
   expansion, bounded by `maxDelta` (at least 1, as the first fix is always delta-reviewed), so the graph
   refuses a pass past it.
@@ -1717,13 +1829,14 @@ status <id>`) and how to stop it (`discipline run stop <id>`).
 
 #### Run status and the ETA (task dag-runner/10, `runstatus.py`, `eta.py`, `report.py`)
 
-What a person sees of runs (the proposal's §3.8). `run status` only reads: the runs' folders, the runs log
-and, for a stall, the process table.
+What a person sees of runs (the proposal's §3.8). `run status` only reads: the runs' folders, the runs log,
+for a stall, the process table and, for one run's pull or merge request, the forge (`gh pr view`, `glab mr view`).
 - **`discipline run status`** lists every run of the repository that is running or stopped, and those that
   finished in the last day, newest first: its id, state, scope and target, progress (nodes done of those
   known), elapsed time, cost so far, the ETA while it runs, its stalls, a delivery that waits or stopped,
   its last delivery by rebase that gated commits ("last gated delivery: delivered (rebase) to main: 3 commits
-  gated in 12 s"), and why it stopped. A run is `finished` when its last event is `run-stopped` with `done`, `stopped` when
+  gated in 12 s"), its pull or merge request as recorded when the request node ended ("pull request #3 (open,
+  checks pending) <url> (as recorded)"; no forge is called for the list), and why it stopped. A run is `finished` when its last event is `run-stopped` with `done`, `stopped` when
   that event is resumable or when its process is gone without one (a crash: "resume it with `discipline
   run resume <run>`"), `running` while its process is alive (§6.9 "The run commands").
 - **`discipline run status RUN`**: its nodes as done, running, waiting (ready or not), failed, blocked
@@ -1734,8 +1847,9 @@ and, for a stall, the process table.
   or a delivery that stopped with what it names; each delivery by rebase that gated commits (a deliver node's,
   a landing's, or run.json's `delivery` from a `run deliver` by hand, each listed once), with its state, target,
   the seconds its gates took and, a line each, every commit gated (oldest first, a stopped one's failing commit
-  last) with its seconds, its `Verified:` value and its subject; a stopped run's reason, what a person does next and a
-  kept worktree's reason.
+  last) with its seconds, its `Verified:` value and its subject; its pull or merge request (`delivery.via: pr`) with
+  its state read from the forge now (`gh pr view`, `glab mr view`), or, when that can't be read, the recorded
+  state and why; a stopped run's reason, what a person does next and a kept worktree's reason.
 - **Stalls:** a running node past its idle limit since its last event, when the run's processes gained
   no CPU time over one second (two samples of the process table, taken only when a node is past its
   limit): the idle rule of §6.9 "Runners", read from outside the run. CPU time anywhere in the run's
@@ -1744,10 +1858,12 @@ and, for a stall, the process table.
   run's watch ends after the draw that shows it no longer running, the list's on Ctrl-C. **`--json`**
   prints one object (one per draw with `--watch`) with `shape: 1`: a run's `id, pipeline, scope, state,
   pid, target, branch, worktree, created, elapsed, progress {done, known}, counts, cost, tokens, eta,
-  nodes, stalls, delivery, gates, stopped` (`gates`: `[{node, state, how, target, commit, gateSeconds, gates:
-  [{commit, subject, seconds, verified}]}]`, empty when no delivery gated commits); the list `{shape, runs}`,
+  nodes, stalls, delivery, gates, request, stopped` (`gates`: `[{node, state, how, target, commit, gateSeconds, gates:
+  [{commit, subject, seconds, verified}]}]`, empty when no delivery gated commits; `request`: `{forge, number, url,
+  branch, target, state, draft, checks, autoMerge, live, reason}`, null without one, `state` `stopped` when the
+  request node failed); the list `{shape, runs}`,
   each run with `id, pipeline, scope, state, target, created, elapsed, progress, cost, tokens, eta, stalls,
-  delivery, gates, stopped`. A change that drops or
+  delivery, gates, request, stopped`. A change that drops or
   renames a key raises `shape`.
 - **The ETA** (`eta.py`): a range from the median to the 90th percentile (nearest rank) of how long the
   rest of a running run takes. Agent nodes are estimated from the `kind: step` lines of the runs log (the

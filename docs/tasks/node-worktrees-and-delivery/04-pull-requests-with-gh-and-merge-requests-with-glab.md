@@ -1,13 +1,20 @@
 ---
 title: 'Pull requests with gh and merge requests with glab: push, create or edit, the body from the records, state in run status, autoMerge'
 proposal: docs/proposals/node-worktrees-and-delivery.md
-status: ready                # draft | ready | building | built | blocked | dropped
-owns: [plugins/discipline/src/discipline/forge.py, plugins/discipline/src/discipline/run_build.py, plugins/discipline/src/discipline/runstatus.py, plugins/discipline/tests/test_forge.py, plugins/discipline/tests/test_run_build.py, plugins/discipline/tests/test_runstatus.py] # the paths this task changes; nobody else edits them meanwhile
+status: built                # draft | ready | building | built | blocked | dropped
+owns: [plugins/discipline/src/discipline/forge.py, plugins/discipline/src/discipline/run_build.py, plugins/discipline/src/discipline/runstatus.py, plugins/discipline/tests/test_forge.py, plugins/discipline/tests/test_run_build.py, plugins/discipline/tests/test_runstatus.py, plugins/discipline/src/discipline/config.py, plugins/discipline/tests/test_config.py] # the paths this task changes; nobody else edits them meanwhile
 depends-on: [node-worktrees-and-delivery/03] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [§6.9]                 # the docs/SPEC.md section(s)
-acceptance: []               # the tests or spec rules that show it works
+acceptance: [plugins/discipline/tests/test_forge.py, plugins/discipline/tests/test_run_build.py, plugins/discipline/tests/test_runstatus.py] # the tests or spec rules that show it works
 tracker:                     # the issue in the team's tracker, if any (e.g. LIN-412)
+started: '2027-01-01T23:16:52.517Z'
+base: 97df7792d2e8344e34f6315e088413d27ac25099
+built: '2027-01-01T23:37:40.597Z'
+built-tree: 254ac39b5ac62b93b521596b41ce7a6bec949380
+units: [records]
+blocked-by:
+widened: [plugins/discipline/src/discipline/config.py, plugins/discipline/tests/test_config.py] # the paths the build loop added to `owns` (`discipline build widen`): once per task
 ---
 
 ## Brief
@@ -38,7 +45,27 @@ invariants; tests against the real service for code that talks to one (E5); a re
 fails without the fix. `discipline tasks built` refuses code changed without a test, unless waived
 with the reason (`--no-tests "<reason>"`). -->
 
+- tests/test_forge.py: the remote URL parser (tricky inputs, and a round trip over every URL form), the forge
+  from the host and `delivery.forge`, the push refusals, checks in a word, the brief's first line, the body from a
+  fixed record set (golden), the records read from a real repository; the request node with fake `gh` and `glab`
+  (create, edit, draft then ready, auto-merge by `integrate`, view), pushing to a real bare remote; refusals
+  without `commits.push: agent`, of the target and default branch, of an unknown host, a failing or missing tool,
+  a rejected push.
+- tests/test_run_build.py: a `via: pr` run opens one pull request and edits it, main untouched, ends "delivered
+  as pull request #1" with nothing left; refused without agents pushing; a failing request stops the run; a
+  proposal's merge request is a draft until its last task, then ready and merging itself by squash.
+- tests/test_runstatus.py: the request as recorded and read live (`gh pr view`), the list and the report with
+  no forge call, a state that can't be read, a request that stopped.
+
 ## Built
 
 <!-- Filled in while building: conventions taken without asking, and each assumption made where the
 spec was silent (its item in docs/assumptions/), so they can be confirmed or changed. -->
+
+- Decision docs/decisions/2027-01-01-a-run-s-pull-or-merge-request-is-found-by-its-branch-through.md: the
+  request is found by its branch through the forge each time, not kept by number.
+- `delivery.forge` (`github` | `gitlab`, no default) is in config.py's `delivery:` schema and read by
+  `config.delivery_forge`, kept out of `DELIVERY_DEFAULTS` (phase 2's behaviour and the deliver stage's keys).
+- The assumptions the builder reported are listed by the build loop in docs/assumptions/node-worktrees-and-delivery.md.
+
+- Paths widened by the build loop: plugins/discipline/src/discipline/config.py, plugins/discipline/tests/test_config.py (plugins/discipline/src/discipline/config.py: The `delivery:` schema (PROJECT['delivery'], unknown=PROBLEM) has to accept `forge: github | gitlab`, the override the brief asks for when the host is neither github.com nor gitlab.com. forge.py and run_build.call_request already read it, but `discipline check` refuses the key. The SPEC's '`delivery:` settings' bullet should name it in the same change.; plugins/discipline/tests/test_config.py: It likely pins the delivery schema's 'a mapping {target?, unit?, via?, integrate?, queue?, autoMerge?}' message and keys, so it needs the new key's cases (accepted values, an unknown value refused).); listed as docs/assumptions/node-worktrees-and-delivery.md#a24.

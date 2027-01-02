@@ -8,6 +8,7 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
+| 2027-01-02 | [Read-only nodes are pinned by steps of the pipeline program, and a checkpoint's age is kept in a record beside its ref](decisions/2027-01-02-read-only-nodes-are-pinned-by-steps-of-the-pipeline-program-.md) | technical | agent | runner |  |
 | 2027-01-01 | [The rewrite map pairs a rebase's commits from git log](decisions/2027-01-01-the-rewrite-map-pairs-a-rebase-s-commits-from-git-log.md) | technical | agent | build |  |
 | 2027-01-01 | [The review benchmark reviews each case in a throwaway repository borrowing objects, set up by the arm's own CLI](decisions/2027-01-01-the-review-benchmark-reviews-each-case-in-a-throwaway-reposi.md) | technical | agent | review |  |
 | 2027-01-01 | [The review benchmark matches by file, line window and kind, and reports a percentile paired bootstrap](decisions/2027-01-01-the-review-benchmark-matches-by-file-line-window-and-kind-an.md) | technical | agent | review |  |
@@ -27,7 +28,9 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 | 2027-01-01 | [Phases 5-8 are built before phase 4, which waits for the pilot and the Copilot and Pi logins](decisions/2027-01-01-phases-5-8-are-built-before-phase-4-which-waits-for-the-pilo.md) | product | people (Wille Faler) | build, method |  |
 | 2027-01-01 | [Phase 4 is Copilot and Pi; Codex and Antigravity move to phase 9; 0.9.0 after phase 8](decisions/2027-01-01-phase-4-is-copilot-and-pi-codex-and-antigravity-move-to-phas.md) | product | people (Wille Faler) | method, build |  |
 | 2027-01-01 | [On the Copilot allowance, agents use OpenAI models, not Anthropic ones](decisions/2027-01-01-on-the-copilot-allowance-agents-use-openai-models-not-anthro.md) | product | people (Wille Faler) | build |  |
+| 2027-01-01 | [Merge queues are entered through the forges' auto-merge, with no method flag on GitHub](decisions/2027-01-01-merge-queues-are-entered-through-the-forges-auto-merge-with-.md) | technical | agent | delivery |  |
 | 2027-01-01 | [bench/ reads the review records through the plugin's library from the checkout](decisions/2027-01-01-bench-reads-the-review-records-through-the-plugin-s-library-.md) | technical | agent | review |  |
+| 2027-01-01 | [A run's pull or merge request is found by its branch through gh and glab each time, not kept by number](decisions/2027-01-01-a-run-s-pull-or-merge-request-is-found-by-its-branch-through.md) | technical | agent | build |  |
 | 2027-01-01 | [A proposal branch lands at the run's end from commits and task files; runs start on it](decisions/2027-01-01-a-proposal-branch-lands-at-the-run-s-end-from-commits-and-ta.md) | technical | agent | build |  |
 | 2027-01-01 | [A foreground run exits 3 when it stopped with work left](decisions/2027-01-01-a-foreground-run-exits-3-when-it-stopped-with-work-left.md) | product | people (Wille Faler) | build |  |
 | 2027-01-01 | [A foreground build whose remaining tasks all wait exits 3](decisions/2027-01-01-a-foreground-build-whose-remaining-tasks-all-wait-exits-3.md) | product | people (Wille Faler) | build |  |

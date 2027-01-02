@@ -19,6 +19,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discipline import run as runmod, runs, runstatus  # noqa: E402
+from test_forge import FakeForge  # noqa: E402
 from test_team import Repo, clean_env  # noqa: E402
 
 NOW = 1_798_761_600.0  # 2027-01-01 00:00:00 UTC
@@ -378,8 +379,9 @@ class StatusTest(unittest.TestCase):
             every = json.loads(out.getvalue())
         self.assertEqual(sorted(one), sorted(["shape", "id", "pipeline", "scope", "state", "pid", "target", "branch", "worktree",
                                               "created", "elapsed", "progress", "counts", "cost", "tokens", "eta", "nodes",
-                                              "stalls", "delivery", "gates", "stopped"]))
-        # `gates` added by docs/SPEC.md §6.9 (a rebase's per-commit gate time); a new key keeps SHAPE
+                                              "stalls", "delivery", "gates", "request", "stopped"]))
+        # `gates` added by docs/SPEC.md §6.9 (a rebase's per-commit gate time), `request` by §6.9 "Delivery as a
+        # pull or merge request" (node-worktrees-and-delivery task 04); a new key keeps SHAPE
         self.assertEqual(one["shape"], runstatus.SHAPE)
         self.assertEqual(sorted(one["nodes"][0]), sorted(["id", "kind", "state", "role", "task", "started", "finished", "seconds",
                                                           "lastActivity", "idleFor", "idleLimit", "reason", "cost", "tokens"]))
@@ -387,6 +389,70 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(sorted(every), ["runs", "shape"])
         self.assertEqual(sorted(every["runs"][0]), sorted(runstatus.SUMMARY_KEYS))
         self.assertEqual(every["runs"][0]["id"], run.id)
+
+    # ---- a pull or merge request (`delivery.via: pr`; docs/SPEC.md §6.9 "Delivery as a pull or merge request") --
+
+    REQUEST = {"state": "delivered", "how": "pull request", "forge": "github", "number": 3, "url": "https://github.com/o/r/pull/3",
+               "branch": "discipline/run/x", "target": "main", "ready": True, "at": "2027-01-01T00:00:00Z",
+               "request": {"forge": "github", "number": 3, "url": "https://github.com/o/r/pull/3", "state": "open", "draft": False,
+                           "checks": "pending", "autoMerge": False, "mergeable": "blocked"}}
+
+    def finished(self):
+        return self.building([{"event": "run-stopped", "at": NOW - 10, "reason": "delivered as pull request #3", "done": True,
+                               "next": "a person reviews and merges the request"}])
+
+    def test_the_request_as_recorded_and_as_the_forge_has_it_now(self):
+        run = self.make(self.finished(), request=self.REQUEST)
+        v = runstatus.view(run, NOW, alive=False, **NO_CPU)
+        self.assertEqual(v["request"], {"forge": "github", "number": 3, "url": "https://github.com/o/r/pull/3",
+                                        "branch": "discipline/run/x", "target": "main", "state": "open", "draft": False,
+                                        "checks": "pending", "autoMerge": False, "live": False, "reason": ""})
+        self.assertIn("pull request #3 (open, checks pending) https://github.com/o/r/pull/3 (as recorded)", runstatus.run_text(v, NOW))
+        self.assertIn("    pull request #3 (open, checks pending) https://github.com/o/r/pull/3 (as recorded)",
+                      runstatus.list_text([v]))
+        # Read now, through `gh pr view`: merged since.
+        fake = FakeForge().start()
+        self.addCleanup(fake.close)
+        fake.set(requests=[{"number": 3, "head": "discipline/run/x", "base": "main", "title": "t", "body": "b", "draft": False,
+                            "state": "merged", "url": "https://github.com/o/r/pull/3", "auto": ["--merge"]}])
+        v = runstatus.view(run, NOW, alive=False, live=True, **NO_CPU)
+        self.assertEqual((v["request"]["state"], v["request"]["live"], v["request"]["autoMerge"]), ("merged", True, True))
+        self.assertEqual(fake.calls()[-1]["args"][:3], ["pr", "view", "3"])
+        self.assertIn("pull request #3 (merged) https://github.com/o/r/pull/3\n", runstatus.run_text(v, NOW))
+        out = io.StringIO()
+        self.assertEqual(runstatus.cmd_status(Namespace(run=run.id, watch=False, json=True), self.repo.root, out), 0)
+        self.assertEqual(json.loads(out.getvalue())["request"]["state"], "merged", "one run's status reads it live")
+        # The list and the report read only what was recorded: no forge call per run.
+        calls = len(fake.calls())
+        runstatus.every_run(self.repo.root, NOW, alive=lambda info: False, **NO_CPU)
+        [row] = runstatus.report_rows(self.repo.root, NOW)
+        self.assertEqual(len(fake.calls()), calls)
+        self.assertIn("; pull request #3 open", row["outcome"])
+
+    def test_a_request_whose_state_can_t_be_read_keeps_the_recorded_one(self):
+        run = self.make(self.finished(), request={**self.REQUEST, "forge": "gitlab", "how": "merge request",
+                                                  "request": {**self.REQUEST["request"], "forge": "gitlab"}})
+        fake = FakeForge().start()
+        self.addCleanup(fake.close)
+        fake.set(failOn=["mr view"])
+        v = runstatus.view(run, NOW, alive=False, live=True, **NO_CPU)
+        self.assertEqual((v["request"]["state"], v["request"]["live"]), ("open", False))
+        self.assertIn("`glab mr view` failed: HTTP 401", v["request"]["reason"])
+        self.assertIn("merge request !3 (open, checks pending) https://github.com/o/r/pull/3 (as recorded; its state now could "
+                      "not be read", runstatus.run_text(v, NOW))
+
+    def test_a_request_that_stopped_and_a_run_without_one(self):
+        run = self.make(self.finished(), request={"state": "stopped", "forge": "github", "number": None,
+                                                  "reason": "could not push discipline/run/x: rejected"})
+        v = runstatus.view(run, NOW, alive=False, live=True, **NO_CPU)
+        self.assertEqual(v["request"]["state"], "stopped")
+        self.assertIn("request stopped: could not push discipline/run/x: rejected", runstatus.run_text(v, NOW))
+        self.assertIn("; request stopped", runstatus.report_rows(self.repo.root, NOW)[0]["outcome"])
+        plain = self.make(self.finished())
+        self.assertIsNone(runstatus.view(plain, NOW, alive=False, **NO_CPU)["request"])
+        text = runstatus.run_text(runstatus.view(plain, NOW, alive=False, **NO_CPU), NOW)
+        self.assertNotIn("request stopped", text)
+        self.assertNotIn("pull request #3 (", text)
 
     # ---- the command and --watch ------------------------------------------------------------------------
 
