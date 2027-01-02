@@ -103,6 +103,12 @@ def prefixes(*names: str) -> tuple[str, ...]:
     return tuple(out)
 
 
+# The records every change updates besides its own paths (docs/, the handover files, the review records and
+# the configs beside them, in both layouts): `tasks.RECORDS` and `signals.RECORDS`, one list for both.
+REVIEW_RECORDS = prefixes("review", "project", "units")
+RECORDS = ("docs/", ".agents/", *REVIEW_RECORDS)
+
+
 def _nested(name: str) -> tuple[str, ...]:
     """The other locations' old paths inside location `name`'s old folder (the configs in
     `.claude/review/`), which don't make that folder present in the old place."""

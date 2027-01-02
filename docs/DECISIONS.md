@@ -8,6 +8,7 @@ decisions that concern you with `discipline decisions list --area <area>` (or `-
 
 | Date | Decision | Kind | Decided by | Area | |
 |---|---|---|---|---|---|
+| 2027-01-02 | [The build scratch in neither place follows the review records](decisions/2027-01-02-the-build-scratch-in-neither-place-follows-the-review-record.md) | technical | agent | build |  |
 | 2027-01-02 | [Read-only nodes are pinned by steps of the pipeline program, and a checkpoint's age is kept in a record beside its ref](decisions/2027-01-02-read-only-nodes-are-pinned-by-steps-of-the-pipeline-program-.md) | technical | agent | runner |  |
 | 2027-01-02 | [paths.py resolves each location by existence alone; config keeps CONFIGS as the pre-0.9 bases beside PLACES](decisions/2027-01-02-paths-py-resolves-each-location-by-existence-alone-config-ke.md) | technical | agent | build |  |
 | 2027-01-02 | [delivery detect reads CI files as a tolerant outline, not with the strict config YAML reader](decisions/2027-01-02-delivery-detect-reads-ci-files-as-a-tolerant-outline-not-wit.md) | technical | agent | build |  |

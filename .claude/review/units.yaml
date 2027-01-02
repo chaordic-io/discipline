@@ -61,6 +61,7 @@ units:
       - plugins/discipline/tests/test_guard.py
       - plugins/discipline/tests/test_lenses.py
       - plugins/discipline/tests/test_prompt.py
+      - plugins/discipline/tests/test_new_layout_prompt.py
       - plugins/discipline/tests/test_review.py
       - plugins/discipline/tests/test_review_context.py
       - plugins/discipline/workflows/**
@@ -181,6 +182,7 @@ units:
       - plugins/discipline/src/discipline/overlays.py
       - plugins/discipline/tests/test_signals.py
       - plugins/discipline/tests/test_report.py
+      - plugins/discipline/tests/test_new_layout_report.py
       - plugins/discipline/tests/test_overlays.py
     lenses:
       - security

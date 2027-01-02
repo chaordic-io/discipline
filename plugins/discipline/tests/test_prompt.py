@@ -263,7 +263,7 @@ class ReviewRolesTest(unittest.TestCase):
         r = self.repo
         plan = json.loads(r.ok("review", "plan", "--max-units", "10", "--unit", "core"))
         self.assertEqual([s["unit"] for s in plan["selected"]], ["core"])
-        self.assertIn("unit billing is not in the review run's plan", r.fails("reviewer", "billing"))
+        self.assertIn(f"unit billing is not in the review run's plan ({L.review}/run.json)", r.fails("reviewer", "billing"))
         self.assertIn("unknown unit nope", r.fails("reviewer", "nope"))
 
     def test_the_skeptic_and_the_second_verifier_get_the_findings_and_their_units_review_context(self):

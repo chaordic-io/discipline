@@ -120,15 +120,23 @@ place and its old (pre-0.9) one:
 - **The place in use** (`paths.get(name, root)`): the new place if the location exists there, else the old
   one if it exists there, else the new one (where a new file goes). A config exists when its `.yaml` or its
   `.json` file does; the loader's YAML-first rule below applies inside the folder chosen. Through 0.9.x
-  every reader falls back to the old place; 0.10.0 stops reading old places, with a migration note.
+  every reader falls back to the old place; 0.10.0 stops reading old places, with a migration note. One
+  exception: the build scratch in neither place follows the review records, so it is made in
+  `.claude/build/` while the records are in `.claude/review/`, where the guard hook reads `task.json` until
+  §6 step 5 (docs/decisions/2027-01-02-the-build-scratch-in-neither-place-follows-the-review-record.md).
+- **The pre-0.9 warning:** a repository reading any of `instructions`, `project`, `units` or `review` from
+  its old place gets one `discipline check` warning (section "layout"), however many are there: "this
+  repository uses the pre-0.9 layout: run `discipline migrate`" (docs/proposals/agents-md-and-discipline-home.md
+  §3.5). The build scratch and the profile don't count.
 - **Both places:** a config or the review records present in both places is a `discipline check` problem
   (section "layout") naming both, the new one being the one read: "move the rest with `discipline
   migrate`". The old records folder `.claude/review/` holding only the old configs is not a second place
   for the records. `CLAUDE.md` beside `AGENTS.md` and the build scratch in both places are not problems
   (assumed 2027-01-02, not confirmed; `CLAUDE.md` stays as the file that imports `AGENTS.md`, and the
   scratch is git-ignored and recreated).
-- `config.CONFIGS` and the loader are built from the table; the readers of the review records, the build
-  scratch and the instruction file move to it in the proposal's later steps (§6 steps 2 to 5).
+- `config.CONFIGS` and the loader are built from the table, and the CLI's readers and writers of the review
+  records, the build scratch and the configs go through `paths` (§6 step 2); `init` and the hooks still
+  name the old places until §6 steps 3 and 5.
 
 **The config files and their loader.** The three configs people edit are read through one loader,
 `config.py` (docs/proposals/configs-in-yaml.md §3.3, §3.5, §3.6; Q1 (a), Q4 (a)): the profile

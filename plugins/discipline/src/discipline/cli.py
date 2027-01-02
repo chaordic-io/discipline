@@ -18,8 +18,10 @@
     discipline work [--list]          this branch's work file (its continuation point)
     discipline gate [--affected] [--since REV] [--no-cache] [--json]
                                       run the project's gate, or with --affected only the checks
-                                      affected by the changed files (`affectedGate` in
-                                      .discipline/project.yaml; without one, the full gate)
+                                      affected by the changed files (`affectedGate` in the
+                                      project config in use: project.yaml in the pre-0.9 review
+                                      folder under .claude/, or .discipline/project.yaml on the
+                                      0.9 layout; without one, the full gate)
     discipline tasks new|list|plan|start|built|set
                                       the build steps of accepted proposals: what can be built next,
                                       and when a task is done (built, then reviewed); `built --strict`

@@ -97,8 +97,8 @@ SETTABLE = ("draft", "ready", "blocked", "dropped")
 APPROVED = ("accepted", "building")  # proposal statuses whose tasks may be built
 # Paths a task may change besides what it owns: the records every change updates (the review records and
 # the configs beside them, in both layouts: `paths.prefixes`).
-REVIEW_RECORDS = paths.prefixes("review", "project", "units")
-RECORDS = ("docs/", ".agents/", *REVIEW_RECORDS)
+REVIEW_RECORDS = paths.REVIEW_RECORDS
+RECORDS = paths.RECORDS
 
 COMMENTS = {
     "status": " | ".join(STATUSES),

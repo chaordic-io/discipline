@@ -411,9 +411,6 @@ class CommitsWarningTest(unittest.TestCase):
         self.assertTrue(many.endswith("c9 …"))
         self.assertNotIn("extra", many)
 
-# The project settings `discipline init` writes, which the messages name (YAML since configs-in-yaml/05,
-# docs/proposals/configs-in-yaml.md §3.1).
-
 
 class UntracedCommitsTest(unittest.TestCase):
     """The gate warns, never fails, about commits since `commits.since` that name no task or proposal."""

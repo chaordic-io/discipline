@@ -2,7 +2,8 @@
 """Choose the review lenses from the project profile (.agents/profile.yaml, or the older profile.json).
 
     discipline lenses show    # each lens, on or off, and why
-    discipline lenses apply   # write the selection into .discipline/units.yaml (or units.json)
+    discipline lenses apply   # write the selection into the units config in use: .discipline/units.yaml,
+                              # or units.yaml in the pre-0.9 review folder under .claude/ (or the older units.json)
     discipline lenses check   # exit 1 if the units and the profile disagree
     discipline lenses new NAME --why REASON [--checklist PATH] [--second-opinion]
                               # add a project's own lens: its checklist, profile entry and context section

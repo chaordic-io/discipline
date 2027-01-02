@@ -271,8 +271,8 @@ def answers_parts() -> tuple[int, str]:
 
 RP = "discipline review"
 
-# Generic defaults. Each project overrides them in .discipline/project.yaml, which `discipline review plan`
-# saves with the run (run.json `project`).
+# Generic defaults. Each project overrides them in its project config (`paths`: .discipline/project.yaml, or its
+# pre-0.9 place), which `discipline review plan` saves with the run (run.json `project`).
 PROJECT_DEFAULTS = {
     "name": "project",
     # Where reviewers, verifiers and fixers find the rules and the intended behaviour.

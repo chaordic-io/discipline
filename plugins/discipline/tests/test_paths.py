@@ -3,6 +3,7 @@ discipline's files are"): each location's new place if it exists, else its old o
 new one; a location in both places a `discipline check` problem naming both. Every location in each state
 (new only, old only, neither, both), in real git repositories in temporary folders (tests/test_team.py
 `Repo`, E5), never mocked and never this repository."""
+import re
 import shutil
 import sys
 import unittest
@@ -83,7 +84,7 @@ class FallbackTest(unittest.TestCase):
                     put(root, name, state)
                     want = loc.old if state == "old only" else loc.new
                     # The build scratch in neither place follows the review records, here in their old place
-                    # (docs/decisions/2027-01-02-the-build-scratch-in-neither-place-follows-the-review-records.md).
+                    # (docs/decisions/2027-01-02-the-build-scratch-in-neither-place-follows-the-review-record.md).
                     if state == "neither" and loc.follows:
                         want = loc.old
                     self.assertEqual(paths.rel(name, root), want)
@@ -267,8 +268,13 @@ class EveryReaderThroughPathsTest(unittest.TestCase):
     location gets it from `paths`; no literal place of the review records or the build scratch is left in the
     CLI's code outside the table, in any spelling, nor in its help texts and messages."""
 
-    SPELLINGS = (".claude/review", ".claude/build", '".claude" / "review"', '".claude" / "build"',
-                 '".claude", "review"', '".claude", "build"', "'.claude/review", "'.claude/build")
+    # `.claude` then `review` or `build` with only punctuation between: a path string, `Path(".claude") /
+    # "review"`, `'.claude' / 'build'`, `".claude", "review"` and f-strings alike.
+    SPELLING = re.compile(r"\.claude\W{1,8}(review|build)\b")
+
+    def names_a_place(self, line: str) -> bool:
+        """Whether source `line` names an old place literally (the grep's predicate)."""
+        return self.SPELLING.search(line) is not None
 
     def test_no_literal_place_outside_the_table(self):
         found = []
@@ -276,14 +282,34 @@ class EveryReaderThroughPathsTest(unittest.TestCase):
             if file.name == "paths.py":
                 continue
             for n, line in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
-                if any(s in line for s in self.SPELLINGS):
+                if self.names_a_place(line):
                     found.append(f"{file.relative_to(SRC)}:{n}: {line.strip()}")
         self.assertEqual(found, [], "name the place through `paths` (paths.get, paths.under, paths.prefixes)")
 
     def test_the_grep_finds_each_spelling(self):
-        """The test above would catch each spelling (it greps lines, so a spelling it can't see is a gap)."""
-        for spelling in self.SPELLINGS:
-            self.assertTrue(any(s in f"x = {spelling}" for s in self.SPELLINGS), spelling)
+        """The grep flags the ways the old places have been written in the sources, and passes a line that
+        names them through `paths`."""
+        written = ('RUNS_LOG = Path(".claude") / "review" / "runs.jsonl"',
+                   'f = review.ROOT / ".claude" / "build" / TASK_FILE',
+                   "d = root / '.claude' / 'review'",
+                   'LOG = ".claude/review/runs.jsonl"',
+                   "SCRATCH = '.claude/build'",
+                   'p = f"{root}/.claude/review/{name}"',
+                   'Path(root, ".claude", "build", "task.json")')
+        for line in written:
+            with self.subTest(line):
+                self.assertTrue(self.names_a_place(line))
+        for line in ('paths.get("review", root)', 'paths.under("build", root, "task.json")',
+                     'Path(".claude") / "settings.json"'):
+            with self.subTest(line):
+                self.assertFalse(self.names_a_place(line))
+
+    def test_the_record_lists_are_one_list(self):
+        """tasks and signals share the table's list of records, so a location added to it counts in both."""
+        self.assertIs(tasks.RECORDS, paths.RECORDS)
+        self.assertIs(signals.RECORDS, paths.RECORDS)
+        self.assertIs(tasks.REVIEW_RECORDS, paths.REVIEW_RECORDS)
+        self.assertEqual(paths.RECORDS, ("docs/", ".agents/", *paths.prefixes("review", "project", "units")))
 
     def test_the_record_lists_hold_both_layouts(self):
         """The lists of records a change may touch besides its paths, built from the table, mean the same in
@@ -299,12 +325,6 @@ class EveryReaderThroughPathsTest(unittest.TestCase):
         self.assertLessEqual(review_both, set(work.NOT_WORK))
         self.assertEqual({k for k in tasks.REVIEW_APPENDED if k.endswith("/ledger.jsonl")},
                          {".discipline/review/ledger.jsonl", ".claude/review/ledger.jsonl"})
-        for old_or_new in ("old", "new"):
-            with self.subTest(old_or_new):
-                self.assertTrue(tasks.owned(f".{'claude' if old_or_new == 'old' else 'discipline'}/review/x.json",
-                                [p for p in tasks.RECORDS]) or any(
-                    f".{'claude' if old_or_new == 'old' else 'discipline'}/review/x.json".startswith(p)
-                    for p in tasks.RECORDS))
         self.assertEqual(worktrees.REVIEW_STATE, ("run.json",))
 
 

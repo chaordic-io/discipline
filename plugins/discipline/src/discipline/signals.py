@@ -121,7 +121,7 @@ VERSION = 1
 DAY_MS = 24 * 60 * 60 * 1000
 REWORK_DAYS = 14
 ESCAPED_DAYS = 90  # docs/decisions/2026-12-30-escaped-defects-have-their-own-window-retro-escapeddays-90-d.md
-RECORDS = ("docs/", ".agents/", *paths.prefixes("review", "project", "units"))  # rework counts code, not the records people answer in
+RECORDS = paths.RECORDS  # rework counts code, not the records people answer in
 
 
 def _record(name: str) -> str:
