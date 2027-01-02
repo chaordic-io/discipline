@@ -450,8 +450,8 @@ class SchemaTest(unittest.TestCase):
         """A key the code reads that the schema doesn't know would be a warning in every project: the
         templates `discipline init` copies have none."""
         templates = PLUGIN / "skills" / "bootstrap" / "templates"
-        for name, base in (("profile", "agents-folder/profile"), ("project", "claude/review/project"),
-                           ("units", "claude/review/units")):
+        for name, base in (("profile", "agents-folder/profile"), ("project", "discipline-folder/project"),
+                           ("units", "discipline-folder/units")):
             # Whichever format the template is in (docs/proposals/configs-in-yaml.md §3.1).
             rel = next(f"{base}{ext}" for ext in (".yaml", ".json") if (templates / f"{base}{ext}").is_file())
             value = config.load_file(name, templates / rel, validate=False)
@@ -1191,7 +1191,7 @@ class DeliveryTest(unittest.TestCase):
                             for w in out["warnings"]), out["warnings"])
 
     def test_the_template_block_is_commented_and_valid_uncommented(self):
-        text = (PLUGIN / "skills" / "bootstrap" / "templates" / "claude" / "review" / "project.yaml").read_text()
+        text = (PLUGIN / "skills" / "bootstrap" / "templates" / "discipline-folder" / "project.yaml").read_text()
         self.assertNotIn("delivery", yamlconf.loads(text), "nothing changes for a new project")
         block = text[text.index("\n# delivery:\n") + 1:]
         uncommented = "\n".join(line[2:] for line in block.splitlines() if line.startswith("# ") or line == "#")

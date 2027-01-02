@@ -135,8 +135,23 @@ place and its old (pre-0.9) one:
   (assumed 2027-01-02, not confirmed; `CLAUDE.md` stays as the file that imports `AGENTS.md`, and the
   scratch is git-ignored and recreated).
 - `config.CONFIGS` and the loader are built from the table, and the CLI's readers and writers of the review
-  records, the build scratch and the configs go through `paths` (§6 step 2); `init` and the hooks still
-  name the old places until §6 steps 3 and 5.
+  records, the build scratch and the configs go through `paths` (§6 step 2); the hooks still name the old
+  places until §6 step 5.
+- **The layout `discipline init` writes** (§3.2, §3.3, §6 step 3): in a new repository the 0.9 one:
+  `AGENTS.md`, the project's rules, from `AGENTS.template.md`, and a `CLAUDE.md` of `@AGENTS.md` followed
+  by a short "Claude Code" section (the plugin, its workflows and hooks), from `CLAUDE.template.md`; the
+  configs `.discipline/project.yaml` and `.discipline/units.yaml`; the `.gitignore` and `.gitattributes`
+  lines on `.discipline/review/` and `.discipline/build/`. A repository whose configs or review records are
+  in their old place (`.claude/review/`) keeps the old layout: init writes its configs and lines there, and
+  the rules into `CLAUDE.md` with the Claude Code section after them; it never moves anything (no migration
+  as a side effect, configs-in-yaml#a12). A `CLAUDE.md` alone doesn't make a repository old: it may be a
+  person's own, and is kept with `AGENTS.md` written beside it; init then names it when it has no
+  `@AGENTS.md` line, with the line to add (assumed 2027-01-02, not confirmed;
+  docs/assumptions/agents-md-and-discipline-home.md#a8). An existing `AGENTS.md` is kept, and a new `CLAUDE.md`
+  imports it. Lines init appends never rewrite a person's line, as before.
+- **The instruction files' handover budget:** `AGENTS.md` 200 lines; `CLAUDE.md` 20 lines where an
+  `AGENTS.md` exists (it only imports it), 200 where it is still the rules; a project's `handoverBudgets`
+  override both.
 
 **The config files and their loader.** The three configs people edit are read through one loader,
 `config.py` (docs/proposals/configs-in-yaml.md §3.3, §3.5, §3.6; Q1 (a), Q4 (a)): the profile
@@ -186,6 +201,37 @@ reads them, names their paths or parses them itself.
   migrated or already YAML, 1 otherwise. A run on migrated files is a no-op. Since a tree's configs
   compare by value (above), the migration alone makes no unit stale and edits no check (§6.3).
   `/discipline:upgrade` runs it, `--dry-run` first, shown to the user.
+- **`discipline migrate [--dry-run]`** (docs/proposals/agents-md-and-discipline-home.md §3.4, Q-a 2 (a); §6
+  step 4): a repository on the pre-0.9 layout moved to the 0.9 one ("Where discipline's files are"), a line
+  per step, nothing written with `--dry-run`:
+  1. **Refusals** (exit 2, nothing changed): while a run is live (another run's claims, a DAG run whose
+     process runs, a review run in progress by its `run.json`; the run named by `DISCIPLINE_RUN`, the one
+     the command works for, doesn't count), and while the files it would move or edit (the configs, the
+     review records, `CLAUDE.md`, `.gitignore`, `.gitattributes`) have uncommitted changes, untracked
+     ones not ignored included; changes elsewhere don't refuse (assumed 2027-01-02, not confirmed).
+  2. `discipline config migrate`, as above, when a config has only its JSON file.
+  3. The project and units configs moved to `.discipline/`, the review records to `.discipline/review/`,
+     with `git mv` for what git tracks (history follows: `git log --follow`); untracked files there (the
+     per-run scratch) and the build scratch `.claude/build/` are moved as they are (assumed 2027-01-02,
+     not confirmed: the proposal allowed leaving the scratch to be recreated). The old folders emptied are
+     removed. A new place already taken is left for a person, and nothing is moved over it.
+  4. With no `AGENTS.md`, `CLAUDE.md` moved to `AGENTS.md` with `git mv` and a new `CLAUDE.md` written from
+     the plugin's `CLAUDE.template.md` (`@AGENTS.md` and the Claude Code section); `AGENTS.md` keeps all
+     the moved text. With an `AGENTS.md` and a `CLAUDE.md` that doesn't import it, neither is touched and
+     the merge to do by hand is printed.
+  5. In `.gitignore` and `.gitattributes`, each line `discipline init` wrote for an old place (recognised
+     by its text) gets the new place, or is dropped when the new line is there already; any other line
+     naming an old place is listed and left.
+  6. The units' globs that start with an old place (`globalExclude`, a unit's `include`, `exclude`,
+     `context`) get the new one (a config's path before the records folder's: `.claude/review/units.yaml`
+     becomes `.discipline/units.yaml`), each list rewritten in place by `yamlconf.set`'s checked edit; a
+     list it can't edit so (a comment inside it) and a glob naming an old place elsewhere in it are listed
+     and left.
+  7. The result read back (no location read from its old place, none in both, the configs load), what it
+     changed staged (assumed 2027-01-02, not confirmed), and the commit to make printed; it commits
+     nothing, and names changes staged before it that the commit would take along.
+  Exit 0 on the 0.9 layout (with `--dry-run`: would be), 1 when something was left for a person, 2 for a
+  refusal. A second run finds nothing to do ("already on the 0.9 layout").
 
 ## 6. Quality workflow
 

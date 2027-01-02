@@ -1,15 +1,19 @@
 """Set a repository up with the working method: `discipline init [TARGET] [--dry-run] [--statusline]`.
 
-Copies the bootstrap templates into TARGET (default: the current directory): CLAUDE.md, .agents/,
-the review folder (still the pre-0.9 one under .claude/, `paths`) and docs/. Existing files are never overwritten: they are listed as "kept", so you can
-merge by hand. It also enables the discipline plugin for everyone working in the repository, in
+Copies the bootstrap templates into TARGET (default: the current directory): AGENTS.md (the project's
+rules, which every agent tool reads), a CLAUDE.md that imports it (`@AGENTS.md`) with what only Claude Code
+needs, .agents/, the configs .discipline/project.yaml and .discipline/units.yaml, the review folder
+.discipline/review/ and docs/. A repository set up before 0.9 (its configs or review records in the
+review folder under .claude/, `paths`) keeps that layout: init writes there, the rules into CLAUDE.md,
+and moves nothing. Existing files are never overwritten: they are listed as "kept", so you can merge by
+hand; a kept CLAUDE.md that doesn't import AGENTS.md is named, with the line to add. It also enables the discipline plugin for everyone working in the repository, in
 .claude/settings.json (adding keys, never changing ones that are there), adds the review loop's
 per-run scratch files, `discipline report`'s default output and each person's own .agents/USER.local.md
 to .gitignore, and the DAG runner's run state and run worktrees (.discipline/runs/, .discipline/worktrees/)
 under a heading of their own, writes the pipeline files into .discipline/pipelines/ (`discipline pipelines
 init`: the defaults filled from the project's settings, an existing file kept; they are committed), marks the append-only files for git's union merge in .gitattributes (so branches never
 conflict on them), and stamps the version into a new .agents/profile.yaml (edited in place, its comments
-kept). The configs (.agents/profile.yaml, and project.yaml and units.yaml in the review folder) are YAML; one already
+kept). The configs (.agents/profile.yaml, .discipline/project.yaml and units.yaml) are YAML; one already
 there, as .yaml or the older .json, is kept (never a second file for it), and an older .json one is left
 as it is, neither stamped nor converted: `discipline config migrate` converts it. --statusline also installs the usage
 status line into ~/.claude/ (see the usage guard in /discipline:bootstrap). At the end it lists every file that still has ADAPT markers or
@@ -35,19 +39,36 @@ from pathlib import Path
 
 from . import __version__, config, paths, pipelines, plugin, yamlconf
 
-# Template path prefix → target path prefix. Names Claude Code treats specially (CLAUDE.md, .claude/)
-# are stored under neutral names in the templates, so they don't act as instructions inside the plugin.
+# The two layouts init writes (docs/proposals/agents-md-and-discipline-home.md §3.2, §3.3; `paths`): NEW, the
+# 0.9 one, in a new repository; OLD, the pre-0.9 one, in a repository already on it, so init never migrates
+# as a side effect (configs-in-yaml#a12's rule).
+NEW, OLD = "new", "old"
+
+# Template path prefix → target path prefix, on the new layout. Names agent tools treat specially
+# (AGENTS.md, CLAUDE.md) are stored under neutral names in the templates, so they don't act as
+# instructions inside the plugin. The templates name the new places; on the old layout they are written
+# with the old ones (`render`).
 MAPPING: list[tuple[str, str]] = [
+    ("AGENTS.template.md", paths.LOCATIONS["instructions"].new),
     ("CLAUDE.template.md", "CLAUDE.md"),
     ("agents-folder/", ".agents/"),
-    ("claude/", ".claude/"),
+    ("discipline-folder/", ".discipline/"),
     ("docs/", "docs/"),
 ]
+# On the old layout: the rules go into CLAUDE.md, followed by the Claude Code section of CLAUDE.template.md
+# (`claude_md`), and the configs into the review folder, as before 0.9.
+OLD_MAPPING: list[tuple[str, str]] = [
+    ("AGENTS.template.md", paths.LOCATIONS["instructions"].old),
+    ("agents-folder/", ".agents/"),
+    ("discipline-folder/", paths.LOCATIONS["review"].old + "/"),
+    ("docs/", "docs/"),
+]
+FOLDED = "CLAUDE.template.md"  # on the old layout, part of CLAUDE.md, not a file of its own
+IMPORT = "@AGENTS.md"          # the line by which CLAUDE.md gives Claude Code the rules in AGENTS.md
 HOME_FILES = {"home/statusline-usage.sh": ".claude/statusline-usage.sh"}
-# The places init writes, from the table of locations (`paths`): still the pre-0.9 ones until init moves to
-# the new layout (docs/proposals/agents-md-and-discipline-home.md §6 step 3).
-_REVIEW, _BUILD = paths.LOCATIONS["review"].old, paths.LOCATIONS["build"].old
-EMPTY_DIRS = [_REVIEW]
+# The locations whose new place the templates name, rewritten to the old one on the old layout.
+_RENAMED = ("project", "units", "review", "build")
+_REVIEW, _BUILD = paths.LOCATIONS["review"].old, paths.LOCATIONS["build"].old  # the pre-0.9 lines below
 MARKERS = ("ADAPT", "<PROJECT>")
 
 # Per-run files of the review loop: the ledger, history, trees and runs log are committed (shared review state);
@@ -55,6 +76,8 @@ MARKERS = ("ADAPT", "<PROJECT>")
 # output, which is regenerated from the committed records, nor the gate cache (gate.jsonl: a pass on one
 # machine says nothing about another's environment). The heading stays as it was in 0.6.0, so
 # running init again in an upgraded repository adds only the new line, not a second heading.
+# The lines for the old layout, as init wrote them before 0.9; the new layout's are the same lines on the new
+# places (`gitignore`, `gitattributes`).
 GITIGNORE = [
     "# discipline: per-run review-loop files (ledger, history and trees are committed); personal preferences",
     f"{_REVIEW}/run.json",
@@ -85,6 +108,65 @@ GITATTRIBUTES = [
     ".agents/HISTORY.md merge=union",
     "docs/DECISIONS.md merge=union",
 ]
+
+
+def _relocate(line: str) -> str:
+    """A pre-0.9 line with the review records and the build scratch at their new places."""
+    for name in ("review", "build"):
+        loc = paths.LOCATIONS[name]
+        line = line.replace(loc.old + "/", loc.new + "/")
+    return line
+
+
+GITIGNORE_NEW = [_relocate(line) for line in GITIGNORE]
+GITATTRIBUTES_NEW = [_relocate(line) for line in GITATTRIBUTES]
+
+
+def gitignore(layout: str) -> list[str]:
+    """The review loop's and the build loop's ignore lines for `layout` (the heading first)."""
+    return GITIGNORE_NEW if layout == NEW else GITIGNORE
+
+
+def gitattributes(layout: str) -> list[str]:
+    """The union-merge lines for `layout` (the heading first)."""
+    return GITATTRIBUTES_NEW if layout == NEW else GITATTRIBUTES
+
+
+def layout(target: Path) -> str:
+    """The layout init writes at `target`: OLD when its configs or its review records are read from their
+    pre-0.9 place (`paths`: the review folder under `.claude/`), else NEW. The instruction file doesn't count: a CLAUDE.md alone may
+    be a person's own, and gets an AGENTS.md beside it."""
+    return OLD if any(paths.rel(name, target) == paths.LOCATIONS[name].old != paths.LOCATIONS[name].new
+                      for name in ("project", "units", "review")) else NEW
+
+
+def render(text: str, layout_: str) -> str:
+    """A template's text for `layout_`: as it is on the new layout; on the old one, each new place it names
+    (`.discipline/project.yaml`, `.discipline/review/`, ...) as the old one."""
+    if layout_ == NEW:
+        return text
+    for name in _RENAMED:
+        loc = paths.LOCATIONS[name]
+        sep = "/" if loc.kind == paths.DIR else "."
+        text = text.replace(loc.new + sep, loc.old + sep)
+    return text
+
+
+def claude_section(text: str) -> str:
+    """The Claude Code section of CLAUDE.template.md for the old layout's CLAUDE.md: from its heading on,
+    without the import line and the paragraph that says the rules are in AGENTS.md."""
+    lines = text.split("## Claude Code\n", 1)[1].splitlines(keepends=True)
+    first = next((n for n, line in enumerate(lines) if line.startswith("- ")), len(lines))
+    return "## Claude Code\n" + "".join(lines[first:])
+
+
+def imports_rules(path: Path) -> bool:
+    """Whether the CLAUDE.md at `path` imports AGENTS.md (a line `@AGENTS.md`)."""
+    try:
+        return any(line.strip() == IMPORT for line in path.read_text(encoding="utf-8").splitlines())
+    except (OSError, UnicodeDecodeError):
+        return False
+
 
 MARKETPLACE = "chaordic"
 MARKETPLACE_SOURCE = {"source": {"source": "github", "repo": "chaordic-io/discipline"}}
@@ -200,7 +282,8 @@ def print_survey(target: Path) -> None:
             print(f"  {kind}: {SURVEY_KINDS[kind]}")
             for p, n in items:
                 print(f"    {p}" + (f"  ({n})" if n else ""))
-    kept = [k for k in (kept_as(target, target_of(rel)) for rel in template_files() if target_of(rel)) if k]
+    lay = layout(target)
+    kept = [k for k in (kept_as(target, target_of(rel, lay)) for rel in template_files() if target_of(rel, lay)) if k]
     if kept:
         print("\nTemplates that would be kept, not copied (same name exists): " + ", ".join(kept))
 
@@ -219,11 +302,17 @@ def templates() -> Path:
     return plugin.root() / "skills" / "bootstrap" / "templates"
 
 
-def target_of(rel: str) -> str | None:
-    """Where a template goes, relative to the target repository; None for home files."""
-    if rel in HOME_FILES:
+def mapping(layout_: str = NEW) -> list[tuple[str, str]]:
+    """The template prefixes and where they go on `layout_`."""
+    return MAPPING if layout_ == NEW else OLD_MAPPING
+
+
+def target_of(rel: str, layout_: str = NEW) -> str | None:
+    """Where a template goes on `layout_`, relative to the target repository; None for home files and, on
+    the old layout, for CLAUDE.template.md (its section is part of CLAUDE.md there)."""
+    if rel in HOME_FILES or (layout_ == OLD and rel == FOLDED):
         return None
-    for src, dst in MAPPING:
+    for src, dst in mapping(layout_):
         if rel == src or (src.endswith("/") and rel.startswith(src)):
             return dst + rel[len(src):]
     raise ValueError(f"template without a destination: {rel}")
@@ -235,12 +324,26 @@ def template_files() -> list[str]:
             if p.is_file() and "__pycache__" not in p.parts]
 
 
-def _copy(src: Path, dst: Path, dry_run: bool) -> str:
+def template_text(rel: str, layout_: str) -> str:
+    """The text template `rel` is written with on `layout_` (`render`); on the old layout, the rules go
+    into CLAUDE.md with the Claude Code section after them."""
+    base = templates()
+    text = render((base / rel).read_text(encoding="utf-8"), layout_)
+    if layout_ == OLD and rel == MAPPING[0][0]:
+        text += "\n" + claude_section((base / FOLDED).read_text(encoding="utf-8"))
+    return text
+
+
+def _copy(src: Path, dst: Path, dry_run: bool, text: str | None = None) -> str:
+    """`src` copied to `dst`, or `text` written there when given; "kept" when `dst` exists."""
     if dst.exists():
         return "kept"
     if not dry_run:
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
+        if text is None:
+            shutil.copy2(src, dst)
+        else:
+            dst.write_text(text, encoding="utf-8")
         if dst.suffix in {".py", ".sh"}:
             dst.chmod(dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return "new"
@@ -286,9 +389,9 @@ def add_lines(path: Path, lines: list[str], dry_run: bool) -> list[str]:
     return missing
 
 
-def ignore_run_files(target: Path, dry_run: bool) -> list[str]:
+def ignore_run_files(target: Path, dry_run: bool, layout_: str = NEW) -> list[str]:
     path = target / ".gitignore"
-    return add_lines(path, GITIGNORE, dry_run) + add_lines(path, GITIGNORE_RUNS, dry_run)
+    return add_lines(path, gitignore(layout_), dry_run) + add_lines(path, GITIGNORE_RUNS, dry_run)
 
 
 def write_pipelines(target: Path, dry_run: bool) -> tuple[list[str], list[str]]:
@@ -320,12 +423,18 @@ def stamp_profile(target: Path) -> None:
     yamlconf.set_in_file(path, ("discipline",), __version__, config.names("profile")[0])
 
 
-def install(target: Path, dry_run: bool = False, statusline: bool = False, home: Path | None = None) -> dict[str, list[str]]:
-    result: dict[str, list[str]] = {"new": [], "kept": [], "old": [], "adapt": [], "settings": [], "gitignore": [],
-                                    "gitattributes": [], "pipelines": [], "pipelines-kept": []}
+def install(target: Path, dry_run: bool = False, statusline: bool = False, home: Path | None = None,
+            layout_: str | None = None) -> dict[str, list[str]]:
+    """Set `target` up on `layout_` (default: `layout(target)`, the one it is on). The lists: the files
+    copied ("new"), kept ("kept"; "old" those in the older JSON format), still to adapt ("adapt"), a kept
+    CLAUDE.md that doesn't import AGENTS.md ("no-import"), the settings keys, ignore and attributes lines
+    added, and the pipeline files written or kept."""
+    lay = layout_ or layout(target)
+    result: dict[str, list[str]] = {"new": [], "kept": [], "old": [], "adapt": [], "no-import": [], "settings": [],
+                                    "gitignore": [], "gitattributes": [], "pipelines": [], "pipelines-kept": []}
     base = templates()
     for rel in template_files():
-        dst_rel = target_of(rel)
+        dst_rel = target_of(rel, lay)
         if dst_rel is None:
             continue
         kept = kept_as(target, dst_rel)  # a config there as YAML is kept too: never a second file
@@ -334,17 +443,19 @@ def install(target: Path, dry_run: bool = False, statusline: bool = False, home:
             if kept != dst_rel and config.of(kept) and kept.endswith(".json"):
                 result["old"].append(kept)  # the older JSON format: `discipline config migrate` converts it
             continue
-        outcome = _copy(base / rel, target / dst_rel, dry_run)
+        text = template_text(rel, lay) if lay == OLD and rel.endswith((".md", ".yaml")) else None
+        outcome = _copy(base / rel, target / dst_rel, dry_run, text)
         result[outcome].append(dst_rel)
+    if lay == NEW and "CLAUDE.md" in result["kept"] and not imports_rules(target / "CLAUDE.md"):
+        result["no-import"].append("CLAUDE.md")
     if not dry_run:
-        for d in EMPTY_DIRS:
-            (target / d).mkdir(parents=True, exist_ok=True)
+        (target / (paths.LOCATIONS["review"].new if lay == NEW else _REVIEW)).mkdir(parents=True, exist_ok=True)
         if config.names("profile")[0] in result["new"]:
             stamp_profile(target)
     result["settings"] = enable_plugin(target, dry_run)
     result["pipelines"], result["pipelines-kept"] = write_pipelines(target, dry_run)
-    result["gitignore"] = ignore_run_files(target, dry_run)
-    result["gitattributes"] = add_lines(target / ".gitattributes", GITATTRIBUTES, dry_run)
+    result["gitignore"] = ignore_run_files(target, dry_run, lay)
+    result["gitattributes"] = add_lines(target / ".gitattributes", gitattributes(lay), dry_run)
     if statusline:
         home = home or Path(os.path.expanduser("~"))
         for rel, dst_rel in HOME_FILES.items():
@@ -354,14 +465,15 @@ def install(target: Path, dry_run: bool = False, statusline: bool = False, home:
         if dst_rel.startswith("~"):
             continue
         kept_config = bool(config.of(dst_rel)) and (target / dst_rel).is_file()
-        source = target / dst_rel if not dry_run or kept_config else base / source_of(dst_rel)
+        source = target / dst_rel if not dry_run or kept_config else base / source_of(dst_rel, lay)
         if needs_adapting(source):
             result["adapt"].append(dst_rel)
     return result
 
 
-def source_of(dst_rel: str) -> str:
-    for src, dst in MAPPING:
+def source_of(dst_rel: str, layout_: str = NEW) -> str:
+    """The template `dst_rel` is written from on `layout_` (the rules' template, for the old CLAUDE.md)."""
+    for src, dst in mapping(layout_):
         if dst_rel == dst or (dst.endswith("/") and dst_rel.startswith(dst)):
             return src + dst_rel[len(dst):]
     raise ValueError(dst_rel)
@@ -381,8 +493,12 @@ def main(argv: list[str] | None = None) -> int:
     if a.survey:
         print_survey(target)
         return 0
-    result = install(target, dry_run=a.dry_run, statusline=a.statusline)
+    lay = layout(target)
+    result = install(target, dry_run=a.dry_run, statusline=a.statusline, layout_=lay)
     verb = "would copy" if a.dry_run else "copied"
+    if lay == OLD:
+        print(f"The pre-0.9 layout (configs and review records in {paths.shown('review', _REVIEW)}, the rules in CLAUDE.md): "
+              "init writes there and moves nothing.")
     for f in result["new"]:
         print(f"{verb}: {f}")
     for f in result["kept"]:
@@ -390,6 +506,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"kept (the older JSON format; `discipline config migrate` converts it): {f}")
         else:
             print(f"kept (exists, merge by hand): {f}")
+    for f in result["no-import"]:
+        print(f"{f} doesn't import the rules: add a line `{IMPORT}` to it, so Claude Code reads AGENTS.md")
     for f in result["pipelines"]:
         print(f"{'would write' if a.dry_run else 'wrote'}: {f} (the default pipeline, from the project's settings; commit it)")
     for f in result["pipelines-kept"]:

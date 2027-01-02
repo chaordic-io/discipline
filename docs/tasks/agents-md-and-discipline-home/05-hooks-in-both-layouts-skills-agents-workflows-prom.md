@@ -3,7 +3,7 @@ title: 'Hooks in both layouts; skills, agents, workflows, prompts, READMEs and S
 proposal: docs/proposals/agents-md-and-discipline-home.md
 status: ready                # draft | ready | building | built | blocked | dropped
 owns: [plugins/discipline/hooks/, plugins/discipline/skills/answers/, plugins/discipline/skills/engineering/, plugins/discipline/skills/retro/, plugins/discipline/skills/stack/, plugins/discipline/skills/tasks/, plugins/discipline/skills/working/, plugins/discipline/agents/, plugins/discipline/workflows/, README.md, plugins/discipline/README.md, plugins/discipline/tests/test_guard.py, plugins/discipline/tests/test_plugin.py] # the paths this task changes; nobody else edits them meanwhile
-depends-on: [agents-md-and-discipline-home/02, agents-md-and-discipline-home/03] # task ids (<proposal>/<NN>) that must be done first
+depends-on: [agents-md-and-discipline-home/02, agents-md-and-discipline-home/03, agents-md-and-discipline-home/04] # task ids (<proposal>/<NN>) that must be done first
 exclusive: no                # yes: runs alone (renames across the code, dependency upgrades)
 spec: [§5]                   # the docs/SPEC.md section(s)
 acceptance: []               # the tests or spec rules that show it works

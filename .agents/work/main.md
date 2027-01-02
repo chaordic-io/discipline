@@ -31,7 +31,7 @@ STATUS. Nothing pushed. Phase 3: docs/proposals/runner-benchmark.md accepted 202
 <!-- The step being worked on now and the files it touches: written before the step starts, set back to
 "nothing" when it is done. A session that finds a step here knows the last one stopped in the middle
 of it, and checks those files for half-done edits before going on. -->
-Finishing agents-md-and-discipline-home/02 by hand on main (its builder ran past its ceiling in run 20270101-222027-1098; its work, 2640 tests, one comment fixed, applied from that run's worktree): src/ and tests/ of the plugin. Then restart the run. Overnight 2027-01-01/02 (maintainer asleep): phases 5-8 built in order by `discipline run build` (no USD budget, decision 2027-01-01-phases-5-8-are-built-before-phase-4...); darkbench's discipline-runner-arm loop, then smoke runs and the pilot (runner-benchmark/06); stop before the full run.
+Recovering from the OAuth expiry at 04:10 (2027-01-02): agents-md-and-discipline-home/03 and 04, built in run 20270102-015255-c059, brought to main from 04's built tree (its review, whose fixer failed on the expiry, dropped, to be done again); 05's partial work dropped, back to ready. Then restart the run. Overnight 2027-01-01/02 (maintainer asleep): phases 5-8 built in order by `discipline run build` (no USD budget, decision 2027-01-01-phases-5-8-are-built-before-phase-4...); darkbench's discipline-runner-arm loop, then smoke runs and the pilot (runner-benchmark/06); stop before the full run.
 
 ## Goal of this branch
 

@@ -12,6 +12,10 @@ older units.json):
       '.agents/STATUS.md':
         lines: 200
 
+The instruction files: `AGENTS.md`, the project's rules, has 200 lines; `CLAUDE.md` has 20 once the
+repository is migrated (it only imports `AGENTS.md` and adds what Claude Code alone needs), 200 while it
+is still the rules (the pre-0.9 layout).
+
 Measures: "lines" counts lines; "entries" counts `## YYYY-MM-DD: ...` headings. A pattern with `*`
 (".agents/work/*.md") budgets every matching file.
 """
@@ -22,18 +26,30 @@ import re
 import sys
 from pathlib import Path
 
+from . import paths
+
 DEFAULTS: dict[str, dict[str, int]] = {
-    "CLAUDE.md": {"lines": 200},              # always in context: the most expensive place to grow
+    "AGENTS.md": {"lines": 200},              # the rules, always in context: the most expensive place to grow
+    "CLAUDE.md": {"lines": 200},              # the rules too, on the pre-0.9 layout (`IMPORTING`)
     ".agents/STATUS.md": {"lines": 150},      # read first by every session: the shared snapshot
     ".agents/work/*.md": {"lines": 80},       # each branch's continuation point: a snapshot, not a log
     ".agents/HISTORY.md": {"lines": 200},     # sessions read the recent phases; older ones move out
 }
 
+# CLAUDE.md's budget once AGENTS.md holds the rules: the import and the short Claude Code section
+# (docs/proposals/agents-md-and-discipline-home.md §3.2).
+IMPORTING = {"lines": 20}
+
 DECISION = re.compile(r"^## \d{4}-\d{2}-\d{2}\b", re.M)
 
 
-def budgets(units: dict) -> dict[str, dict[str, int]]:
-    return {**DEFAULTS, **(units.get("handoverBudgets") or {})}
+def budgets(units: dict, root: Path | None = None) -> dict[str, dict[str, int]]:
+    """The budgets at `root`: the defaults (CLAUDE.md's `IMPORTING` where `root` has an AGENTS.md), then the
+    project's `handoverBudgets` over them."""
+    defaults = dict(DEFAULTS)
+    if root is not None and (root / paths.LOCATIONS["instructions"].new).is_file():
+        defaults["CLAUDE.md"] = IMPORTING
+    return {**defaults, **(units.get("handoverBudgets") or {})}
 
 
 def measure(text: str, kind: str) -> int:
@@ -45,7 +61,7 @@ def measure(text: str, kind: str) -> int:
 def report(root: Path, units: dict) -> list[dict]:
     """One row per budgeted file that exists: {file, measure, size, budget, over}."""
     rows = []
-    for pattern, budget in budgets(units).items():
+    for pattern, budget in budgets(units, root).items():
         paths = sorted(root.glob(pattern)) if "*" in pattern else [root / pattern]
         for path in paths:
             if not path.exists():

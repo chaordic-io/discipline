@@ -23,7 +23,7 @@ globalExclude:
   - '**/node_modules/**'
   - '**/__pycache__/**'
   - '**/*.pyc'
-  - .claude/review/**
+  - .discipline/review/**
   - '**/dist/**'
   - '**/coverage/**'
   - '**/*.png'

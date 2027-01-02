@@ -42,7 +42,7 @@ as CI, run it pinned with uv:
 uvx --from "git+https://github.com/chaordic-io/discipline@v0.8.1#subdirectory=plugins/discipline" discipline check
 ```
 
-`discipline help` lists the commands: `init`, `check`, `config migrate`, `gate`, `pipelines …`, `run …`, `review …`, `lenses …`, `overlays`, `tasks …`,
+`discipline help` lists the commands: `init`, `check`, `config migrate`, `migrate`, `gate`, `pipelines …`, `run …`, `review …`, `lenses …`, `overlays`, `tasks …`,
 `proposals …`, `build …`, `prompt <role>`, `trace`, `decisions …`, `assumptions`, `retro`, `report`, `delivery detect`, `work`,
 `spec-rules`, `ai-evals`, `handover`, `doc <guide>`.
 

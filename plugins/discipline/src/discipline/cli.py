@@ -86,6 +86,9 @@
     discipline config migrate [--dry-run]
                                       the older JSON configs (profile, project, units) as YAML, the
                                       same value checked before the JSON file is deleted
+    discipline migrate [--dry-run]    a repository set up before 0.9 moved to the 0.9 layout
+                                      (AGENTS.md, .discipline/) with `git mv`; refuses while a run
+                                      is live; commits nothing, prints the commit to make
     discipline --version
 
 All commands act on the git repository around the current directory.
@@ -118,6 +121,7 @@ COMMANDS = {
     "retro": ("signals", "main"),
     "report": ("report", "main"),
     "config": ("config", "main"),
+    "migrate": ("migrate", "main"),
     "pipelines": ("pipelines", "main"),
     "run": ("run", "main"),
     "delivery": ("delivery", "main"),

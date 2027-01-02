@@ -39,8 +39,8 @@ def texts(*suffixes: str) -> list[Path]:
 TEMPLATES = PLUGIN / "skills" / "bootstrap" / "templates"
 # The configs `discipline init` copies, YAML since docs/proposals/configs-in-yaml.md §3.1 (task 05): config
 # name -> template file.
-TEMPLATE_CONFIGS = {"profile": "agents-folder/profile.yaml", "project": "claude/review/project.yaml",
-                    "units": "claude/review/units.yaml"}
+TEMPLATE_CONFIGS = {"profile": "agents-folder/profile.yaml", "project": "discipline-folder/project.yaml",
+                    "units": "discipline-folder/units.yaml"}
 
 
 def template_config(name: str) -> tuple[dict, str]:
@@ -80,9 +80,15 @@ class InitTest(unittest.TestCase):
         # profile stamped in place with the template's comments kept.
         r = self.run_cmd("init")
         self.assertEqual(r.returncode, 0, r.stderr)
+        # A new repository gets the 0.9 layout (docs/proposals/agents-md-and-discipline-home.md §3.2, §3.3):
+        # AGENTS.md and the CLAUDE.md that imports it, the project's configs under .discipline/.
+        self.assertIn("copied: AGENTS.md", r.stdout)
         self.assertIn("copied: CLAUDE.md", r.stdout)
+        self.assertTrue((self.repo / "CLAUDE.md").read_text().startswith("@AGENTS.md\n"))
         for name, rel in TEMPLATE_CONFIGS.items():
-            yaml_rel, json_rel = config.names(name)
+            yaml_rel, json_rel = config.names(name, self.repo)
+            self.assertEqual(yaml_rel, {"profile": ".agents/profile.yaml", "project": ".discipline/project.yaml",
+                                        "units": ".discipline/units.yaml"}[name])
             self.assertIn(f"copied: {yaml_rel}", r.stdout)
             self.assertFalse((self.repo / json_rel).exists(), json_rel)
             if name != "profile":
@@ -144,11 +150,13 @@ class InitTest(unittest.TestCase):
         text = (self.repo / ".gitignore").read_text()
         self.assertTrue(text.startswith("node_modules/\n.claude/review/run.json\n"))
         # The runner's lines too, under their own heading (docs/proposals/dag-runner.md §3.6, §3.7).
-        for line in init.GITIGNORE + init.GITIGNORE_RUNS:
+        # A new repository's lines are the 0.9 layout's (docs/proposals/agents-md-and-discipline-home.md §3.3);
+        # the person's own line stays as it is.
+        for line in init.GITIGNORE_NEW + init.GITIGNORE_RUNS:
             self.assertEqual(text.count(line), 1, line)
-        r = subprocess.run(["git", "check-ignore", ".claude/review/snapshot.index", ".claude/review/ledger.json"],
+        r = subprocess.run(["git", "check-ignore", ".discipline/review/snapshot.index", ".discipline/review/ledger.jsonl"],
                            cwd=self.repo, capture_output=True, text=True, env=clean_env())
-        self.assertEqual(r.stdout.split(), [".claude/review/snapshot.index"])  # the ledger is committed
+        self.assertEqual(r.stdout.split(), [".discipline/review/snapshot.index"])  # the ledger is committed
 
     def test_an_upgraded_gitignore_gets_only_the_new_lines(self) -> None:
         # A repository set up with 0.6.0 has the block without `.claude/report.html` (CHANGELOG 0.7.0,
@@ -157,8 +165,10 @@ class InitTest(unittest.TestCase):
         added = [".claude/review/gate.jsonl", ".claude/report.html"]
         old = [line for line in init.GITIGNORE if line not in added]
         (self.repo / ".gitignore").write_text("node_modules/\n\n" + "\n".join(old) + "\n")
-        # The runner's two lines follow under their own heading (docs/proposals/dag-runner.md §3.6, §3.7).
-        self.assertEqual(init.install(self.repo)["gitignore"], added + init.GITIGNORE_RUNS[1:])
+        # The runner's two lines follow under their own heading (docs/proposals/dag-runner.md §3.6, §3.7). Such a
+        # repository is on the old layout (its configs under .claude/review/; init.layout), asked for here
+        # because this one has only the .gitignore.
+        self.assertEqual(init.install(self.repo, layout_=init.OLD)["gitignore"], added + init.GITIGNORE_RUNS[1:])
         text = (self.repo / ".gitignore").read_text()
         self.assertEqual(text.count(init.GITIGNORE[0]), 1)
         self.assertTrue(text.endswith("\n.claude/review/gate.jsonl\n.claude/report.html\n\n"
@@ -265,8 +275,11 @@ class InitTest(unittest.TestCase):
     def test_dry_run_copies_nothing(self) -> None:
         result = init.install(self.repo, dry_run=True)
         self.assertTrue(result["new"])
-        self.assertIn("CLAUDE.md", result["adapt"])
+        # The rules, to adapt, are AGENTS.md's on the 0.9 layout; CLAUDE.md only imports them.
+        self.assertIn("AGENTS.md", result["adapt"])
+        self.assertIn("CLAUDE.md", result["new"])
         self.assertFalse((self.repo / "CLAUDE.md").exists())
+        self.assertFalse((self.repo / "AGENTS.md").exists())
         self.assertFalse((self.repo / ".claude/settings.json").exists())
 
     def test_statusline_goes_to_home_only_on_request(self) -> None:
@@ -305,7 +318,10 @@ class InitTest(unittest.TestCase):
                     continue
                 # A config under either name: init writes the YAML one, a text may still name the older
                 # JSON one (docs/proposals/configs-in-yaml.md §3.5 reads it until 1.0).
-                self.assertTrue(any((self.repo / p).exists() for p in config.alike(path)),
+                # Either place too, until the texts name the new one (docs/proposals/agents-md-and-discipline-home.md
+                # §6 step 5): init writes a new repository's configs under .discipline/.
+                name = config.of(path)
+                self.assertTrue(any((self.repo / p).exists() for p in (config.all_names(name) if name else (path,))),
                                 f"{text.relative_to(PLUGIN)} mentions {path}, which init does not create")
 
 
@@ -894,8 +910,13 @@ class FeedbackLoopDocsTest(unittest.TestCase):
 
     def test_the_union_merged_review_state_names_the_runs_log_everywhere(self) -> None:
         self.assertIn(".claude/review/runs.jsonl merge=union", init.GITATTRIBUTES)
-        template = (PLUGIN / "skills/bootstrap/templates/CLAUDE.template.md").read_text()
-        self.assertIn("The ledger, history, trees and runs log in `.claude/review/` are committed", template)
+        self.assertIn(".discipline/review/runs.jsonl merge=union", init.GITATTRIBUTES_NEW)
+        # The rules' template is AGENTS.template.md, on the 0.9 layout (docs/proposals/agents-md-and-discipline-home.md
+        # §3.2, §3.3); on the old one init writes it with `.claude/review/` (init.render).
+        template = (PLUGIN / "skills/bootstrap/templates/AGENTS.template.md").read_text()
+        self.assertIn("The ledger, history, trees and runs log in `.discipline/review/` are committed", template)
+        self.assertIn("The ledger, history, trees and runs log in `.claude/review/` are committed",
+                      init.render(template, init.OLD))
         working = " ".join((PLUGIN / "skills/working/SKILL.md").read_text().split())
         self.assertIn("ledger, history, trees and runs log, `.agents/HISTORY.md`) are merged by keeping", working)
         # The 0.7.0 release's migration (0.7.1's comes first in the file now).
@@ -1037,7 +1058,7 @@ class GateSpeedDocsTest(unittest.TestCase):
         usage = subprocess.run([DISCIPLINE, "review", "context", "--help"], capture_output=True, text=True)
         self.assertEqual(usage.returncode, 0, usage.stderr)
         for path in (REPO / "README.md", REPO / "CLAUDE.md", PLUGIN / "skills/working/SKILL.md",
-                     PLUGIN / "skills/bootstrap/reference/review-loop.md", PLUGIN / "skills/bootstrap/templates/CLAUDE.template.md"):
+                     PLUGIN / "skills/bootstrap/reference/review-loop.md", PLUGIN / "skills/bootstrap/templates/AGENTS.template.md"):
             text = " ".join(path.read_text().split())
             self.assertIn("`discipline review context <unit>`", text, path)
             self.assertIn("from before", text, path)  # the checks come from before the change
@@ -1048,7 +1069,7 @@ class GateSpeedDocsTest(unittest.TestCase):
         self.assertIn("in place of one commit per task", working)
         self.assertIn('Under "The user commits" the loop commits nothing', working)
         self.assertIn("Every commit still passes the full gate", working)
-        claude = " ".join((PLUGIN / "skills/bootstrap/templates/CLAUDE.template.md").read_text().split())
+        claude = " ".join((PLUGIN / "skills/bootstrap/templates/AGENTS.template.md").read_text().split())
         self.assertIn("every commit still passes the full gate", claude)
         skill = " ".join((PLUGIN / "skills/working/SKILL.md").read_text().split())
         self.assertIn("first-time-quality signal (`quality`)", skill)
@@ -1169,7 +1190,7 @@ class AcceptToBuildDocsTest(unittest.TestCase):
         self.assertEqual(profile["discipline"], __version__)
 
     def test_the_claude_md_template_says_the_loop_writes_the_tasks_and_the_migration_says_merge_it(self) -> None:
-        template = (PLUGIN / "skills/bootstrap/templates/CLAUDE.template.md").read_text()
+        template = (PLUGIN / "skills/bootstrap/templates/AGENTS.template.md").read_text()
         loop = " ".join(self.section(template, "## Build loop").split())
         for claim in ("writes the tasks of accepted proposals that have none", "`toSlice`", "`discipline build plan`",
                       "`/discipline:tasks`", "returns a thin one"):

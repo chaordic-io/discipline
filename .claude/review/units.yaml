@@ -165,6 +165,8 @@ units:
       - plugins/discipline/tests/test_new_layout_team.py
       - plugins/discipline/tests/test_new_layout_trace.py
       - plugins/discipline/tests/test_new_layout_worktrees.py
+      - plugins/discipline/src/discipline/migrate.py
+      - plugins/discipline/tests/test_migrate.py
     lenses:
       - security
       - behaviour

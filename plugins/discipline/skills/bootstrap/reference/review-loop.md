@@ -47,7 +47,7 @@
 - **Open findings:** `discipline review open`. The next run fixes the confirmed ones first and verifies the
   others again.
 - **A unit's history:** `discipline review show <unit>`.
-- **State:** `.claude/review/`: commit `ledger.jsonl`, `history.jsonl` and `trees.jsonl` so the review
+- **State:** `.discipline/review/` (`.claude/review/` in a repository set up before 0.9): commit `ledger.jsonl`, `history.jsonl` and `trees.jsonl` so the review
   state is shared (they are append-only and merge across branches by keeping both sides); `run.json`, `snapshot.index` and `outcomes.tmp.json` are per-run scratch files,
   all kept out of git by the `.gitignore` lines `discipline init` adds. The local gate cache (each passing
   gate run, keyed by the code it ran on; deleting it loses only time) is `discipline/gate.jsonl` in git's

@@ -194,7 +194,7 @@ class Repo:
         self.git("config", "user.email", "t@example.invalid")
         self.git("config", "user.name", "t")
         self.git("config", "commit.gpgsign", "false")
-        init.install(self.root)
+        init.install(self.root, layout_=init.OLD)
         if self.layout == NEW:
             to_new_layout(self.root)
         profile = self.read_config("profile")
@@ -620,14 +620,15 @@ class InitTeamTest(unittest.TestCase):
             init.install(root)
             init.install(root)  # idempotent
             attrs = (root / ".gitattributes").read_text()
-            for line in init.GITATTRIBUTES:
+            for line in init.GITATTRIBUTES_NEW:
                 self.assertEqual(attrs.count(line), 1, line)
             self.assertTrue((root / ".agents/USER.local.md").exists())
             r = subprocess.run(["git", "check-ignore", ".agents/USER.local.md", ".agents/USER.md"], cwd=root,
                                capture_output=True, text=True, env=clean_env())
             self.assertEqual(r.stdout.split(), [".agents/USER.local.md"])
-            # init writes the pre-0.9 layout until docs/proposals/agents-md-and-discipline-home.md §6 step 3.
-            r = subprocess.run(["git", "check-attr", "merge", ".claude/review/ledger.jsonl"], cwd=root, capture_output=True, text=True, env=clean_env())
+            # A new repository gets the 0.9 layout (docs/proposals/agents-md-and-discipline-home.md §3.3, §6 step 3):
+            # its review records are under .discipline/review/ (was .claude/review/ before that step).
+            r = subprocess.run(["git", "check-attr", "merge", ".discipline/review/ledger.jsonl"], cwd=root, capture_output=True, text=True, env=clean_env())
             self.assertIn("merge: union", r.stdout)
             self.assertEqual((root / "docs/DECISIONS.md").read_text(), decisions.render([]))
         finally:

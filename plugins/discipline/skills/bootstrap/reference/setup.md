@@ -51,7 +51,7 @@ its refuted critical/high findings a second verifier, as security and supply-cha
 on while it is declared, or, with a `when` rule in its entry (for example `countAbove: [languages,
 1]`), while that rule holds; `overrides.remove` turns it off. Changing a checklist does not re-queue
 earlier reviews; when its rules really change, `discipline review requeue --lens <name> --reason <why>`
-makes every unit's pair due again, in full. `discipline lenses apply` writes the result into `.claude/review/units.yaml`,
+makes every unit's pair due again, in full. `discipline lenses apply` writes the result into `.discipline/units.yaml`,
 and `discipline check` fails while the two disagree, so the gate catches a profile change that was never
 applied.
 
@@ -62,7 +62,7 @@ also be called by hand as agents, e.g. "use discipline:security-auditor on the a
 
 ## Designing units
 
-`.claude/review/units.yaml` has four parts:
+`.discipline/units.yaml` has four parts:
 
 - `lenses`: the lenses the profile turns on. `discipline lenses apply` writes it; don't edit it by
   hand.
